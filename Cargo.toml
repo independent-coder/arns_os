@@ -1,0 +1,23 @@
+[package]
+name = "arns_os"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+bootloader = "0.9"
+spin = "0.9"
+x86_64 = "0.15"
+pic8259 = "0.11"
+pc-keyboard = "0.7"
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"
+
+[package.metadata.bootimage]
+run-args = [
+    "-audiodev", "sdl,id=snd0",
+    "-machine", "pcspk-audiodev=snd0",
+]
