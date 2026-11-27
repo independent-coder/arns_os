@@ -1,5 +1,5 @@
 use core::sync::atomic::{AtomicU64, Ordering};
-use pc_keyboard::{DecodedKey, HandleControl, Keyboard, ScancodeSet1, layouts};
+use pc_keyboard::{HandleControl, Keyboard, ScancodeSet1, layouts};
 use pic8259::ChainedPics;
 use spin::{Lazy, Mutex};
 use x86_64::instructions::port::Port;
@@ -97,18 +97,24 @@ extern "x86-interrupt" fn keyboard_interrupt_handler(_stack_frame: InterruptStac
             if let Ok(Some(key_event)) = keyboard.add_byte(scancode) {
                 if crate::piano::is_active() {
                     crate::piano::handle_event(key_event);
+                } else if crate::raycast::is_active() {
+                    crate::raycast::handle_event(key_event);
                 } else if let Some(key) = keyboard.process_keyevent(key_event) {
                     if crate::matrix::is_active() {
-                        crate::matrix::stop();
+                        crate::matrix::handle_key(key);
                     } else if crate::fire::is_active() {
                         crate::fire::handle_key(key);
                     } else if crate::snake::is_active() {
                         crate::snake::handle_key(key);
-                    } else if let DecodedKey::Unicode(character) = key {
-                        crate::shell::handle_char(character);
+                    } else if crate::gfx_demo::is_active() {
+                        crate::gfx_demo::handle_key(key);
+                    
+                    } else if crate::grapher::is_active() {
+                        crate::grapher::handle_key(key);
+                    } else {
+                        crate::shell::handle_key(key);
                     }
-                }
-            }
+            }}
 
     unsafe {
         PICS.lock()

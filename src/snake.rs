@@ -5,17 +5,33 @@ use spin::Mutex;
 use x86_64::instructions::interrupts as cpu_interrupts;
 
 use crate::interrupts;
-use crate::vga_buffer::{self, Color};
+use crate::vga_gfx::{self, FB_SIZE, WIDTH};
 
-const WIDTH: usize = 80;
-const ARENA_LEFT: u8 = 1;
-const ARENA_RIGHT: u8 = 78;
-const ARENA_TOP: u8 = 2;
-const ARENA_BOTTOM: u8 = 23;
-const MAX_LEN: usize = ((ARENA_RIGHT - ARENA_LEFT + 1) as usize)
-    * ((ARENA_BOTTOM - ARENA_TOP + 1) as usize);
+const TILE: isize = 8;
+const HUD_H: isize = 16;
+const GRID_W: usize = 38; // 38 * 8 = 304 px (8 px margin each side)
+const GRID_H: usize = 22; // 22 * 8 = 176 px
+const ARENA_X: isize = 8;
+const ARENA_Y: isize = 20;
+const MAX_LEN: usize = GRID_W * GRID_H;
 
 static ACTIVE: AtomicBool = AtomicBool::new(false);
+
+// Custom Mode 13h palette indices
+const COL_BG_OUTER: u8 = 0;
+const COL_TILE_A: u8 = 1;
+const COL_TILE_B: u8 = 2;
+const COL_BORDER: u8 = 3;
+const COL_HUD_BG: u8 = 4;
+const COL_TEXT: u8 = 5;
+const COL_ACCENT: u8 = 6;
+const COL_HEAD: u8 = 7;
+const COL_BODY_LIGHT: u8 = 8;
+const COL_BODY_DARK: u8 = 9;
+const COL_EYE: u8 = 10;
+const COL_APPLE: u8 = 11;
+const COL_APPLE_LEAF: u8 = 12;
+const COL_BANNER_BG: u8 = 13;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Dir {
@@ -37,24 +53,28 @@ impl Dir {
     }
 }
 
-struct HudBuf {
-    buf: [u8; WIDTH],
+struct StrBuf {
+    buf: [u8; 48],
     len: usize,
 }
 
-impl HudBuf {
+impl StrBuf {
     fn new() -> Self {
         Self {
-            buf: [b' '; WIDTH],
+            buf: [0; 48],
             len: 0,
         }
     }
+
+    fn as_str(&self) -> &str {
+        core::str::from_utf8(&self.buf[..self.len]).unwrap_or("")
+    }
 }
 
-impl Write for HudBuf {
+impl Write for StrBuf {
     fn write_str(&mut self, s: &str) -> fmt::Result {
         for &b in s.as_bytes() {
-            if self.len < WIDTH {
+            if self.len < self.buf.len() {
                 self.buf[self.len] = b;
                 self.len += 1;
             }
@@ -75,6 +95,7 @@ struct SnakeState {
     tick_acc: u8,
     paused: bool,
     game_over: bool,
+    dirty: bool,
     rng: u64,
 }
 
@@ -107,21 +128,17 @@ impl SnakeState {
     }
 
     fn spawn_food(&mut self) {
-        let w = (ARENA_RIGHT - ARENA_LEFT + 1) as u64;
-        let h = (ARENA_BOTTOM - ARENA_TOP + 1) as u64;
-
         for _ in 0..64 {
-            let x = ARENA_LEFT + (self.next_rand() % w) as u8;
-            let y = ARENA_TOP + (self.next_rand() % h) as u8;
+            let x = (self.next_rand() % GRID_W as u64) as u8;
+            let y = (self.next_rand() % GRID_H as u64) as u8;
             if !self.contains((x, y), false) {
                 self.food = (x, y);
                 return;
             }
         }
 
-        // Fallback scan if the board is nearly full
-        for y in ARENA_TOP..=ARENA_BOTTOM {
-            for x in ARENA_LEFT..=ARENA_RIGHT {
+        for y in 0..GRID_H as u8 {
+            for x in 0..GRID_W as u8 {
                 if !self.contains((x, y), false) {
                     self.food = (x, y);
                     return;
@@ -149,11 +166,11 @@ impl SnakeState {
         self.len = 4;
         self.head_idx = 3;
         for i in 0..4 {
-            self.body[i] = (37 + i as u8, 12);
+            self.body[i] = (17 + i as u8, 11);
         }
 
         self.spawn_food();
-        draw_full_board(self);
+        self.dirty = true;
     }
 }
 
@@ -169,16 +186,34 @@ static STATE: Mutex<SnakeState> = Mutex::new(SnakeState {
     tick_acc: 0,
     paused: false,
     game_over: false,
+    dirty: true,
     rng: 1,
 });
+
+fn load_palette() {
+    vga_gfx::set_palette_color(COL_BG_OUTER, 4, 5, 9);
+    vga_gfx::set_palette_color(COL_TILE_A, 7, 9, 14);
+    vga_gfx::set_palette_color(COL_TILE_B, 9, 11, 17);
+    vga_gfx::set_palette_color(COL_BORDER, 14, 48, 56);
+    vga_gfx::set_palette_color(COL_HUD_BG, 8, 12, 24);
+    vga_gfx::set_palette_color(COL_TEXT, 63, 63, 63);
+    vga_gfx::set_palette_color(COL_ACCENT, 63, 52, 16);
+    vga_gfx::set_palette_color(COL_HEAD, 42, 63, 18);
+    vga_gfx::set_palette_color(COL_BODY_LIGHT, 16, 54, 22);
+    vga_gfx::set_palette_color(COL_BODY_DARK, 8, 34, 14);
+    vga_gfx::set_palette_color(COL_EYE, 2, 2, 2);
+    vga_gfx::set_palette_color(COL_APPLE, 60, 12, 14);
+    vga_gfx::set_palette_color(COL_APPLE_LEAF, 20, 56, 20);
+    vga_gfx::set_palette_color(COL_BANNER_BG, 46, 10, 12);
+}
 
 pub fn is_active() -> bool {
     ACTIVE.load(Ordering::Relaxed)
 }
 
 pub fn start() {
-    vga_buffer::clear_screen();
-    vga_buffer::hide_cursor();
+    vga_gfx::enter_mode_13h();
+    load_palette();
 
     cpu_interrupts::without_interrupts(|| {
         let mut state = STATE.lock();
@@ -209,7 +244,7 @@ pub fn handle_key(key: DecodedKey) {
             }
             DecodedKey::Unicode('p' | 'P' | ' ') if !state.game_over => {
                 state.paused = !state.paused;
-                draw_hud(&state);
+                state.dirty = true;
             }
             DecodedKey::Unicode('w' | 'W') | DecodedKey::RawKey(KeyCode::ArrowUp) => {
                 if !state.dir.is_opposite(Dir::Up) {
@@ -241,149 +276,170 @@ pub fn handle_key(key: DecodedKey) {
 }
 
 pub fn update() {
+    let mut should_present = false;
+    let mut play_eat_sfx = false;
+    let mut play_over_sfx = false;
+
     cpu_interrupts::without_interrupts(|| {
-        let mut state = STATE.lock();
-        if state.paused || state.game_over {
-            return;
-        }
+        let mut guard = STATE.lock();
+        let state = &mut *guard;
 
-        state.tick_acc += 1;
-        if state.tick_acc < state.move_delay() {
-            return;
-        }
-        state.tick_acc = 0;
+        if !state.paused && !state.game_over {
+            state.tick_acc += 1;
+            if state.tick_acc >= state.move_delay() {
+                state.tick_acc = 0;
+                state.dir = state.next_dir;
+                let (hx, hy) = state.body[state.head_idx];
 
-        state.dir = state.next_dir;
-        let (hx, hy) = state.body[state.head_idx];
+                let next_pos = match state.dir {
+                    Dir::Up if hy > 0 => Some((hx, hy - 1)),
+                    Dir::Down if (hy as usize) + 1 < GRID_H => Some((hx, hy + 1)),
+                    Dir::Left if hx > 0 => Some((hx - 1, hy)),
+                    Dir::Right if (hx as usize) + 1 < GRID_W => Some((hx + 1, hy)),
+                    _ => None,
+                };
 
-        let (nx, ny) = match state.dir {
-            Dir::Up => (hx, hy - 1),
-            Dir::Down => (hx, hy + 1),
-            Dir::Left => (hx - 1, hy),
-            Dir::Right => (hx + 1, hy),
-        };
+                match next_pos {
+                    None => {
+                        state.game_over = true;
+                        state.dirty = true;
+                        play_over_sfx = true;
+                    }
+                    Some((nx, ny)) => {
+                        let will_eat = (nx, ny) == state.food;
+                        if state.contains((nx, ny), !will_eat) {
+                            state.game_over = true;
+                            state.dirty = true;
+                            play_over_sfx = true;
+                        } else {
+                            let new_head = (state.head_idx + 1) % MAX_LEN;
+                            state.head_idx = new_head;
+                            state.body[new_head] = (nx, ny);
 
-        // Wall collision
-        if nx < ARENA_LEFT || nx > ARENA_RIGHT || ny < ARENA_TOP || ny > ARENA_BOTTOM {
-            trigger_game_over(&mut state);
-            return;
-        }
-
-        let will_eat = (nx, ny) == state.food;
-
-        // Self collision (vacating tail cell is safe when not growing)
-        if state.contains((nx, ny), !will_eat) {
-            trigger_game_over(&mut state);
-            return;
-        }
-
-        // Turn previous head into a green body segment
-        vga_buffer::write_char_at(hy as usize, hx as usize, 0xDB, Color::LightGreen, Color::Black);
-
-        if !will_eat {
-            // Erase old tail
-            let tail_idx = (state.head_idx + MAX_LEN + 1 - state.len) % MAX_LEN;
-            let (tx, ty) = state.body[tail_idx];
-            vga_buffer::write_char_at(ty as usize, tx as usize, b' ', Color::Black, Color::Black);
-        } else {
-            state.len += 1;
-            state.score += 1;
-            if state.score > state.high_score {
-                state.high_score = state.score;
+                            if will_eat {
+                                state.len += 1;
+                                state.score += 1;
+                                if state.score > state.high_score {
+                                    state.high_score = state.score;
+                                }
+                                play_eat_sfx = true;
+                                if state.len >= MAX_LEN {
+                                    state.game_over = true;
+                                    play_over_sfx = true;
+                                } else {
+                                    state.spawn_food();
+                                }
+                            }
+                            state.dirty = true;
+                        }
+                    }
+                }
             }
         }
 
-        // Advance ring buffer head
-        // Advance ring buffer head
-        let new_head = (state.head_idx + 1) % MAX_LEN;
-        state.head_idx = new_head;
-        state.body[new_head] = (nx, ny);
-        vga_buffer::write_char_at(ny as usize, nx as usize, 0xDB, Color::Yellow, Color::Black);
-
-        if will_eat {
-            crate::sound::play_eat();
-            if state.len >= MAX_LEN {
-                trigger_game_over(&mut state);
-                return;
-            }
-            state.spawn_food();
-            let (fx, fy) = state.food;
-            vga_buffer::write_char_at(fy as usize, fx as usize, 0x04, Color::LightRed, Color::Black);
-            draw_hud(&state);
+        if state.dirty {
+            state.dirty = false;
+            vga_gfx::with_backbuffer(|buf| render(state, buf));
+            should_present = true;
         }
     });
-}
 
-fn trigger_game_over(state: &mut SnakeState) {
-    crate::sound::play_game_over();
-    state.game_over = true;
-    draw_hud(state);
-    draw_banner(11, "       GAME OVER!       ", Color::White, Color::Red);
-    draw_banner(12, " [R/Enter] Retry [Q]Exit", Color::Yellow, Color::Red);
-}
+    if play_over_sfx {
+        crate::sound::play_game_over();
+    } else if play_eat_sfx {
+        crate::sound::play_eat();
+    }
 
-fn draw_banner(row: usize, text: &str, fg: Color, bg: Color) {
-    let start_col = (WIDTH - text.len()) / 2;
-    for (i, &b) in text.as_bytes().iter().enumerate() {
-        vga_buffer::write_char_at(row, start_col + i, b, fg, bg);
+    if should_present {
+        vga_gfx::present();
     }
 }
 
-fn draw_hud(state: &SnakeState) {
+fn render(state: &SnakeState, buf: &mut [u8; FB_SIZE]) {
+    buf.fill(COL_BG_OUTER);
+
+    // 1. Top HUD bar
+    vga_gfx::fill_rect(buf, 0, 0, WIDTH as isize, HUD_H, COL_HUD_BG);
     let status = if state.game_over {
-        "OVER  "
+        "OVER"
     } else if state.paused {
-        "PAUSED"
+        "PAUS"
     } else {
-        "PLAY  "
+        "PLAY"
     };
 
-    let mut hud = HudBuf::new();
+    let mut hud = StrBuf::new();
     let _ = write!(
         hud,
-        " SNAKE  Score:{:4}  Best:{:4}  [{}]  [WASD/Arrows] [P]Pause [R]Reset [Q]Exit",
+        "SNAKE S:{:<3} B:{:<3} [{}] P/R/Q",
         state.score, state.high_score, status
     );
+    vga_gfx::draw_str_8x8(buf, 8, 4, hud.as_str(), COL_TEXT);
 
-    for (x, &byte) in hud.buf.iter().enumerate() {
-        vga_buffer::write_char_at(0, x, byte, Color::White, Color::Blue);
-    }
-}
+    // 2. Arena border
+    let arena_w = GRID_W as isize * TILE;
+    let arena_h = GRID_H as isize * TILE;
+    vga_gfx::fill_rect(buf, ARENA_X - 2, ARENA_Y - 2, arena_w + 4, arena_h + 4, COL_BORDER);
 
-fn draw_full_board(state: &SnakeState) {
-    // Clear arena rows 1..25
-    for y in 1..25 {
-        for x in 0..WIDTH {
-            vga_buffer::write_char_at(y, x, b' ', Color::Black, Color::Black);
+    // 3. Checkerboard floor
+    for gy in 0..GRID_H {
+        let py = ARENA_Y + gy as isize * TILE;
+        for gx in 0..GRID_W {
+            let px = ARENA_X + gx as isize * TILE;
+            let col = if (gx + gy) % 2 == 0 {
+                COL_TILE_A
+            } else {
+                COL_TILE_B
+            };
+            vga_gfx::fill_rect(buf, px, py, TILE, TILE, col);
         }
     }
 
-    draw_hud(state);
+    // 4. Apple (pixel art)
+    let fx = ARENA_X + state.food.0 as isize * TILE;
+    let fy = ARENA_Y + state.food.1 as isize * TILE;
+    vga_gfx::fill_rect(buf, fx + 1, fy + 2, 6, 5, COL_APPLE);
+    vga_gfx::fill_rect(buf, fx + 2, fy + 1, 4, 6, COL_APPLE);
+    vga_gfx::put_pixel(buf, fx + 4, fy, COL_APPLE_LEAF);
+    vga_gfx::put_pixel(buf, fx + 5, fy, COL_APPLE_LEAF);
+    vga_gfx::put_pixel(buf, fx + 2, fy + 3, COL_TEXT); // Shine
 
-    // Double-line CP437 border around rows 1..=24
-    vga_buffer::write_char_at(1, 0, 0xC9, Color::LightCyan, Color::Black);       // ╔
-    vga_buffer::write_char_at(1, 79, 0xBB, Color::LightCyan, Color::Black);      // ╗
-    vga_buffer::write_char_at(24, 0, 0xC8, Color::LightCyan, Color::Black);      // ╚
-    vga_buffer::write_char_at(24, 79, 0xBC, Color::LightCyan, Color::Black);     // ╝
-
-    for x in 1..79 {
-        vga_buffer::write_char_at(1, x, 0xCD, Color::LightCyan, Color::Black);   // ═
-        vga_buffer::write_char_at(24, x, 0xCD, Color::LightCyan, Color::Black);  // ═
-    }
-    for y in 2..24 {
-        vga_buffer::write_char_at(y, 0, 0xBA, Color::LightCyan, Color::Black);   // ║
-        vga_buffer::write_char_at(y, 79, 0xBA, Color::LightCyan, Color::Black);  // ║
-    }
-
-    // Draw initial snake
-    for i in 0..state.len {
+    // 5. Snake body (tail to head)
+    for i in (0..state.len).rev() {
         let idx = (state.head_idx + MAX_LEN - i) % MAX_LEN;
         let (sx, sy) = state.body[idx];
-        let color = if i == 0 { Color::Yellow } else { Color::LightGreen };
-        vga_buffer::write_char_at(sy as usize, sx as usize, 0xDB, color, Color::Black);
+        let px = ARENA_X + sx as isize * TILE;
+        let py = ARENA_Y + sy as isize * TILE;
+
+        if i == 0 {
+            // Head
+            vga_gfx::fill_rect(buf, px, py, TILE, TILE, COL_BODY_DARK);
+            vga_gfx::fill_rect(buf, px + 1, py + 1, TILE - 2, TILE - 2, COL_HEAD);
+            // Directional eyes
+            let (e1, e2) = match state.dir {
+                Dir::Right => ((px + 5, py + 2), (px + 5, py + 5)),
+                Dir::Left => ((px + 2, py + 2), (px + 2, py + 5)),
+                Dir::Up => ((px + 2, py + 2), (px + 5, py + 2)),
+                Dir::Down => ((px + 2, py + 5), (px + 5, py + 5)),
+            };
+            vga_gfx::put_pixel(buf, e1.0, e1.1, COL_EYE);
+            vga_gfx::put_pixel(buf, e2.0, e2.1, COL_EYE);
+        } else {
+            // Shaded body segment
+            vga_gfx::fill_rect(buf, px + 1, py + 1, TILE - 2, TILE - 2, COL_BODY_DARK);
+            vga_gfx::fill_rect(buf, px + 2, py + 2, TILE - 4, TILE - 4, COL_BODY_LIGHT);
+        }
     }
 
-    // Draw initial food (CP437 diamond ♦)
-    let (fx, fy) = state.food;
-    vga_buffer::write_char_at(fy as usize, fx as usize, 0x04, Color::LightRed, Color::Black);
+    // 6. Pause / Game Over overlay
+    if state.game_over {
+        vga_gfx::fill_rect(buf, 56, 82, 208, 40, COL_BORDER);
+        vga_gfx::fill_rect(buf, 58, 84, 204, 36, COL_BANNER_BG);
+        vga_gfx::draw_str_8x8(buf, 120, 90, "GAME OVER!", COL_TEXT);
+        vga_gfx::draw_str_8x8(buf, 68, 104, "[R/ENT]RETRY [Q]EXIT", COL_ACCENT);
+    } else if state.paused {
+        vga_gfx::fill_rect(buf, 110, 88, 100, 24, COL_BORDER);
+        vga_gfx::fill_rect(buf, 112, 90, 96, 20, COL_HUD_BG);
+        vga_gfx::draw_str_8x8(buf, 136, 96, "PAUSED", COL_ACCENT);
+    }
 }

@@ -1,0 +1,4787 @@
+
+=== src/crunch.rs ===
+
+use core::arch::x86_64::_rdtsc;
+use spin::Mutex;
+
+use crate::vga_buffer::{self, Color};
+use crate::{print, println};
+
+const MAX_PI_DIGITS: usize = 500;
+const PI_BUF_LEN: usize = (10 * MAX_PI_DIGITS) / 3 + 2;
+
+const MAX_SIEVE: usize = 5_000_000;
+const SIEVE_BYTES: usize = MAX_SIEVE / 8 + 1;
+
+// Buffers en BSS pour garder la pile du noyau légère
+static PI_BUF: Mutex<[u32; PI_BUF_LEN]> = Mutex::new([0; PI_BUF_LEN]);
+static SIEVE_BUF: Mutex<[u8; SIEVE_BYTES]> = Mutex::new([0; SIEVE_BYTES]);
+
+#[inline]
+fn rdtsc() -> u64 {
+    unsafe { _rdtsc() }
+}
+
+pub fn run(arg: &str) {
+    let mut parts = arg.split_whitespace();
+    let sub = parts.next().unwrap_or("");
+    let val_str = parts.next().unwrap_or("");
+
+    match sub {
+        "pi" => {
+            let digits = val_str.parse::<usize>().unwrap_or(100).clamp(1, MAX_PI_DIGITS);
+            crunch_pi(digits);
+        }
+        "factor" => match val_str.parse::<u64>() {
+            Ok(n) if n >= 2 => crunch_factor(n),
+            _ => println!("Usage: crunch factor <n >= 2>"),
+        },
+        "primes" => {
+            let limit = val_str.parse::<usize>().unwrap_or(100_000).clamp(2, MAX_SIEVE);
+            crunch_primes(limit);
+        }
+        "fib" => match val_str.parse::<u32>() {
+            Ok(n) if n <= 186 => crunch_fib(n),
+            _ => println!("Usage: crunch fib <0..=186>"),
+        },
+        "collatz" => match val_str.parse::<u64>() {
+            Ok(n) if n >= 1 => crunch_collatz(n),
+            _ => println!("Usage: crunch collatz <n >= 1>"),
+        },
+        _ => {
+            vga_buffer::set_color(Color::LightCyan, Color::Black);
+            println!("Usage: crunch <mode> [n]");
+            vga_buffer::clear_color();
+            println!("  crunch pi [1..500]        - Compute digits of Pi (spigot)");
+            println!("  crunch factor <u64>       - Prime factorization");
+            println!("  crunch primes [2..5000000] - Sieve of Eratosthenes");
+            println!("  crunch fib <0..186>       - 128-bit Fibonacci");
+            println!("  crunch collatz <u64>      - 3n+1 steps & peak");
+        }
+    }
+}
+
+fn crunch_pi(digits: usize) {
+    let len = (10 * digits) / 3 + 1;
+    let mut out = [0u8; MAX_PI_DIGITS + 4];
+    let mut out_len: usize = 0;
+
+    let t0 = rdtsc();
+
+    let mut a = PI_BUF.lock();
+    for slot in a[..len].iter_mut() {
+        *slot = 2;
+    }
+
+    let mut nines: usize = 0;
+    let mut predigit: u32 = 0;
+    let mut emitted: usize = 0;
+
+    let mut emit = |d: u32| {
+        if emitted == 0 {
+            if out_len + 2 <= out.len() {
+                out[out_len] = b'0' + d as u8;
+                out[out_len + 1] = b'.';
+                out_len += 2;
+            }
+        } else if out_len < out.len() {
+            out[out_len] = b'0' + d as u8;
+            out_len += 1;
+        }
+        emitted += 1;
+    };
+
+    for j in 1..=digits {
+        let mut q: u32 = 0;
+        for i in (1..=len).rev() {
+            let idx = i - 1;
+            let x = 10 * a[idx] + q * (i as u32);
+            let denom = (2 * i - 1) as u32;
+            a[idx] = x % denom;
+            q = x / denom;
+        }
+        a[0] = q % 10;
+        q /= 10;
+
+        if q == 9 {
+            nines += 1;
+        } else if q == 10 {
+            emit(predigit + 1);
+            for _ in 0..nines {
+                emit(0);
+            }
+            predigit = 0;
+            nines = 0;
+        } else {
+            if j > 1 {
+                emit(predigit);
+            }
+            predigit = q;
+            for _ in 0..nines {
+                emit(9);
+            }
+            nines = 0;
+        }
+    }
+    emit(predigit);
+
+    let cycles = rdtsc().wrapping_sub(t0);
+    drop(a);
+
+    if let Ok(s) = core::str::from_utf8(&out[..out_len]) {
+        println!("{}", s);
+    }
+    vga_buffer::set_color(Color::DarkGray, Color::Black);
+    println!("({} digits in {} cycles)", digits, cycles);
+    vga_buffer::clear_color();
+}
+fn crunch_factor(orig: u64) {
+    let t0 = rdtsc();
+    let mut n = orig;
+    let mut first = true;
+
+    print!("{} = ", orig);
+
+    let mut d: u64 = 2;
+    while d <= n / d {
+        if n % d == 0 {
+            let mut exp = 0u32;
+            while n % d == 0 {
+                n /= d;
+                exp += 1;
+            }
+            if !first {
+                print!(" * ");
+            }
+            first = false;
+            if exp > 1 {
+                print!("{}^{}", d, exp);
+            } else {
+                print!("{}", d);
+            }
+        }
+        d += if d == 2 { 1 } else { 2 };
+    }
+
+    if n > 1 {
+        if !first {
+            print!(" * ");
+        }
+        print!("{}", n);
+    }
+
+    let cycles = rdtsc().wrapping_sub(t0);
+    println!();
+    vga_buffer::set_color(Color::DarkGray, Color::Black);
+    println!("({} cycles)", cycles);
+    vga_buffer::clear_color();
+}
+
+fn crunch_primes(limit: usize) {
+    let t0 = rdtsc();
+    let mut bits = SIEVE_BUF.lock();
+    let bytes_needed = limit / 8 + 1;
+    bits[..bytes_needed].fill(0); // 0 = prime, 1 = composite
+
+    let mut p = 2usize;
+    while p * p <= limit {
+        if (bits[p >> 3] & (1 << (p & 7))) == 0 {
+            let mut m = p * p;
+            while m <= limit {
+                bits[m >> 3] |= 1 << (m & 7);
+                m += p;
+            }
+        }
+        p += 1;
+    }
+
+    let mut count = 0usize;
+    let mut largest = 2usize;
+    for n in 2..=limit {
+        if (bits[n >> 3] & (1 << (n & 7))) == 0 {
+            count += 1;
+            largest = n;
+        }
+    }
+
+    let cycles = rdtsc().wrapping_sub(t0);
+    println!(
+        "Primes <= {}: {} found (largest: {})",
+        limit, count, largest
+    );
+    vga_buffer::set_color(Color::DarkGray, Color::Black);
+    println!("({} cycles)", cycles);
+    vga_buffer::clear_color();
+}
+
+fn crunch_fib(n: u32) {
+    let t0 = rdtsc();
+    let mut a: u128 = 0;
+    let mut b: u128 = 1;
+    for _ in 0..n {
+        let next = a + b;
+        a = b;
+        b = next;
+    }
+    let cycles = rdtsc().wrapping_sub(t0);
+    println!("fib({}) = {}", n, a);
+    vga_buffer::set_color(Color::DarkGray, Color::Black);
+    println!("({} cycles)", cycles);
+    vga_buffer::clear_color();
+}
+
+fn crunch_collatz(orig: u64) {
+    let t0 = rdtsc();
+    let mut n: u128 = orig as u128;
+    let mut steps: u64 = 0;
+    let mut peak: u128 = n;
+
+    while n != 1 {
+        if n & 1 == 0 {
+            n >>= 1;
+        } else {
+            n = 3 * n + 1;
+            if n > peak {
+                peak = n;
+            }
+        }
+        steps += 1;
+    }
+
+    let cycles = rdtsc().wrapping_sub(t0);
+    println!("collatz({}): {} steps, peak = {}", orig, steps, peak);
+    vga_buffer::set_color(Color::DarkGray, Color::Black);
+    println!("({} cycles)", cycles);
+    vga_buffer::clear_color();
+}
+
+=== src/gfx_demo.rs ===
+
+use core::sync::atomic::{AtomicBool, Ordering};
+use pc_keyboard::DecodedKey;
+use spin::Mutex;
+use x86_64::instructions::interrupts as cpu_interrupts;
+
+use crate::interrupts;
+use crate::vga_gfx::{self, FB_SIZE, HEIGHT, WIDTH};
+
+static ACTIVE: AtomicBool = AtomicBool::new(false);
+
+// Quarter-wave sine table: round(127 * sin(i * pi / 128)) for i in 0..=64
+const QUARTER_SIN: [u8; 65] = [
+    0, 3, 6, 9, 12, 16, 19, 22,
+    25, 28, 31, 34, 37, 40, 43, 46,
+    49, 51, 54, 57, 60, 63, 65, 68,
+    71, 73, 76, 78, 81, 83, 85, 88,
+    90, 92, 94, 96, 98, 100, 102, 104,
+    106, 107, 109, 111, 112, 113, 115, 116,
+    117, 118, 120, 121, 122, 122, 123, 124,
+    125, 125, 126, 126, 126, 127, 127, 127,
+    127,
+];
+
+#[inline]
+fn sin256(a: u8) -> i16 {
+    let idx = (a & 0x3F) as usize;
+    match a >> 6 {
+        0 => QUARTER_SIN[idx] as i16,
+        1 => QUARTER_SIN[64 - idx] as i16,
+        2 => -(QUARTER_SIN[idx] as i16),
+        _ => -(QUARTER_SIN[64 - idx] as i16),
+    }
+}
+
+struct DemoState {
+    mode: u8, // 0 = Plasma, 1 = Pixel Fire, 2 = Primitives & Palette
+    frame: u32,
+    rng: u64,
+}
+
+impl DemoState {
+    fn next_rand(&mut self) -> u64 {
+        let mut x = self.rng;
+        if x == 0 {
+            x = 0x9E37_79B9_7F4A_7C15;
+        }
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        self.rng = x;
+        x
+    }
+
+fn setup_mode(&mut self, mode: u8) {
+        self.mode = mode % 3;
+        self.frame = 0;
+
+        vga_gfx::with_backbuffer(|buf| {
+            buf.fill(0);
+            match self.mode {
+                0 => load_plasma_palette(0),
+                1 => {
+                    load_fire_palette();
+                    let start = (HEIGHT - 1) * WIDTH;
+                    buf[start..start + WIDTH].fill(255);
+                }
+                _ => load_rainbow_palette(),
+            }
+        });
+    }
+}
+
+static STATE: Mutex<DemoState> = Mutex::new(DemoState {
+    mode: 0,
+    frame: 0,
+    rng: 1,
+});
+
+fn load_plasma_palette(phase: u8) {
+    for i in 0..=255u8 {
+        let a = i.wrapping_add(phase);
+        let r = ((sin256(a) + 127) >> 2) as u8;
+        let g = ((sin256(a.wrapping_add(85)) + 127) >> 2) as u8;
+        let b = ((sin256(a.wrapping_add(170)) + 127) >> 2) as u8;
+        vga_gfx::set_palette_color(i, r, g, b);
+    }
+}
+
+fn load_fire_palette() {
+    for i in 0..=255u8 {
+        let (r, g, b) = if i < 64 {
+            (i, 0, 0)
+        } else if i < 128 {
+            (63, i - 64, 0)
+        } else if i < 192 {
+            (63, 63, i - 128)
+        } else {
+            (63, 63, 63)
+        };
+        vga_gfx::set_palette_color(i, r, g, b);
+    }
+}
+
+fn load_rainbow_palette() {
+    vga_gfx::set_palette_color(0, 0, 0, 0);
+    vga_gfx::set_palette_color(255, 63, 63, 63);
+    for i in 1..255u8 {
+        let r = ((sin256(i) + 127) >> 2) as u8;
+        let g = ((sin256(i.wrapping_add(85)) + 127) >> 2) as u8;
+        let b = ((sin256(i.wrapping_add(170)) + 127) >> 2) as u8;
+        vga_gfx::set_palette_color(i, r, g, b);
+    }
+}
+
+pub fn is_active() -> bool {
+    ACTIVE.load(Ordering::Relaxed)
+}
+
+pub fn start(mode: u8) {
+    vga_gfx::enter_mode_13h();
+    cpu_interrupts::without_interrupts(|| {
+        let mut state = STATE.lock();
+        state.rng = interrupts::ticks().wrapping_mul(6364136223846793005) ^ 0x1337_C0DE;
+        state.setup_mode(mode);
+    });
+    ACTIVE.store(true, Ordering::Relaxed);
+}
+
+pub fn stop() {
+    ACTIVE.store(false, Ordering::Relaxed);
+}
+
+pub fn handle_key(key: DecodedKey) {
+    let mut should_stop = false;
+
+    cpu_interrupts::without_interrupts(|| {
+        let mut state = STATE.lock();
+        match key {
+            DecodedKey::Unicode('q' | 'Q' | '\x1b') => {
+                should_stop = true;
+            }
+            DecodedKey::Unicode(' ' | '\t' | 'c' | 'C') => {
+                let next = (state.mode + 1) % 3;
+                state.setup_mode(next);
+            }
+            DecodedKey::Unicode('1') => state.setup_mode(0),
+            DecodedKey::Unicode('2') => state.setup_mode(1),
+            DecodedKey::Unicode('3') => state.setup_mode(2),
+            _ => {}
+        }
+    });
+
+    if should_stop {
+        stop();
+    }
+}
+
+pub fn update() {
+    cpu_interrupts::without_interrupts(|| {
+        let mut state = STATE.lock();
+        let t = state.frame;
+        state.frame = state.frame.wrapping_add(1);
+
+        vga_gfx::with_backbuffer(|buf| match state.mode {
+            0 => render_plasma(buf, t),
+            1 => render_pixel_fire(&mut state, buf),
+            _ => render_primitives(buf, t),
+        });
+    });
+
+    vga_gfx::present();
+}
+
+fn render_plasma(buf: &mut [u8; FB_SIZE], t: u32) {
+    let t1 = (t.wrapping_mul(2)) as u8;
+    let t2 = (t.wrapping_mul(3)) as u8;
+    load_plasma_palette(t as u8);
+
+    for y in 0..HEIGHT {
+        let y_wave = sin256((y as u8).wrapping_mul(2).wrapping_add(t1));
+        let row = y * WIDTH;
+        for x in 0..WIDTH {
+            let x_wave = sin256((x as u8).wrapping_mul(2).wrapping_sub(t2));
+            let diag = sin256(((x + y) as u8).wrapping_add(t1));
+            let val = ((x_wave + y_wave + diag) >> 2).wrapping_add(128) as u8;
+            buf[row + x] = val;
+        }
+    }
+}
+
+fn render_pixel_fire(state: &mut DemoState, buf: &mut [u8; FB_SIZE]) {
+    for y in 1..HEIGHT {
+        let src_row = y * WIDTH;
+        let dst_row = (y - 1) * WIDTH;
+        for x in 0..WIDTH {
+            let heat = buf[src_row + x];
+            if heat == 0 {
+                buf[dst_row + x] = 0;
+            } else {
+                let r = state.next_rand();
+                let decay = (r & 3) as u8;
+                let shift = ((r >> 2) & 3) as isize - 1;
+                let nx = (x as isize + shift).clamp(0, (WIDTH - 1) as isize) as usize;
+                buf[dst_row + nx] = heat.saturating_sub(decay);
+            }
+        }
+    }
+}
+
+fn render_primitives(buf: &mut [u8; FB_SIZE], t: u32) {
+    buf.fill(0);
+
+    // 16x16 grid showing all 256 palette colors at top-left
+    for c in 0..256usize {
+        let gx = (c % 16) * 6 + 10;
+        let gy = (c / 16) * 6 + 10;
+        vga_gfx::fill_rect(buf, gx as isize, gy as isize, 5, 5, c as u8);
+    }
+
+    // Animated bouncing circle & rotating cross on the right
+    let cx = 210 + (sin256((t * 2) as u8) as isize * 45) / 127;
+    let cy = 100 + (sin256((t * 3 + 64) as u8) as isize * 45) / 127;
+
+    for r in (10..=40).step_by(6) {
+        let col = ((t as usize * 3 + r) & 0xFF) as u8;
+        vga_gfx::draw_circle(buf, cx, cy, r as isize, col.max(1));
+    }
+
+    let lx = 210 + (sin256((t * 4) as u8) as isize * 70) / 127;
+    let ly = 100 + (sin256((t * 4 + 64) as u8) as isize * 70) / 127;
+    vga_gfx::draw_line(buf, 210, 100, lx, ly, 255);
+}
+
+=== src/grapher.rs ===
+
+use core::fmt::{self, Write};
+use core::sync::atomic::{AtomicBool, Ordering};
+use pc_keyboard::{DecodedKey, KeyCode};
+use spin::Mutex;
+use x86_64::instructions::interrupts as cpu_interrupts;
+
+use crate::vga_gfx::{self, FB_SIZE, HEIGHT, WIDTH};
+
+static ACTIVE: AtomicBool = AtomicBool::new(false);
+
+const SCALE: i64 = 1 << 16; // Q47.16 fixed-point (1.0 = 65536)
+const TWO_PI: i64 = 411_775;
+const HALF_PI: i64 = 102_944;
+const MAX_EXPR: usize = 64;
+
+const PRESETS: [&str; 6] = [
+    "x^2",
+    "sin(x)*2",
+    "4*x/3 + 4",
+    "1/x",
+    "0.2*x^3 - x",
+    "sqrt(abs(x))*2 - 2",
+];
+
+// Palette indices
+const COL_BG: u8 = 0;
+const COL_GRID: u8 = 1;
+const COL_AXIS: u8 = 2;
+const COL_CURVE: u8 = 3;
+const COL_HUD_BG: u8 = 4;
+const COL_TEXT: u8 = 5;
+const COL_ACCENT: u8 = 6;
+const COL_DIM: u8 = 7;
+
+const QUARTER_SIN: [u8; 65] = [
+    0, 3, 6, 9, 12, 16, 19, 22,
+    25, 28, 31, 34, 37, 40, 43, 46,
+    49, 51, 54, 57, 60, 63, 65, 68,
+    71, 73, 76, 78, 81, 83, 85, 88,
+    90, 92, 94, 96, 98, 100, 102, 104,
+    106, 107, 109, 111, 112, 113, 115, 116,
+    117, 118, 120, 121, 122, 122, 123, 124,
+    125, 125, 126, 126, 126, 127, 127, 127,
+    127,
+];
+
+// --- Tiny 3x5 pixel font for axis labels & compact bottom HUD ---
+fn mini_glyph(c: u8) -> [u8; 5] {
+    match c.to_ascii_uppercase() {
+        b'0' => [0b111, 0b101, 0b101, 0b101, 0b111],
+        b'1' => [0b010, 0b110, 0b010, 0b010, 0b111],
+        b'2' => [0b111, 0b001, 0b111, 0b100, 0b111],
+        b'3' => [0b111, 0b001, 0b111, 0b001, 0b111],
+        b'4' => [0b101, 0b101, 0b111, 0b001, 0b001],
+        b'5' => [0b111, 0b100, 0b111, 0b001, 0b111],
+        b'6' => [0b111, 0b100, 0b111, 0b101, 0b111],
+        b'7' => [0b111, 0b001, 0b010, 0b010, 0b010],
+        b'8' => [0b111, 0b101, 0b111, 0b101, 0b111],
+        b'9' => [0b111, 0b101, 0b111, 0b001, 0b111],
+        b'-' => [0b000, 0b000, 0b111, 0b000, 0b000],
+        b'+' => [0b000, 0b010, 0b111, 0b010, 0b000],
+        b'.' => [0b000, 0b000, 0b000, 0b000, 0b010],
+        b',' => [0b000, 0b000, 0b000, 0b010, 0b100],
+        b':' => [0b000, 0b010, 0b000, 0b010, 0b000],
+        b'=' => [0b000, 0b111, 0b000, 0b111, 0b000],
+        b'/' => [0b001, 0b001, 0b010, 0b100, 0b100],
+        b'(' => [0b010, 0b100, 0b100, 0b100, 0b010],
+        b')' => [0b010, 0b001, 0b001, 0b001, 0b010],
+        b'[' => [0b110, 0b100, 0b100, 0b100, 0b110],
+        b']' => [0b011, 0b001, 0b001, 0b001, 0b011],
+        b'A' => [0b010, 0b101, 0b111, 0b101, 0b101],
+        b'B' => [0b110, 0b101, 0b110, 0b101, 0b110],
+        b'C' => [0b111, 0b100, 0b100, 0b100, 0b111],
+        b'D' => [0b110, 0b101, 0b101, 0b101, 0b110],
+        b'E' => [0b111, 0b100, 0b110, 0b100, 0b111],
+        b'F' => [0b111, 0b100, 0b110, 0b100, 0b100],
+        b'G' => [0b111, 0b100, 0b101, 0b101, 0b111],
+        b'H' => [0b101, 0b101, 0b111, 0b101, 0b101],
+        b'I' => [0b111, 0b010, 0b010, 0b010, 0b111],
+        b'K' => [0b101, 0b101, 0b110, 0b101, 0b101],
+        b'L' => [0b100, 0b100, 0b100, 0b100, 0b111],
+        b'M' => [0b101, 0b111, 0b101, 0b101, 0b101],
+        b'N' => [0b111, 0b101, 0b101, 0b101, 0b101],
+        b'O' => [0b111, 0b101, 0b101, 0b101, 0b111],
+        b'P' => [0b111, 0b101, 0b111, 0b100, 0b100],
+        b'Q' => [0b111, 0b101, 0b101, 0b111, 0b001],
+        b'R' => [0b110, 0b101, 0b110, 0b101, 0b101],
+        b'S' => [0b111, 0b100, 0b111, 0b001, 0b111],
+        b'T' => [0b111, 0b010, 0b010, 0b010, 0b010],
+        b'U' => [0b101, 0b101, 0b101, 0b101, 0b111],
+        b'V' => [0b101, 0b101, 0b101, 0b101, 0b010],
+        b'W' => [0b101, 0b101, 0b101, 0b111, 0b101],
+        b'X' => [0b101, 0b101, 0b010, 0b101, 0b101],
+        b'Y' => [0b101, 0b101, 0b010, 0b010, 0b010],
+        b'Z' => [0b111, 0b001, 0b010, 0b100, 0b111],
+        _ => [0; 5],
+    }
+}
+
+fn draw_mini_str(buf: &mut [u8; FB_SIZE], mut x: isize, y: isize, s: &str, color: u8) {
+    for &b in s.as_bytes() {
+        let g = mini_glyph(b);
+        for (ry, &row) in g.iter().enumerate() {
+            for rx in 0..3isize {
+                if (row & (0b100 >> rx)) != 0 {
+                    vga_gfx::put_pixel(buf, x + rx, y + ry as isize, color);
+                }
+            }
+        }
+        x += 4;
+    }
+}
+
+struct StrBuf {
+    buf: [u8; 96],
+    len: usize,
+}
+
+impl StrBuf {
+    fn new() -> Self {
+        Self { buf: [0; 96], len: 0 }
+    }
+    fn as_str(&self) -> &str {
+        core::str::from_utf8(&self.buf[..self.len]).unwrap_or("")
+    }
+}
+
+impl Write for StrBuf {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        for &b in s.as_bytes() {
+            if self.len < self.buf.len() {
+                self.buf[self.len] = b;
+                self.len += 1;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn write_fp(out: &mut StrBuf, val: i64) {
+    if val < 0 {
+        let _ = out.write_str("-");
+    }
+    let abs = val.unsigned_abs();
+    let int_part = abs >> 16;
+    let frac = ((abs & 0xFFFF) * 100) >> 16;
+    let _ = write!(out, "{}.{:02}", int_part, frac);
+}
+
+// --- Fixed-point math ---
+
+fn fp_mul(a: i64, b: i64) -> Option<i64> {
+    let res = (a as i128 * b as i128) >> 16;
+    if res.abs() > (1_000_000i128 << 16) {
+        None
+    } else {
+        Some(res as i64)
+    }
+}
+
+fn fp_div(a: i64, b: i64) -> Option<i64> {
+    if b == 0 {
+        return None;
+    }
+    let res = ((a as i128) << 16) / (b as i128);
+    if res.abs() > (1_000_000i128 << 16) {
+        None
+    } else {
+        Some(res as i64)
+    }
+}
+
+fn fp_sin(x: i64) -> i64 {
+    let angle = (((x as i128 * 256) / TWO_PI as i128).rem_euclid(256)) as u8;
+    let idx = (angle & 0x3F) as usize;
+    let s = match angle >> 6 {
+        0 => QUARTER_SIN[idx] as i64,
+        1 => QUARTER_SIN[64 - idx] as i64,
+        2 => -(QUARTER_SIN[idx] as i64),
+        _ => -(QUARTER_SIN[64 - idx] as i64),
+    };
+    (s * SCALE) / 127
+}
+
+fn fp_cos(x: i64) -> i64 {
+    fp_sin(x.wrapping_add(HALF_PI))
+}
+
+fn fp_sqrt(x: i64) -> Option<i64> {
+    if x < 0 {
+        return None;
+    }
+    if x == 0 {
+        return Some(0);
+    }
+    let n = (x as u128) << 16;
+    let mut g = 1u128 << ((128 - n.leading_zeros()) / 2 + 1);
+    loop {
+        let next = (g + n / g) >> 1;
+        if next >= g {
+            return Some(g as i64);
+        }
+        g = next;
+    }
+}
+
+fn fp_pow(base: i64, exp: i64) -> Option<i64> {
+    let n = exp / SCALE;
+    if !(-10..=10).contains(&n) {
+        return None;
+    }
+    let mut acc = SCALE;
+    let count = n.unsigned_abs();
+    for _ in 0..count {
+        acc = fp_mul(acc, base)?;
+    }
+    if n < 0 {
+        fp_div(SCALE, acc)
+    } else {
+        Some(acc)
+    }
+}
+
+// --- Recursive-descent expression evaluator ---
+
+struct Parser<'a> {
+    src: &'a [u8],
+    pos: usize,
+    x: i64,
+}
+
+impl<'a> Parser<'a> {
+    fn new(expr: &'a str, x: i64) -> Self {
+        Self { src: expr.as_bytes(), pos: 0, x }
+    }
+
+    fn skip_ws(&mut self) {
+        while self.pos < self.src.len() && self.src[self.pos] == b' ' {
+            self.pos += 1;
+        }
+    }
+
+    fn peek(&mut self) -> Option<u8> {
+        self.skip_ws();
+        self.src.get(self.pos).copied()
+    }
+
+    fn parse_expr(&mut self) -> Option<i64> {
+        let mut val = self.parse_term()?;
+        while let Some(c) = self.peek() {
+            match c {
+                b'+' => {
+                    self.pos += 1;
+                    val = val.checked_add(self.parse_term()?)?;
+                }
+                b'-' => {
+                    self.pos += 1;
+                    val = val.checked_sub(self.parse_term()?)?;
+                }
+                _ => break,
+            }
+        }
+        Some(val)
+    }
+
+    fn parse_term(&mut self) -> Option<i64> {
+        let mut val = self.parse_power()?;
+        while let Some(c) = self.peek() {
+            match c {
+                b'*' => {
+                    self.pos += 1;
+                    val = fp_mul(val, self.parse_power()?)?;
+                }
+                b'/' => {
+                    self.pos += 1;
+                    val = fp_div(val, self.parse_power()?)?;
+                }
+                b'x' | b'X' | b'(' | b'a'..=b'z' | b'A'..=b'Z' => {
+                    val = fp_mul(val, self.parse_power()?)?;
+                }
+                _ => break,
+            }
+        }
+        Some(val)
+    }
+
+    fn parse_power(&mut self) -> Option<i64> {
+        let base = self.parse_unary()?;
+        if self.peek() == Some(b'^') {
+            self.pos += 1;
+            let exp = self.parse_unary()?;
+            fp_pow(base, exp)
+        } else {
+            Some(base)
+        }
+    }
+
+    fn parse_unary(&mut self) -> Option<i64> {
+        match self.peek()? {
+            b'-' => {
+                self.pos += 1;
+                Some(-self.parse_unary()?)
+            }
+            b'+' => {
+                self.pos += 1;
+                self.parse_unary()
+            }
+            _ => self.parse_primary(),
+        }
+    }
+
+    fn parse_primary(&mut self) -> Option<i64> {
+        let c = self.peek()?;
+        if c == b'(' {
+            self.pos += 1;
+            let val = self.parse_expr()?;
+            if self.peek() == Some(b')') {
+                self.pos += 1;
+            }
+            return Some(val);
+        }
+        if c.is_ascii_digit() || c == b'.' {
+            return self.parse_number();
+        }
+        if c.is_ascii_alphabetic() {
+            let start = self.pos;
+            while self.pos < self.src.len() && self.src[self.pos].is_ascii_alphabetic() {
+                self.pos += 1;
+            }
+            let ident = core::str::from_utf8(&self.src[start..self.pos]).ok()?;
+            return match ident {
+                "x" | "X" => Some(self.x),
+                "pi" | "PI" => Some(TWO_PI / 2),
+                "sin" => Some(fp_sin(self.parse_func_arg()?)),
+                "cos" => Some(fp_cos(self.parse_func_arg()?)),
+                "abs" => Some(self.parse_func_arg()?.abs()),
+                "sqrt" => fp_sqrt(self.parse_func_arg()?),
+                _ => None,
+            };
+        }
+        None
+    }
+
+    fn parse_func_arg(&mut self) -> Option<i64> {
+        if self.peek() == Some(b'(') {
+            self.pos += 1;
+            let val = self.parse_expr()?;
+            if self.peek() == Some(b')') {
+                self.pos += 1;
+            }
+            Some(val)
+        } else {
+            self.parse_unary()
+        }
+    }
+
+    fn parse_number(&mut self) -> Option<i64> {
+        let mut int_part: i64 = 0;
+        while self.pos < self.src.len() && self.src[self.pos].is_ascii_digit() {
+            int_part = int_part
+                .checked_mul(10)?
+                .checked_add((self.src[self.pos] - b'0') as i64)?;
+            self.pos += 1;
+        }
+        let mut frac_part: i64 = 0;
+        if self.pos < self.src.len() && self.src[self.pos] == b'.' {
+            self.pos += 1;
+            let mut div: i64 = 10;
+            while self.pos < self.src.len() && self.src[self.pos].is_ascii_digit() {
+                let d = (self.src[self.pos] - b'0') as i64;
+                if div <= 100_000 {
+                    frac_part += (d * SCALE) / div;
+                    div *= 10;
+                }
+                self.pos += 1;
+            }
+        }
+        Some(int_part * SCALE + frac_part)
+    }
+}
+
+fn eval(expr: &str, x: i64) -> Option<i64> {
+    let mut p = Parser::new(expr, x);
+    p.parse_expr()
+}
+
+pub fn eval_const(expr: &str) -> Option<i64> {
+    let mut p = Parser::new(expr, 0);
+    let val = p.parse_expr()?;
+    if p.peek().is_some() {
+        return None; // Caractères invalides à la fin
+    }
+    Some(val)
+}
+
+// --- Grapher state ---
+
+struct GraphState {
+    expr: [u8; MAX_EXPR],
+    expr_len: usize,
+    backup_expr: [u8; MAX_EXPR],
+    backup_len: usize,
+    editing: bool,
+    preset_idx: usize,
+    center_x: i64,
+    center_y: i64,
+    px_per_unit: i64,
+    dirty: bool,
+}
+
+impl GraphState {
+    fn set_expr(&mut self, s: &str) {
+        let bytes = s.as_bytes();
+        let len = bytes.len().min(MAX_EXPR);
+        self.expr[..len].copy_from_slice(&bytes[..len]);
+        self.expr_len = len;
+        self.dirty = true;
+    }
+
+    fn reset_view(&mut self) {
+        self.center_x = 0;
+        self.center_y = 0;
+        self.px_per_unit = 20;
+        self.dirty = true;
+    }
+}
+
+static STATE: Mutex<GraphState> = Mutex::new(GraphState {
+    expr: [0; MAX_EXPR],
+    expr_len: 0,
+    backup_expr: [0; MAX_EXPR],
+    backup_len: 0,
+    editing: false,
+    preset_idx: 0,
+    center_x: 0,
+    center_y: 0,
+    px_per_unit: 20,
+    dirty: true,
+});
+
+fn load_palette() {
+    vga_gfx::set_palette_color(COL_BG, 4, 5, 8);
+    vga_gfx::set_palette_color(COL_GRID, 11, 13, 17);
+    vga_gfx::set_palette_color(COL_AXIS, 34, 38, 44);
+    vga_gfx::set_palette_color(COL_CURVE, 16, 60, 63);
+    vga_gfx::set_palette_color(COL_HUD_BG, 8, 12, 24);
+    vga_gfx::set_palette_color(COL_TEXT, 63, 63, 63);
+    vga_gfx::set_palette_color(COL_ACCENT, 63, 52, 16);
+    vga_gfx::set_palette_color(COL_DIM, 36, 40, 48);
+}
+
+pub fn is_active() -> bool {
+    ACTIVE.load(Ordering::Relaxed)
+}
+
+pub fn start(expr: &str) {
+    vga_gfx::enter_mode_13h();
+    load_palette();
+
+    cpu_interrupts::without_interrupts(|| {
+        let mut guard = STATE.lock();
+let state = &mut *guard;
+        state.reset_view();
+        state.editing = false;
+        if expr.is_empty() {
+            state.preset_idx = 0;
+            state.set_expr(PRESETS[0]);
+        } else {
+            state.set_expr(expr);
+        }
+    });
+
+    ACTIVE.store(true, Ordering::Relaxed);
+}
+
+pub fn stop() {
+    ACTIVE.store(false, Ordering::Relaxed);
+}
+
+pub fn handle_key(key: DecodedKey) {
+    let mut should_stop = false;
+
+    cpu_interrupts::without_interrupts(|| {
+        let mut guard = STATE.lock();
+let state = &mut *guard;
+
+        if state.editing {
+            match key {
+                DecodedKey::Unicode('\n') => {
+                    state.editing = false;
+                    state.dirty = true;
+                }
+                DecodedKey::Unicode('\x1b') => {
+                    // Cancel: restore previous expression
+                    let len = state.backup_len;
+                    state.expr[..len].copy_from_slice(&state.backup_expr[..len]);
+                    state.expr_len = len;
+                    state.editing = false;
+                    state.dirty = true;
+                }
+                DecodedKey::Unicode('\x08') => {
+                    if state.expr_len > 0 {
+                        state.expr_len -= 1;
+                        state.dirty = true;
+                    }
+                }
+                DecodedKey::Unicode(c) if c.is_ascii() && !c.is_ascii_control() => {
+                    // 33 chars max so it fits cleanly in the 320px top bar
+                    if state.expr_len < MAX_EXPR.min(33) {
+                        let idx = state.expr_len;
+                        state.expr[idx] = c as u8;
+                        state.expr_len += 1;
+                        state.dirty = true;
+                    }
+                }
+                _ => {}
+            }
+            return;
+        }
+
+        let pan_step = (SCALE * 20) / state.px_per_unit.max(1);
+
+        match key {
+            DecodedKey::Unicode('q' | 'Q' | '\x1b') => should_stop = true,
+            DecodedKey::Unicode('e' | 'E' | '\n') => {
+                let len = state.expr_len;
+                state.backup_expr[..len].copy_from_slice(&state.expr[..len]);
+                state.backup_len = len;
+                state.editing = true;
+                state.dirty = true;
+            }
+            DecodedKey::Unicode('w' | 'W') | DecodedKey::RawKey(KeyCode::ArrowUp) => {
+                state.center_y += pan_step;
+                state.dirty = true;
+            }
+            DecodedKey::Unicode('s' | 'S') | DecodedKey::RawKey(KeyCode::ArrowDown) => {
+                state.center_y -= pan_step;
+                state.dirty = true;
+            }
+            DecodedKey::Unicode('a' | 'A') | DecodedKey::RawKey(KeyCode::ArrowLeft) => {
+                state.center_x -= pan_step;
+                state.dirty = true;
+            }
+            DecodedKey::Unicode('d' | 'D') | DecodedKey::RawKey(KeyCode::ArrowRight) => {
+                state.center_x += pan_step;
+                state.dirty = true;
+            }
+            DecodedKey::Unicode('+' | '=' | 'z' | 'Z') => {
+                state.px_per_unit = (state.px_per_unit + 4).min(120);
+                state.dirty = true;
+            }
+            DecodedKey::Unicode('-' | '_' | 'x' | 'X') => {
+                state.px_per_unit = (state.px_per_unit - 4).max(4);
+                state.dirty = true;
+            }
+            DecodedKey::Unicode('r' | 'R') => state.reset_view(),
+            DecodedKey::Unicode('\t' | ' ') => {
+                state.preset_idx = (state.preset_idx + 1) % PRESETS.len();
+                let next = PRESETS[state.preset_idx];
+                state.set_expr(next);
+            }
+            _ => {}
+        }
+    });
+
+    if should_stop {
+        stop();
+    }
+}
+
+pub fn update() {
+    let mut should_blit = false;
+
+    cpu_interrupts::without_interrupts(|| {
+        let mut guard = STATE.lock();
+        let state = &mut *guard;
+        if !state.dirty {
+            return;
+        }
+        state.dirty = false;
+        vga_gfx::with_backbuffer(|buf| render(state, buf));
+        should_blit = true;
+    });
+
+    if should_blit {
+        vga_gfx::present();
+    }
+}
+
+fn render(state: &mut GraphState, buf: &mut [u8; FB_SIZE]) {
+    let top_h: isize = 18;
+    let bot_h: isize = 16;
+    let plot_bot: isize = HEIGHT as isize - bot_h;
+    let cx_px: isize = (WIDTH / 2) as isize;
+    let cy_px: isize = top_h + ((plot_bot - top_h) / 2);
+    let ppu = state.px_per_unit;
+
+    buf.fill(COL_BG);
+
+    let origin_x = cx_px - ((state.center_x * ppu) / SCALE) as isize;
+    let origin_y = cy_px + ((state.center_y * ppu) / SCALE) as isize;
+
+    // 1. Grid lines (every 1 math unit)
+    let step = ppu as isize;
+    if step >= 6 {
+        let mut gx = origin_x.rem_euclid(step);
+        while gx < WIDTH as isize {
+            vga_gfx::draw_line(buf, gx, top_h, gx, plot_bot - 1, COL_GRID);
+            gx += step;
+        }
+        let mut gy = origin_y.rem_euclid(step);
+        while gy < plot_bot {
+            if gy >= top_h {
+                vga_gfx::draw_line(buf, 0, gy, WIDTH as isize - 1, gy, COL_GRID);
+            }
+            gy += step;
+        }
+    }
+
+    // 2. Axes + numeric ticks
+    let label_step: i64 = if ppu >= 28 { 1 } else if ppu >= 14 { 2 } else { 5 };
+
+    if origin_y >= top_h && origin_y < plot_bot {
+        vga_gfx::draw_line(buf, 0, origin_y, WIDTH as isize - 1, origin_y, COL_AXIS);
+        let min_u = (state.center_x - ((cx_px as i64) * SCALE) / ppu) / SCALE - 1;
+        let max_u = (state.center_x + ((cx_px as i64) * SCALE) / ppu) / SCALE + 1;
+        for u in min_u..=max_u {
+            if u == 0 || u % label_step != 0 {
+                continue;
+            }
+            let px = origin_x + (u * ppu) as isize;
+            if px >= 8 && px < WIDTH as isize - 12 {
+                vga_gfx::draw_line(buf, px, origin_y - 2, px, origin_y + 2, COL_AXIS);
+                let mut lb = StrBuf::new();
+                let _ = write!(lb, "{}", u);
+                let ly = if origin_y + 9 < plot_bot { origin_y + 4 } else { origin_y - 8 };
+                draw_mini_str(buf, px - (lb.len as isize * 2), ly, lb.as_str(), COL_DIM);
+            }
+        }
+    }
+
+    if origin_x >= 0 && origin_x < WIDTH as isize {
+        vga_gfx::draw_line(buf, origin_x, top_h, origin_x, plot_bot - 1, COL_AXIS);
+        let half_h = ((plot_bot - top_h) / 2) as i64;
+        let min_u = (state.center_y - (half_h * SCALE) / ppu) / SCALE - 1;
+        let max_u = (state.center_y + (half_h * SCALE) / ppu) / SCALE + 1;
+        for u in min_u..=max_u {
+            if u == 0 || u % label_step != 0 {
+                continue;
+            }
+            let py = origin_y - (u * ppu) as isize;
+            if py >= top_h + 4 && py < plot_bot - 6 {
+                vga_gfx::draw_line(buf, origin_x - 2, py, origin_x + 2, py, COL_AXIS);
+                let mut lb = StrBuf::new();
+                let _ = write!(lb, "{}", u);
+                let lx = if origin_x + 18 < WIDTH as isize { origin_x + 4 } else { origin_x - 16 };
+                draw_mini_str(buf, lx, py - 2, lb.as_str(), COL_DIM);
+            }
+        }
+    }
+
+    // 3. Plot f(x)
+    let mut expr_copy = [0u8; MAX_EXPR];
+    let len = state.expr_len;
+    expr_copy[..len].copy_from_slice(&state.expr[..len]);
+    let expr = core::str::from_utf8(&expr_copy[..len]).unwrap_or("x");
+
+    let mut prev_y: Option<isize> = None;
+    for px in 0..WIDTH as isize {
+        let x = state.center_x + ((px - cx_px) as i64 * SCALE) / ppu;
+        if let Some(y) = eval(expr, x) {
+            let py = cy_px - ((y - state.center_y) * ppu / SCALE) as isize;
+            if py >= top_h - 40 && py < plot_bot + 40 {
+                if let Some(last_y) = prev_y {
+                    if (py - last_y).abs() < 80 {
+                        vga_gfx::draw_line(buf, px - 1, last_y, px, py, COL_CURVE);
+                    } else {
+                        vga_gfx::put_pixel(buf, px, py, COL_CURVE);
+                    }
+                } else {
+                    vga_gfx::put_pixel(buf, px, py, COL_CURVE);
+                }
+                prev_y = Some(py);
+            } else {
+                prev_y = None;
+            }
+        } else {
+            prev_y = None;
+        }
+    }
+
+    // Highlight y-intercept f(0) if visible
+    let y0 = eval(expr, 0);
+    if let Some(yv) = y0 {
+        let py0 = cy_px - ((yv - state.center_y) * ppu / SCALE) as isize;
+        if origin_x >= 2 && origin_x < WIDTH as isize - 2 && py0 >= top_h + 2 && py0 < plot_bot - 2 {
+            vga_gfx::fill_rect(buf, origin_x - 1, py0 - 1, 3, 3, COL_ACCENT);
+        }
+    }
+
+    // 4. Top HUD bar
+    vga_gfx::fill_rect(buf, 0, 0, WIDTH as isize, top_h, COL_HUD_BG);
+    vga_gfx::draw_str(buf, 4, 1, "f(x)=", COL_ACCENT);
+    vga_gfx::draw_str(buf, 44, 1, expr, COL_TEXT);
+    if state.editing {
+        let cursor_x = 44 + (len as isize * 8);
+        vga_gfx::fill_rect(buf, cursor_x, 3, 7, 12, COL_ACCENT);
+    }
+
+    // 5. Bottom info & controls bar
+    vga_gfx::fill_rect(buf, 0, plot_bot, WIDTH as isize, bot_h, COL_HUD_BG);
+
+    let mut info = StrBuf::new();
+    let _ = info.write_str("f(0)=");
+    match y0 {
+        Some(yv) => write_fp(&mut info, yv),
+        None => { let _ = info.write_str("UNDEF"); }
+    }
+    let _ = write!(info, "  1u={}px  C=(", ppu);
+    write_fp(&mut info, state.center_x);
+    let _ = info.write_str(",");
+    write_fp(&mut info, state.center_y);
+    let _ = info.write_str(")");
+    draw_mini_str(buf, 4, plot_bot + 2, info.as_str(), COL_ACCENT);
+
+    let hint = if state.editing {
+        "EDIT MODE: TYPE EXPR   ENTER:OK   BKSP:DEL   ESC:CANCEL"
+    } else {
+        "WASD:PAN  +/-:ZOOM  E:EDIT  TAB:PRESET  R:RST  Q:EXIT"
+    };
+    draw_mini_str(buf, 4, plot_bot + 9, hint, COL_TEXT);
+}
+
+=== src/raycast.rs ===
+
+use core::sync::atomic::{AtomicBool, Ordering};
+use pc_keyboard::{KeyCode, KeyEvent, KeyState};
+use spin::Mutex;
+use x86_64::instructions::interrupts as cpu_interrupts;
+
+use crate::vga_gfx::{self, FB_SIZE, HEIGHT, WIDTH};
+
+const MAP_W: usize = 16;
+const MAP_H: usize = 16;
+
+// 0 = vide, 1 = Cyan, 2 = Rouge, 3 = Vert, 4 = Or
+const MAP: [[u8; MAP_W]; MAP_H] = [
+    [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1],
+    [1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1],
+    [1, 0, 2, 2, 0, 0, 1, 0, 3, 3, 3, 0, 4, 4, 0, 1],
+    [1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 3, 0, 4, 0, 0, 1],
+    [1, 0, 2, 0, 0, 2, 1, 0, 0, 0, 3, 0, 0, 0, 0, 1],
+    [1, 0, 0, 0, 0, 2, 1, 0, 3, 0, 0, 0, 4, 0, 4, 1],
+    [1, 1, 1, 0, 1, 1, 1, 0, 3, 0, 3, 0, 4, 4, 4, 1],
+    [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1],
+    [1, 0, 4, 4, 0, 0, 0, 0, 0, 2, 2, 0, 0, 3, 0, 1],
+    [1, 0, 4, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 3, 0, 1],
+    [1, 0, 0, 0, 4, 0, 1, 1, 0, 0, 2, 0, 0, 3, 0, 1],
+    [1, 0, 0, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1],
+    [1, 0, 2, 2, 2, 0, 0, 3, 3, 0, 0, 4, 0, 1, 0, 1],
+    [1, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 4, 0, 1, 0, 1],
+    [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1],
+    [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1],
+];
+
+// Palette Mode 13h :
+// 0..16  : Dégradé sol/plafond
+// 16..32 : Mur 1 (Cyan)
+// 32..48 : Mur 2 (Rouge)
+// 48..64 : Mur 3 (Vert)
+// 64..80 : Mur 4 (Or)
+const COL_MAP_BG: u8 = 80;
+const COL_MAP_WALL: u8 = 81;
+const COL_MAP_PLAYER: u8 = 82;
+const COL_TEXT: u8 = 83;
+
+static ACTIVE: AtomicBool = AtomicBool::new(false);
+
+// Petits helpers f32 100% no_std
+#[inline]
+fn fabs(x: f32) -> f32 {
+    if x < 0.0 { -x } else { x }
+}
+
+#[inline]
+fn ffloor(x: f32) -> i32 {
+    let i = x as i32;
+    if (i as f32) > x { i - 1 } else { i }
+}
+
+#[inline]
+fn fsin(mut x: f32) -> f32 {
+    const PI: f32 = 3.14159265;
+    const TWO_PI: f32 = 6.28318530;
+    while x > PI {
+        x -= TWO_PI;
+    }
+    while x < -PI {
+        x += TWO_PI;
+    }
+    let x2 = x * x;
+    x * (1.0 - x2 * (1.0 / 6.0 - x2 * (1.0 / 120.0 - x2 / 5040.0)))
+}
+
+#[inline]
+fn fcos(x: f32) -> f32 {
+    fsin(x + 1.57079632)
+}
+
+struct RayState {
+    pos_x: f32,
+    pos_y: f32,
+    dir_x: f32,
+    dir_y: f32,
+    plane_x: f32,
+    plane_y: f32,
+    k_up: bool,
+    k_down: bool,
+    k_left: bool,
+    k_right: bool,
+    show_map: bool,
+}
+
+impl RayState {
+    fn reset(&mut self) {
+        self.pos_x = 1.5;
+        self.pos_y = 1.5;
+        self.dir_x = 1.0;
+        self.dir_y = 0.0;
+        self.plane_x = 0.0;
+        self.plane_y = 0.66;
+        self.k_up = false;
+        self.k_down = false;
+        self.k_left = false;
+        self.k_right = false;
+        self.show_map = true;
+    }
+
+    fn is_wall(x: f32, y: f32) -> bool {
+        let mx = ffloor(x);
+        let my = ffloor(y);
+        if mx < 0 || my < 0 || mx >= MAP_W as i32 || my >= MAP_H as i32 {
+            return true;
+        }
+        MAP[my as usize][mx as usize] != 0
+    }
+
+    fn rotate(&mut self, angle: f32) {
+        let c = fcos(angle);
+        let s = fsin(angle);
+        let old_dx = self.dir_x;
+        self.dir_x = self.dir_x * c - self.dir_y * s;
+        self.dir_y = old_dx * s + self.dir_y * c;
+        let old_px = self.plane_x;
+        self.plane_x = self.plane_x * c - self.plane_y * s;
+        self.plane_y = old_px * s + self.plane_y * c;
+    }
+}
+
+static STATE: Mutex<RayState> = Mutex::new(RayState {
+    pos_x: 1.5,
+    pos_y: 1.5,
+    dir_x: 1.0,
+    dir_y: 0.0,
+    plane_x: 0.0,
+    plane_y: 0.66,
+    k_up: false,
+    k_down: false,
+    k_left: false,
+    k_right: false,
+    show_map: true,
+});
+
+fn load_palette() {
+    // 0..16 : sol/plafond avec brouillard
+    for i in 0..16u8 {
+        let v = i * 2;
+        vga_gfx::set_palette_color(i, v / 2, v / 2, v);
+    }
+
+    // 4 couleurs de murs x 16 niveaux de luminosité (0 = sombre/loin, 15 = clair/proche)
+    let bases: [(u8, u8, u8); 4] = [
+        (16, 56, 63), // 1: Cyan
+        (63, 18, 16), // 2: Rouge
+        (18, 60, 26), // 3: Vert
+        (63, 48, 14), // 4: Or
+    ];
+
+    for (w, &(br, bg, bb)) in bases.iter().enumerate() {
+        let base_idx = 16 + (w as u8) * 16;
+        for shade in 0..16u8 {
+            let k = (shade as u16) + 2; // garde un minimum visible
+            let r = ((br as u16 * k) / 17).min(63) as u8;
+            let g = ((bg as u16 * k) / 17).min(63) as u8;
+            let b = ((bb as u16 * k) / 17).min(63) as u8;
+            vga_gfx::set_palette_color(base_idx + shade, r, g, b);
+        }
+    }
+
+    vga_gfx::set_palette_color(COL_MAP_BG, 4, 6, 10);
+    vga_gfx::set_palette_color(COL_MAP_WALL, 26, 34, 44);
+    vga_gfx::set_palette_color(COL_MAP_PLAYER, 63, 60, 12);
+    vga_gfx::set_palette_color(COL_TEXT, 63, 63, 63);
+}
+
+pub fn is_active() -> bool {
+    ACTIVE.load(Ordering::Relaxed)
+}
+
+pub fn start() {
+    vga_gfx::enter_mode_13h();
+    load_palette();
+
+    cpu_interrupts::without_interrupts(|| {
+        STATE.lock().reset();
+    });
+
+    ACTIVE.store(true, Ordering::Relaxed);
+}
+
+pub fn stop() {
+    ACTIVE.store(false, Ordering::Relaxed);
+}
+
+pub fn handle_event(event: KeyEvent) {
+    let mut should_stop = false;
+    let down = event.state == KeyState::Down;
+
+    cpu_interrupts::without_interrupts(|| {
+        let mut s = STATE.lock();
+        match event.code {
+            KeyCode::Q | KeyCode::Escape if down => should_stop = true,
+            KeyCode::M if down => s.show_map = !s.show_map,
+            KeyCode::W | KeyCode::ArrowUp => s.k_up = down,
+            KeyCode::S | KeyCode::ArrowDown => s.k_down = down,
+            KeyCode::A | KeyCode::ArrowLeft => s.k_left = down,
+            KeyCode::D | KeyCode::ArrowRight => s.k_right = down,
+            _ => {}
+        }
+    });
+
+    if should_stop {
+        stop();
+    }
+}
+
+pub fn update() {
+    cpu_interrupts::without_interrupts(|| {
+        let mut s = STATE.lock();
+
+        const MOVE_SPEED: f32 = 0.065;
+        const ROT_SPEED: f32 = 0.055;
+        const MARGIN: f32 = 0.22;
+
+        if s.k_left {
+            s.rotate(-ROT_SPEED);
+        }
+        if s.k_right {
+            s.rotate(ROT_SPEED);
+        }
+
+        let mut step = 0.0f32;
+        if s.k_up {
+            step += MOVE_SPEED;
+        }
+        if s.k_down {
+            step -= MOVE_SPEED;
+        }
+
+        if step != 0.0 {
+            let nx = s.pos_x + s.dir_x * step;
+            let ny = s.pos_y + s.dir_y * step;
+            let mx = if s.dir_x * step > 0.0 { MARGIN } else { -MARGIN };
+            let my = if s.dir_y * step > 0.0 { MARGIN } else { -MARGIN };
+
+            if !RayState::is_wall(nx + mx, s.pos_y) {
+                s.pos_x = nx;
+            }
+            if !RayState::is_wall(s.pos_x, ny + my) {
+                s.pos_y = ny;
+            }
+        }
+
+        vga_gfx::with_backbuffer(|buf| render(&s, buf));
+    });
+
+    vga_gfx::present();
+}
+
+fn render(s: &RayState, buf: &mut [u8; FB_SIZE]) {
+    let half_h = HEIGHT / 2;
+
+    // 1. Plafond & sol avec dégradé de profondeur
+    for y in 0..half_h {
+        let col = ((half_h - y) * 10 / half_h) as u8;
+        let top_row = y * WIDTH;
+        let bot_row = (HEIGHT - 1 - y) * WIDTH;
+        buf[top_row..top_row + WIDTH].fill(col / 2);
+        buf[bot_row..bot_row + WIDTH].fill(col);
+    }
+
+    // 2. Raycasting colonne par colonne (320 rayons)
+    for x in 0..WIDTH {
+        let camera_x = 2.0 * (x as f32) / (WIDTH as f32) - 1.0;
+        let ray_dir_x = s.dir_x + s.plane_x * camera_x;
+        let ray_dir_y = s.dir_y + s.plane_y * camera_x;
+
+        let mut map_x = ffloor(s.pos_x);
+        let mut map_y = ffloor(s.pos_y);
+
+        let delta_dist_x = if ray_dir_x == 0.0 { 1e30 } else { fabs(1.0 / ray_dir_x) };
+        let delta_dist_y = if ray_dir_y == 0.0 { 1e30 } else { fabs(1.0 / ray_dir_y) };
+
+        let (step_x, mut side_dist_x) = if ray_dir_x < 0.0 {
+            (-1, (s.pos_x - map_x as f32) * delta_dist_x)
+        } else {
+            (1, (map_x as f32 + 1.0 - s.pos_x) * delta_dist_x)
+        };
+
+        let (step_y, mut side_dist_y) = if ray_dir_y < 0.0 {
+            (-1, (s.pos_y - map_y as f32) * delta_dist_y)
+        } else {
+            (1, (map_y as f32 + 1.0 - s.pos_y) * delta_dist_y)
+        };
+
+        let mut hit = 0u8;
+        let mut side = 0u8;
+
+        for _ in 0..48 {
+            if side_dist_x < side_dist_y {
+                side_dist_x += delta_dist_x;
+                map_x += step_x;
+                side = 0;
+            } else {
+                side_dist_y += delta_dist_y;
+                map_y += step_y;
+                side = 1;
+            }
+
+            if map_x < 0 || map_y < 0 || map_x >= MAP_W as i32 || map_y >= MAP_H as i32 {
+                hit = 1;
+                break;
+            }
+            let cell = MAP[map_y as usize][map_x as usize];
+            if cell != 0 {
+                hit = cell;
+                break;
+            }
+        }
+
+        if hit == 0 {
+            continue;
+        }
+
+        let perp_dist = if side == 0 {
+            side_dist_x - delta_dist_x
+        } else {
+            side_dist_y - delta_dist_y
+        }
+        .max(0.05);
+
+        let line_h = (HEIGHT as f32 / perp_dist) as isize;
+        let draw_start = (-line_h / 2 + half_h as isize).max(0) as usize;
+        let draw_end = (line_h / 2 + half_h as isize).min((HEIGHT - 1) as isize) as usize;
+
+        // Calcul de la teinte selon la distance + face touchée
+        let mut shade = (15.0 - perp_dist * 1.4) as i32;
+        if side == 1 {
+            shade -= 3;
+        }
+        let shade = shade.clamp(0, 15) as u8;
+        let wall_base = 16 + ((hit - 1) & 3) * 16;
+        let color = wall_base + shade;
+
+        for y in draw_start..=draw_end {
+            buf[y * WIDTH + x] = color;
+        }
+    }
+
+    // 3. Minimap (en haut à gauche)
+    if s.show_map {
+        let scale = 3isize;
+        let ox = 6isize;
+        let oy = 6isize;
+        vga_gfx::fill_rect(
+            buf,
+            ox - 1,
+            oy - 1,
+            MAP_W as isize * scale + 2,
+            MAP_H as isize * scale + 2,
+            COL_MAP_BG,
+        );
+        for my in 0..MAP_H {
+            for mx in 0..MAP_W {
+                if MAP[my][mx] != 0 {
+                    vga_gfx::fill_rect(
+                        buf,
+                        ox + mx as isize * scale,
+                        oy + my as isize * scale,
+                        scale,
+                        scale,
+                        COL_MAP_WALL,
+                    );
+                }
+            }
+        }
+        let px = ox + (s.pos_x * scale as f32) as isize;
+        let py = oy + (s.pos_y * scale as f32) as isize;
+        vga_gfx::fill_rect(buf, px - 1, py - 1, 3, 3, COL_MAP_PLAYER);
+        vga_gfx::draw_line(
+            buf,
+            px,
+            py,
+            px + (s.dir_x * 6.0) as isize,
+            py + (s.dir_y * 6.0) as isize,
+            COL_TEXT,
+        );
+    }
+
+    // 4. Petit rappel des touches en bas
+    vga_gfx::draw_str_8x8(buf, 36, 189, "WASD:MOVE  M:MAP  Q:EXIT", COL_TEXT);
+}
+
+=== src/sysinfo.rs ===
+
+use core::arch::x86_64::{__cpuid, _rdtsc};
+use core::hint::black_box;
+
+use crate::vga_buffer::{self, Color};
+use crate::{print, println, vga_gfx};
+
+#[inline]
+fn rdtsc() -> u64 {
+    unsafe { _rdtsc() }
+}
+
+pub fn print_cpuid() {
+    let leaf0 = { __cpuid(0) };
+    let max_basic = leaf0.eax;
+
+    // Vendor string: EBX, EDX, ECX (12 bytes)
+    let mut vendor = [0u8; 12];
+    vendor[0..4].copy_from_slice(&leaf0.ebx.to_le_bytes());
+    vendor[4..8].copy_from_slice(&leaf0.edx.to_le_bytes());
+    vendor[8..12].copy_from_slice(&leaf0.ecx.to_le_bytes());
+    let vendor_str = core::str::from_utf8(&vendor).unwrap_or("Unknown");
+
+    // Brand string (48 bytes from extended leaves 0x80000002..=0x80000004)
+    let ext0 = { __cpuid(0x8000_0000) };
+    let mut brand = [0u8; 48];
+    let has_brand = ext0.eax >= 0x8000_0004;
+    if has_brand {
+        for i in 0..3u32 {
+            let r = { __cpuid(0x8000_0002 + i) };
+            let off = (i as usize) * 16;
+            brand[off..off + 4].copy_from_slice(&r.eax.to_le_bytes());
+            brand[off + 4..off + 8].copy_from_slice(&r.ebx.to_le_bytes());
+            brand[off + 8..off + 12].copy_from_slice(&r.ecx.to_le_bytes());
+            brand[off + 12..off + 16].copy_from_slice(&r.edx.to_le_bytes());
+        }
+    }
+    let brand_str = if has_brand {
+        let nul = brand.iter().position(|&b| b == 0).unwrap_or(48);
+        core::str::from_utf8(&brand[..nul]).unwrap_or("Unknown").trim()
+    } else {
+        "N/A"
+    };
+
+    let leaf1 = { __cpuid(1) };
+    let ecx = leaf1.ecx;
+    let edx = leaf1.edx;
+
+    vga_buffer::set_color(Color::LightCyan, Color::Black);
+    println!("--- CPUID INFO ---");
+    vga_buffer::clear_color();
+    println!("  Vendor : {}", vendor_str);
+    println!("  Brand  : {}", brand_str);
+    println!("  Leaves : basic=0x{:X} ext=0x{:X}", max_basic, ext0.eax);
+    println!(
+        "  Hypervisor: {}",
+        if (ecx & (1 << 31)) != 0 { "Yes (VM/QEMU)" } else { "No (Bare metal)" }
+    );
+
+    print!("  Features  :");
+    let features: [(&str, bool); 11] = [
+        ("FPU", (edx & (1 << 0)) != 0),
+        ("TSC", (edx & (1 << 4)) != 0),
+        ("APIC", (edx & (1 << 9)) != 0),
+        ("SSE", (edx & (1 << 25)) != 0),
+        ("SSE2", (edx & (1 << 26)) != 0),
+        ("SSE3", (ecx & (1 << 0)) != 0),
+        ("SSSE3", (ecx & (1 << 9)) != 0),
+        ("SSE4.1", (ecx & (1 << 19)) != 0),
+        ("SSE4.2", (ecx & (1 << 20)) != 0),
+        ("AVX", (ecx & (1 << 28)) != 0),
+        ("RDRAND", (ecx & (1 << 30)) != 0),
+    ];
+    for (name, supported) in features {
+        if supported {
+            print!(" {}", name);
+        }
+    }
+    println!();
+}
+
+pub fn run_bench() {
+    vga_buffer::set_color(Color::LightCyan, Color::Black);
+    println!("--- ArnsOS CPU & MEM BENCHMARK (RDTSC) ---");
+    vga_buffer::clear_color();
+
+    // 1. Integer ALU (xorshift64)
+    const ALU_ITERS: u64 = 2_000_000;
+    let t0 = rdtsc();
+    let mut x: u64 = black_box(0x1234_5678_9ABC_DEF0);
+    for _ in 0..ALU_ITERS {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+    }
+    let _ = black_box(x);
+    let alu_cycles = rdtsc().wrapping_sub(t0);
+    println!(
+        "  [ALU]  xorshift64 x2M  : {:10} cycles ({}.{} cyc/op)",
+        alu_cycles,
+        alu_cycles / ALU_ITERS,
+        ((alu_cycles % ALU_ITERS) * 10) / ALU_ITERS
+    );
+
+    // 2. Prime counting (trial division up to 15_000)
+    const PRIME_MAX: u32 = 15_000;
+    let t0 = rdtsc();
+    let mut count: u32 = 0;
+    for n in 2..=PRIME_MAX {
+        let mut is_prime = true;
+        let mut d = 2u32;
+        while d * d <= n {
+            if n % d == 0 {
+                is_prime = false;
+                break;
+            }
+            d += 1;
+        }
+        if is_prime {
+            count += 1;
+        }
+    }
+    let _ = black_box(count);
+    let prime_cycles = rdtsc().wrapping_sub(t0);
+    println!(
+        "  [CPU]  primes <= 15000 : {:10} cycles ({} found)",
+        prime_cycles, count
+    );
+
+    // 3. RAM fill on shared 64 KB backbuffer (500 passes = 32 MB)
+    const MEM_PASSES: u64 = 500;
+    let mem_cycles = vga_gfx::with_backbuffer(|buf| {
+        let t0 = rdtsc();
+        for i in 0..MEM_PASSES {
+            buf.fill(black_box(i as u8));
+            black_box(buf.as_ptr());
+        }
+        rdtsc().wrapping_sub(t0)
+    });
+    let kb_total = (MEM_PASSES * vga_gfx::FB_SIZE as u64) / 1024;
+    println!(
+        "  [RAM]  fill 32 MB      : {:10} cycles ({} cyc/KB)",
+        mem_cycles,
+        mem_cycles / kb_total.max(1)
+    );
+
+    // 4. Fixed-point Q47.16 multiply/divide (like grapher)
+    const FP_ITERS: u64 = 500_000;
+    let t0 = rdtsc();
+    let mut acc: i64 = black_box(1 << 16);
+    for i in 1..=FP_ITERS as i64 {
+        let a = (acc as i128 * (i << 8) as i128) >> 16;
+        acc = ((a << 16) / ((i << 8) + 1) as i128) as i64;
+    }
+    let _ = black_box(acc);
+    let fp_cycles = rdtsc().wrapping_sub(t0);
+    println!(
+        "  [MATH] Q47.16 x500K    : {:10} cycles ({} cyc/op)",
+        fp_cycles,
+        fp_cycles / FP_ITERS
+    );
+
+    // 5. Hardware FPU / SSE2 (f64)
+    const F64_ITERS: u64 = 500_000;
+    let t0 = rdtsc();
+    let mut f: f64 = black_box(1.5);
+    for _ in 0..F64_ITERS {
+        f = f * 1.000_001 + 0.000_001;
+    }
+    let _ = black_box(f);
+    let f64_cycles = rdtsc().wrapping_sub(t0);
+    println!(
+        "  [SSE2] f64 x500K       : {:10} cycles ({} cyc/op)",
+        f64_cycles,
+        f64_cycles / F64_ITERS
+    );
+}
+
+=== src/vga_gfx.rs ===
+
+use core::sync::atomic::{AtomicBool, Ordering};
+use spin::Mutex;
+use x86_64::instructions::interrupts as cpu_interrupts;
+use x86_64::instructions::port::Port;
+use font8x8::{BASIC_FONTS, UnicodeFonts};
+
+pub const WIDTH: usize = 320;
+pub const HEIGHT: usize = 200;
+pub const FB_SIZE: usize = WIDTH * HEIGHT;
+
+const VGA_MEM: *mut u8 = 0xA0000 as *mut u8;
+const FONT_SIZE: usize = 8192; // 256 glyphs * 32 bytes in VGA Plane 2
+
+static IN_MODE_13H: AtomicBool = AtomicBool::new(false);
+static BACKBUFFER: Mutex<[u8; FB_SIZE]> = Mutex::new([0; FB_SIZE]);
+
+struct SavedTextState {
+    saved: bool,
+    font: [u8; FONT_SIZE],
+    palette: [u8; 768],
+}
+
+static SAVED_TEXT: Mutex<SavedTextState> = Mutex::new(SavedTextState {
+    saved: false,
+    font: [0; FONT_SIZE],
+    palette: [0; 768],
+});
+
+// Standard VGA register dumps (MISC: 1, SEQ: 5, CRTC: 25, GC: 9, AC: 21)
+const MODE_80X25_TEXT: [u8; 61] = [
+    // MISC
+    0x67,
+    // SEQ
+    0x03, 0x00, 0x03, 0x00, 0x02,
+    // CRTC
+    0x5F, 0x4F, 0x50, 0x82, 0x55, 0x81, 0xBF, 0x1F,
+    0x00, 0x4F, 0x0D, 0x0E, 0x00, 0x00, 0x00, 0x50,
+    0x9C, 0x0E, 0x8F, 0x28, 0x1F, 0x96, 0xB9, 0xA3,
+    0xFF,
+    // GC
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0x0E, 0x00, 0xFF,
+    // AC
+    0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x14, 0x07,
+    0x38, 0x39, 0x3A, 0x3B, 0x3C, 0x3D, 0x3E, 0x3F,
+    0x0C, 0x00, 0x0F, 0x08, 0x00,
+];
+
+const MODE_320X200X256: [u8; 61] = [
+    // MISC
+    0x63,
+    // SEQ
+    0x03, 0x01, 0x0F, 0x00, 0x0E,
+    // CRTC
+    0x5F, 0x4F, 0x50, 0x82, 0x54, 0x80, 0xBF, 0x1F,
+    0x00, 0x41, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x9C, 0x0E, 0x8F, 0x28, 0x40, 0x96, 0xB9, 0xA3,
+    0xFF,
+    // GC
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x40, 0x05, 0x0F, 0xFF,
+    // AC
+    0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
+    0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F,
+    0x41, 0x00, 0x0F, 0x00, 0x00,
+];
+
+pub fn is_mode_13h() -> bool {
+    IN_MODE_13H.load(Ordering::Relaxed)
+}
+
+fn write_regs(regs: &[u8; 61]) {
+    unsafe {
+        let mut idx = 0;
+
+        // 1. Miscellaneous Output Register
+        Port::<u8>::new(0x3C2).write(regs[idx]);
+        idx += 1;
+
+        // 2. Sequencer Registers
+        let mut seq_idx = Port::<u8>::new(0x3C4);
+        let mut seq_data = Port::<u8>::new(0x3C5);
+        for i in 0..5u8 {
+            seq_idx.write(i);
+            seq_data.write(regs[idx]);
+            idx += 1;
+        }
+
+        // 3. Unlock CRTC registers 0..7
+        let mut crtc_idx = Port::<u8>::new(0x3D4);
+        let mut crtc_data = Port::<u8>::new(0x3D5);
+        crtc_idx.write(0x03);
+        let v3 = crtc_data.read();
+        crtc_data.write(v3 | 0x80);
+
+        crtc_idx.write(0x11);
+        let v11 = crtc_data.read();
+        crtc_data.write(v11 & !0x80);
+
+        // Write CRTC Registers
+        for i in 0..25u8 {
+            let mut val = regs[idx];
+            if i == 0x03 {
+                val |= 0x80;
+            } else if i == 0x11 {
+                val &= !0x80;
+            }
+            crtc_idx.write(i);
+            crtc_data.write(val);
+            idx += 1;
+        }
+
+        // 4. Graphics Controller Registers
+        let mut gc_idx = Port::<u8>::new(0x3CE);
+        let mut gc_data = Port::<u8>::new(0x3CF);
+        for i in 0..9u8 {
+            gc_idx.write(i);
+            gc_data.write(regs[idx]);
+            idx += 1;
+        }
+
+        // 5. Attribute Controller Registers
+        let mut instat = Port::<u8>::new(0x3DA);
+        let mut ac = Port::<u8>::new(0x3C0);
+        for i in 0..21u8 {
+            let _ = instat.read(); // Reset flip-flop to index mode
+            ac.write(i);
+            ac.write(regs[idx]);
+            idx += 1;
+        }
+
+        // Unblank display (PAS bit)
+        let _ = instat.read();
+        ac.write(0x20);
+    }
+}
+
+fn access_font_plane(buf: &mut [u8; FONT_SIZE], write_to_vga: bool) {
+    unsafe {
+        let mut seq_idx = Port::<u8>::new(0x3C4);
+        let mut seq_data = Port::<u8>::new(0x3C5);
+        let mut gc_idx = Port::<u8>::new(0x3CE);
+        let mut gc_data = Port::<u8>::new(0x3CF);
+
+        // Save current sequencer & graphics controller state
+        seq_idx.write(2);
+        let seq2 = seq_data.read();
+        seq_idx.write(4);
+        let seq4 = seq_data.read();
+
+        gc_idx.write(4);
+        let gc4 = gc_data.read();
+        gc_idx.write(5);
+        let gc5 = gc_data.read();
+        gc_idx.write(6);
+        let gc6 = gc_data.read();
+
+        // Map Plane 2 linearly at 0xA0000
+        seq_idx.write(2);
+        seq_data.write(0x04); // Write plane 2
+        seq_idx.write(4);
+        seq_data.write(0x07); // Sequential addressing, no odd/even
+
+        gc_idx.write(4);
+        gc_data.write(0x02); // Read plane 2
+        gc_idx.write(5);
+        gc_data.write(0x00); // Read/write mode 0
+        gc_idx.write(6);
+        gc_data.write(0x04); // 0xA0000 - 0xAFFFF
+
+        if write_to_vga {
+            for (i, &byte) in buf.iter().enumerate() {
+                VGA_MEM.add(i).write_volatile(byte);
+            }
+        } else {
+            for (i, byte) in buf.iter_mut().enumerate() {
+                *byte = VGA_MEM.add(i).read_volatile();
+            }
+        }
+
+        // Restore registers
+        seq_idx.write(2);
+        seq_data.write(seq2);
+        seq_idx.write(4);
+        seq_data.write(seq4);
+
+        gc_idx.write(4);
+        gc_data.write(gc4);
+        gc_idx.write(5);
+        gc_data.write(gc5);
+        gc_idx.write(6);
+        gc_data.write(gc6);
+    }
+}
+
+fn save_dac_palette(palette: &mut [u8; 768]) {
+    unsafe {
+        let mut read_idx = Port::<u8>::new(0x3C7);
+        let mut data = Port::<u8>::new(0x3C9);
+        read_idx.write(0);
+        for slot in palette.iter_mut() {
+            *slot = data.read();
+        }
+    }
+}
+
+fn restore_dac_palette(palette: &[u8; 768]) {
+    unsafe {
+        let mut write_idx = Port::<u8>::new(0x3C8);
+        let mut data = Port::<u8>::new(0x3C9);
+        write_idx.write(0);
+        for &val in palette.iter() {
+            data.write(val);
+        }
+    }
+}
+
+pub fn enter_mode_13h() {
+    cpu_interrupts::without_interrupts(|| {
+        if IN_MODE_13H.load(Ordering::Relaxed) {
+            return;
+        }
+        {
+            let mut saved = SAVED_TEXT.lock();
+            if !saved.saved {
+                save_dac_palette(&mut saved.palette);
+                access_font_plane(&mut saved.font, false);
+                saved.saved = true;
+            }
+        }
+        write_regs(&MODE_320X200X256);
+        clear(0);
+        IN_MODE_13H.store(true, Ordering::Relaxed);
+    });
+}
+
+pub fn exit_mode_13h() {
+    cpu_interrupts::without_interrupts(|| {
+        if !IN_MODE_13H.load(Ordering::Relaxed) {
+            return;
+        }
+        write_regs(&MODE_80X25_TEXT);
+        {
+            let mut saved = SAVED_TEXT.lock();
+            if saved.saved {
+                access_font_plane(&mut saved.font, true);
+                restore_dac_palette(&saved.palette);
+            }
+        }
+        IN_MODE_13H.store(false, Ordering::Relaxed);
+    });
+    crate::vga_buffer::clear_screen();
+}
+
+/// Set one entry in the 256-color VGA DAC (r, g, b are 6-bit: 0..=63).
+pub fn set_palette_color(index: u8, r: u8, g: u8, b: u8) {
+    unsafe {
+        let mut write_idx = Port::<u8>::new(0x3C8);
+        let mut data = Port::<u8>::new(0x3C9);
+        write_idx.write(index);
+        data.write(r & 0x3F);
+        data.write(g & 0x3F);
+        data.write(b & 0x3F);
+    }
+}
+
+/// Wait for VGA vertical retrace (tear-free updates).
+pub fn wait_vsync() {
+    unsafe {
+        let mut status = Port::<u8>::new(0x3DA);
+        while (status.read() & 0x08) != 0 {}
+        while (status.read() & 0x08) == 0 {}
+    }
+}
+
+pub fn clear(color: u8) {
+    unsafe {
+        core::ptr::write_bytes(VGA_MEM, color, FB_SIZE);
+    }
+}
+
+pub fn blit(backbuffer: &[u8; FB_SIZE]) {
+    unsafe {
+        core::ptr::copy_nonoverlapping(backbuffer.as_ptr(), VGA_MEM, FB_SIZE);
+    }
+}
+
+#[inline]
+pub fn put_pixel(buf: &mut [u8; FB_SIZE], x: isize, y: isize, color: u8) {
+    if x >= 0 && x < WIDTH as isize && y >= 0 && y < HEIGHT as isize {
+        buf[(y as usize) * WIDTH + (x as usize)] = color;
+    }
+}
+
+pub fn fill_rect(buf: &mut [u8; FB_SIZE], x: isize, y: isize, w: isize, h: isize, color: u8) {
+    let x0 = x.max(0).min(WIDTH as isize) as usize;
+    let y0 = y.max(0).min(HEIGHT as isize) as usize;
+    let x1 = (x + w).max(0).min(WIDTH as isize) as usize;
+    let y1 = (y + h).max(0).min(HEIGHT as isize) as usize;
+
+    for py in y0..y1 {
+        let row = py * WIDTH;
+        buf[row + x0..row + x1].fill(color);
+    }
+}
+
+pub fn draw_line(buf: &mut [u8; FB_SIZE], mut x0: isize, mut y0: isize, x1: isize, y1: isize, color: u8) {
+    let dx = (x1 - x0).abs();
+    let sx = if x0 < x1 { 1 } else { -1 };
+    let dy = -(y1 - y0).abs();
+    let sy = if y0 < y1 { 1 } else { -1 };
+    let mut err = dx + dy;
+
+    loop {
+        put_pixel(buf, x0, y0, color);
+        if x0 == x1 && y0 == y1 {
+            break;
+        }
+        let e2 = 2 * err;
+        if e2 >= dy {
+            err += dy;
+            x0 += sx;
+        }
+        if e2 <= dx {
+            err += dx;
+            y0 += sy;
+        }
+    }
+}
+
+pub fn draw_circle(buf: &mut [u8; FB_SIZE], cx: isize, cy: isize, radius: isize, color: u8) {
+    let mut x = radius;
+    let mut y = 0;
+    let mut err = 1 - x;
+
+    while x >= y {
+        put_pixel(buf, cx + x, cy + y, color);
+        put_pixel(buf, cx + y, cy + x, color);
+        put_pixel(buf, cx - y, cy + x, color);
+        put_pixel(buf, cx - x, cy + y, color);
+        put_pixel(buf, cx - x, cy - y, color);
+        put_pixel(buf, cx - y, cy - x, color);
+        put_pixel(buf, cx + y, cy - x, color);
+        put_pixel(buf, cx + x, cy - y, color);
+        y += 1;
+        if err < 0 {
+            err += 2 * y + 1;
+        } else {
+            x -= 1;
+            err += 2 * (y - x + 1);
+        }
+    }
+}
+
+
+pub fn draw_char(buf: &mut [u8; FB_SIZE], x: isize, y: isize, ch: u8, color: u8) {
+    let saved = SAVED_TEXT.lock();
+    if !saved.saved {
+        return;
+    }
+    let glyph_offset = (ch as usize) * 32;
+    for row in 0..16usize {
+        let bits = saved.font[glyph_offset + row];
+        for col in 0..8usize {
+            if (bits & (0x80 >> col)) != 0 {
+                put_pixel(buf, x + col as isize, y + row as isize, color);
+            }
+        }
+    }
+}
+
+pub fn draw_char_8x8(buf: &mut [u8; FB_SIZE], x: isize, y: isize, ch: u8, color: u8) {
+    if let Some(glyph) = BASIC_FONTS.get(ch as char) {
+        for (row, &bits) in glyph.iter().enumerate() {
+            for col in 0..8usize {
+                if (bits & (1 << col)) != 0 {
+                    put_pixel(buf, x + col as isize, y + row as isize, color);
+                }
+            }
+        }
+    }
+}
+
+pub fn draw_str_8x8(buf: &mut [u8; FB_SIZE], mut x: isize, y: isize, s: &str, color: u8) {
+    for &b in s.as_bytes() {
+        draw_char_8x8(buf, x, y, b, color);
+        x += 8;
+    }
+}
+
+pub fn draw_str(buf: &mut [u8; FB_SIZE], mut x: isize, y: isize, s: &str, color: u8) {
+    for &b in s.as_bytes() {
+        draw_char(buf, x, y, b, color);
+        x += 8;
+    }
+}
+
+pub fn with_backbuffer<F, R>(f: F) -> R
+where
+    F: FnOnce(&mut [u8; FB_SIZE]) -> R,
+{
+    let mut buf = BACKBUFFER.lock();
+    f(&mut buf)
+}
+
+/// Wait for VSync (with interrupts enabled) then blit the shared backbuffer.
+pub fn present() {
+    wait_vsync();
+    cpu_interrupts::without_interrupts(|| {
+        if is_mode_13h() {
+            let buf = BACKBUFFER.lock();
+            blit(&buf);
+        }
+    });
+}
+
+=== .cargo/config.toml ===
+
+[unstable]
+build-std = ["core", "compiler_builtins"]
+build-std-features = ["compiler-builtins-mem"]
+
+[build]
+target = "x86_64-unknown-none"
+
+[future-incompat-report]
+frequency = "never"
+
+[target.'cfg(target_os = "none")']
+runner = "bootimage runner"
+rustflags = [
+    "-C", "relocation-model=static",
+    "-C", "link-arg=-no-pie",
+    "-C", "link-arg=-z", "-C", "link-arg=separate-loadable-segments"
+]
+
+
+=== Cargo.toml ===
+
+[package]
+name = "arns_os"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+bootloader = "0.9"
+spin = "0.9"
+x86_64 = "0.15"
+pic8259 = "0.11"
+pc-keyboard = "0.7"
+font8x8 = { version = "0.3", default-features = false, features = ["unicode"] }
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"
+opt-level = 3
+lto = true
+codegen-units = 1
+
+
+[package.metadata.bootimage]
+run-args = [
+    "-audiodev", "sdl,id=snd0",
+    "-machine", "pcspk-audiodev=snd0",
+    "-accel", "whpx,kernel-irqchip=off"
+]
+
+=== src/fire.rs ===
+
+use core::fmt::{self, Write};
+use core::sync::atomic::{AtomicBool, Ordering};
+use pc_keyboard::{DecodedKey, KeyCode};
+use spin::Mutex;
+use x86_64::instructions::interrupts as cpu_interrupts;
+
+use crate::interrupts;
+use crate::vga_gfx::{self, HEIGHT, WIDTH};
+
+const HUD_H: isize = 16;
+const FIRE_TOP: isize = HUD_H;
+const FIRE_BOT: isize = HEIGHT as isize;
+const FIRE_H: usize = (FIRE_BOT - FIRE_TOP) as usize; // 184 px
+const MAX_HEAT: u8 = 63;
+
+static ACTIVE: AtomicBool = AtomicBool::new(false);
+
+// Palette indices for Fire Mode 13h:
+// 0 = black background
+// 1..=63 = heat ramp (updated dynamically when switching palette)
+// 64 = HUD background
+// 65 = HUD text
+// 66 = HUD accent
+const COL_BG: u8 = 0;
+const COL_HUD_BG: u8 = 64;
+const COL_TEXT: u8 = 65;
+const COL_ACCENT: u8 = 66;
+
+struct StrBuf {
+    buf: [u8; 48],
+    len: usize,
+}
+
+impl StrBuf {
+    fn new() -> Self {
+        Self { buf: [0; 48], len: 0 }
+    }
+    fn as_str(&self) -> &str {
+        core::str::from_utf8(&self.buf[..self.len]).unwrap_or("")
+    }
+}
+
+impl Write for StrBuf {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        for &b in s.as_bytes() {
+            if self.len < self.buf.len() {
+                self.buf[self.len] = b;
+                self.len += 1;
+            }
+        }
+        Ok(())
+    }
+}
+
+struct FireState {
+    heat: [u8; WIDTH * FIRE_H],
+    rng: u64,
+    intensity: u8, // 0..=63
+    wind: i32,     // -2..=2
+    max_decay: u8, // 1..=6
+    palette_idx: usize,
+    palette_dirty: bool,
+}
+
+impl FireState {
+    fn next_rand(&mut self) -> u64 {
+        let mut x = self.rng;
+        if x == 0 {
+            x = 0xD1B5_4A32_D192_ED03;
+        }
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        self.rng = x;
+        x
+    }
+
+    fn apply_fuel(&mut self) {
+        let bottom_row = (FIRE_H - 1) * WIDTH;
+        self.heat[bottom_row..bottom_row + WIDTH].fill(self.intensity);
+    }
+
+    fn palette_name(&self) -> &'static str {
+        match self.palette_idx {
+            1 => "BLUE",
+            2 => "GRN ",
+            _ => "FIRE",
+        }
+    }
+}
+
+static STATE: Mutex<FireState> = Mutex::new(FireState {
+    heat: [0; WIDTH * FIRE_H],
+    rng: 1,
+    intensity: MAX_HEAT,
+    wind: 0,
+    max_decay: 3,
+    palette_idx: 0,
+    palette_dirty: true,
+});
+
+fn load_fire_palette(palette_idx: usize) {
+    vga_gfx::set_palette_color(COL_BG, 0, 0, 0);
+    vga_gfx::set_palette_color(COL_HUD_BG, 8, 12, 24);
+    vga_gfx::set_palette_color(COL_TEXT, 63, 63, 63);
+    vga_gfx::set_palette_color(COL_ACCENT, 63, 52, 16);
+
+    for i in 1..=63u8 {
+        let (r, g, b) = match palette_idx {
+            // 1: Electric Blue -> Cyan -> White
+            1 => {
+                if i < 21 {
+                    (0, 0, i * 3)
+                } else if i < 42 {
+                    (0, (i - 21) * 3, 63)
+                } else {
+                    ((i - 42) * 3, 63, 63)
+                }
+            }
+            // 2: Toxic Green -> Yellow -> White
+            2 => {
+                if i < 21 {
+                    (0, i * 3, 0)
+                } else if i < 42 {
+                    ((i - 21) * 3, 63, 0)
+                } else {
+                    (63, 63, (i - 42) * 3)
+                }
+            }
+            // 0: Classic DOOM Fire (Black -> Red -> Yellow -> White)
+            _ => {
+                if i < 21 {
+                    (i * 3, 0, 0)
+                } else if i < 42 {
+                    (63, (i - 21) * 3, 0)
+                } else {
+                    (63, 63, (i - 42) * 3)
+                }
+            }
+        };
+        vga_gfx::set_palette_color(i, r.min(63), g.min(63), b.min(63));
+    }
+}
+
+pub fn is_active() -> bool {
+    ACTIVE.load(Ordering::Relaxed)
+}
+
+pub fn start() {
+    vga_gfx::enter_mode_13h();
+
+    cpu_interrupts::without_interrupts(|| {
+        let mut state = STATE.lock();
+        state.rng = interrupts::ticks().wrapping_mul(6364136223846793005) ^ 0xDEAD_BEEF;
+        state.intensity = MAX_HEAT;
+        state.wind = 0;
+        state.max_decay = 3;
+        state.palette_idx = 0;
+        state.heat.fill(0);
+        state.apply_fuel();
+        state.palette_dirty = true;
+    });
+
+    ACTIVE.store(true, Ordering::Relaxed);
+}
+
+pub fn stop() {
+    ACTIVE.store(false, Ordering::Relaxed);
+}
+
+pub fn handle_key(key: DecodedKey) {
+    let mut should_stop = false;
+
+    cpu_interrupts::without_interrupts(|| {
+        let mut state = STATE.lock();
+        match key {
+            DecodedKey::Unicode('q' | 'Q' | '\x1b') => {
+                should_stop = true;
+            }
+            DecodedKey::Unicode('w' | 'W' | '+') | DecodedKey::RawKey(KeyCode::ArrowUp) => {
+                state.intensity = (state.intensity + 6).min(MAX_HEAT);
+                state.apply_fuel();
+            }
+            DecodedKey::Unicode('s' | 'S' | '-') | DecodedKey::RawKey(KeyCode::ArrowDown) => {
+                state.intensity = state.intensity.saturating_sub(6);
+                state.apply_fuel();
+            }
+            DecodedKey::Unicode('a' | 'A') | DecodedKey::RawKey(KeyCode::ArrowLeft) => {
+                state.wind = (state.wind - 1).max(-2);
+            }
+            DecodedKey::Unicode('d' | 'D') | DecodedKey::RawKey(KeyCode::ArrowRight) => {
+                state.wind = (state.wind + 1).min(2);
+            }
+            DecodedKey::Unicode('z' | 'Z') => {
+                state.max_decay = (state.max_decay.saturating_sub(1)).max(1);
+            }
+            DecodedKey::Unicode('x' | 'X') => {
+                state.max_decay = (state.max_decay + 1).min(6);
+            }
+            DecodedKey::Unicode('c' | 'C') => {
+                state.palette_idx = (state.palette_idx + 1) % 3;
+                state.palette_dirty = true;
+            }
+            _ => {}
+        }
+    });
+
+    if should_stop {
+        stop();
+    }
+}
+
+pub fn update() {
+    let mut load_pal: Option<usize> = None;
+
+    cpu_interrupts::without_interrupts(|| {
+        let mut guard = STATE.lock();
+        let state = &mut *guard;
+
+        if state.palette_dirty {
+            state.palette_dirty = false;
+            load_pal = Some(state.palette_idx);
+        }
+
+        // Keep bottom row fueled
+        state.apply_fuel();
+
+        // 1. Propagate heat upward across rows 1..FIRE_H
+        let decay_mod = (state.max_decay as u64 + 1).max(2);
+        let wind = state.wind;
+
+        for y in 1..FIRE_H {
+            let src_row = y * WIDTH;
+            let dst_row = (y - 1) * WIDTH;
+            for x in 0..WIDTH {
+                let h = state.heat[src_row + x];
+                if h == 0 {
+                    state.heat[dst_row + x] = 0;
+                } else {
+                    let r = state.next_rand();
+                    let decay = (r % decay_mod) as u8;
+                    let shift = wind - (decay as i32) + 1;
+                    let nx = (x as isize + shift as isize).clamp(0, (WIDTH - 1) as isize) as usize;
+                    state.heat[dst_row + nx] = h.saturating_sub(decay);
+                }
+            }
+        }
+
+        // 2. Render to shared backbuffer
+        let pal_name = state.palette_name();
+        let intensity = state.intensity;
+        let max_decay = state.max_decay;
+        let heat_slice = &state.heat;
+
+        vga_gfx::with_backbuffer(|buf| {
+            // Fire area
+            for y in 0..FIRE_H {
+                let fb_off = (FIRE_TOP as usize + y) * WIDTH;
+                let h_off = y * WIDTH;
+                for x in 0..WIDTH {
+                    buf[fb_off + x] = heat_slice[h_off + x];
+                }
+            }
+
+            // Top HUD bar
+            vga_gfx::fill_rect(buf, 0, 0, WIDTH as isize, HUD_H, COL_HUD_BG);
+            let mut hud = StrBuf::new();
+            let _ = write!(
+                hud,
+                "{} H:{:2} W:{:+2} D:{} Q:EXIT",
+                pal_name, intensity, wind, max_decay
+            );
+            vga_gfx::draw_str_8x8(buf, 8, 4, hud.as_str(), COL_TEXT);
+        });
+    });
+
+    if let Some(p_idx) = load_pal {
+        load_fire_palette(p_idx);
+    }
+
+    vga_gfx::present();
+}
+
+=== src/interrupts.rs ===
+
+use core::sync::atomic::{AtomicU64, Ordering};
+use pc_keyboard::{HandleControl, Keyboard, ScancodeSet1, layouts};
+use pic8259::ChainedPics;
+use spin::{Lazy, Mutex};
+use x86_64::instructions::port::Port;
+use x86_64::structures::idt::{InterruptDescriptorTable, InterruptStackFrame};
+
+use crate::println;
+
+pub const PIC_1_OFFSET: u8 = 32;
+pub const PIC_2_OFFSET: u8 = PIC_1_OFFSET + 8;
+
+pub static PICS: Mutex<ChainedPics> =
+    Mutex::new(unsafe { ChainedPics::new(PIC_1_OFFSET, PIC_2_OFFSET) });
+
+static TICKS: AtomicU64 = AtomicU64::new(0);
+
+pub fn ticks() -> u64 {
+    TICKS.load(Ordering::Relaxed)
+}
+
+pub const TIMER_HZ: u64 = 60;
+
+pub fn init_pit(hz: u32) {
+    const PIT_BASE_HZ: u32 = 1_193_182;
+    let divisor = (PIT_BASE_HZ / hz).clamp(1, 65_535) as u16;
+
+    unsafe {
+        let mut cmd = Port::<u8>::new(0x43);
+        let mut data = Port::<u8>::new(0x40);
+
+        // 0x36 = Channel 0 (00) | Lo/Hi byte access (11) | Mode 3 Square Wave (011) | Binary (0)
+        cmd.write(0x36);
+        data.write((divisor & 0xFF) as u8);        // Low byte first
+        data.write(((divisor >> 8) & 0xFF) as u8); // High byte second
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+#[repr(u8)]
+pub enum InterruptIndex {
+    Timer = PIC_1_OFFSET,
+    Keyboard,
+}
+
+impl InterruptIndex {
+    fn as_u8(self) -> u8 {
+        self as u8
+    }
+}
+
+static IDT: Lazy<InterruptDescriptorTable> = Lazy::new(|| {
+    let mut idt = InterruptDescriptorTable::new();
+    idt.breakpoint.set_handler_fn(breakpoint_handler);
+    idt.double_fault.set_handler_fn(double_fault_handler);
+    idt[InterruptIndex::Timer.as_u8()].set_handler_fn(timer_interrupt_handler);
+    idt[InterruptIndex::Keyboard.as_u8()].set_handler_fn(keyboard_interrupt_handler);
+    idt
+});
+
+pub fn init_idt() {
+    IDT.load();
+}
+
+extern "x86-interrupt" fn breakpoint_handler(stack_frame: InterruptStackFrame) {
+    println!("EXCEPTION: BREAKPOINT\n{:#?}", stack_frame);
+}
+
+extern "x86-interrupt" fn double_fault_handler(
+    stack_frame: InterruptStackFrame,
+    _error_code: u64,
+) -> ! {
+    panic!("EXCEPTION: DOUBLE FAULT\n{:#?}", stack_frame);
+}
+
+extern "x86-interrupt" fn timer_interrupt_handler(_stack_frame: InterruptStackFrame) {
+    TICKS.fetch_add(1, Ordering::Relaxed);
+    unsafe {
+        PICS.lock()
+            .notify_end_of_interrupt(InterruptIndex::Timer.as_u8());
+    }
+}
+
+extern "x86-interrupt" fn keyboard_interrupt_handler(_stack_frame: InterruptStackFrame) {
+    static KEYBOARD: Lazy<Mutex<Keyboard<layouts::Us104Key, ScancodeSet1>>> = Lazy::new(|| {
+        Mutex::new(Keyboard::new(
+            ScancodeSet1::new(),
+            layouts::Us104Key,
+            HandleControl::Ignore,
+        ))
+    });
+
+    let mut keyboard = KEYBOARD.lock();
+    let mut port = Port::new(0x60);
+
+    let scancode: u8 = unsafe { port.read() };
+            if let Ok(Some(key_event)) = keyboard.add_byte(scancode) {
+                if crate::piano::is_active() {
+                    crate::piano::handle_event(key_event);
+                } else if crate::raycast::is_active() {
+                    crate::raycast::handle_event(key_event);
+                } else if let Some(key) = keyboard.process_keyevent(key_event) {
+                    if crate::matrix::is_active() {
+                        crate::matrix::handle_key(key);
+                    } else if crate::fire::is_active() {
+                        crate::fire::handle_key(key);
+                    } else if crate::snake::is_active() {
+                        crate::snake::handle_key(key);
+                    } else if crate::gfx_demo::is_active() {
+                        crate::gfx_demo::handle_key(key);
+                    
+                    } else if crate::grapher::is_active() {
+                        crate::grapher::handle_key(key);
+                    } else {
+                        crate::shell::handle_key(key);
+                    }
+            }}
+
+    unsafe {
+        PICS.lock()
+            .notify_end_of_interrupt(InterruptIndex::Keyboard.as_u8());
+    }
+}
+
+=== src/main.rs ===
+
+#![no_std]
+#![no_main]
+#![feature(abi_x86_interrupt)]
+use bootloader as _;
+
+mod interrupts;
+mod shell;
+mod vga_buffer;
+mod matrix;
+mod fire;
+mod snake;
+mod sound;
+mod piano;
+mod vga_gfx;
+mod gfx_demo;
+mod grapher;
+mod sysinfo;
+mod crunch;
+mod raycast;
+
+use core::panic::PanicInfo;
+use vga_buffer::Color;
+
+use x86_64::registers::control::{Cr0, Cr0Flags, Cr4, Cr4Flags};
+
+pub fn enable_fpu_sse() {
+    unsafe {
+        // CR0 : désactiver l'émulation FPU (EM) et activer Monitor Coprocessor (MP)
+        let mut cr0 = Cr0::read();
+        cr0.remove(Cr0Flags::EMULATE_COPROCESSOR);
+        cr0.insert(Cr0Flags::MONITOR_COPROCESSOR);
+        Cr0::write(cr0);
+
+        // CR4 : activer OSFXSR (SSE + FXSAVE/FXRSTOR) et les exceptions SIMD
+        let mut cr4 = Cr4::read();
+        cr4.insert(Cr4Flags::OSFXSR | Cr4Flags::OSXMMEXCPT_ENABLE);
+        Cr4::write(cr4);
+
+        // Initialiser le FPU x87
+        core::arch::asm!("fninit", options(nomem, nostack));
+    }
+}
+
+fn wait_ticks(ticks: u64) {
+    let start = interrupts::ticks();
+    let mut last = start;
+    while interrupts::ticks().wrapping_sub(start) < ticks {
+        x86_64::instructions::hlt();
+        let now = interrupts::ticks();
+        if now != last {
+            last = now;
+            sound::tick();
+        }
+    }
+}
+
+const LOGO_LINES: [&str; 5] = [
+    r"    ___                    ____  _____",
+    r"   /   |  _________  _____/ __ \/ ___/",
+    r"  / /| | / ___/ __ \/ ___/ / / /\__ \ ",
+    r" / ___ |/ /  / / / (__  ) /_/ /___/ / ",
+    r"/_/  |_/_/  /_/ /_/____/\____//____/  ",
+];
+
+fn boot_splash_anim() {
+
+    vga_buffer::clear_screen();
+    vga_buffer::hide_cursor();
+
+    let start_row = 9;
+    let start_col = (80 - LOGO_LINES[0].len()) / 2;
+
+    for (i, line) in LOGO_LINES.iter().enumerate() {
+        let row = start_row + i;
+
+        // Flash blanc rapide sur la ligne qui arrive...
+        for (x, &b) in line.as_bytes().iter().enumerate() {
+            vga_buffer::write_char_at(row, start_col + x, b, Color::White, Color::Black);
+        }
+        wait_ticks(2);
+
+        // ...puis elle se pose en LightCyan
+        for (x, &b) in line.as_bytes().iter().enumerate() {
+            vga_buffer::write_char_at(row, start_col + x, b, Color::LightCyan, Color::Black);
+        }
+        wait_ticks(2);
+    }
+
+    let sub = "x86_64 Rust Kernel  |  v0.2";
+    let sub_col = (80 - sub.len()) / 2;
+    for (x, &b) in sub.as_bytes().iter().enumerate() {
+        vga_buffer::write_char_at(start_row + 6, sub_col + x, b, Color::DarkGray, Color::Black);
+    }
+
+    wait_ticks(18);
+}
+
+pub fn print_splash() {
+    vga_buffer::set_color(Color::LightCyan, Color::Black);
+    println!();
+    for line in LOGO_LINES {
+        println!("{}", line);
+    }
+    println!();
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn _start() -> ! {
+    enable_fpu_sse();
+
+    interrupts::init_idt();
+    unsafe { interrupts::PICS.lock().initialize() };
+    interrupts::init_pit(interrupts::TIMER_HZ as u32);
+    x86_64::instructions::interrupts::enable();
+
+    sound::play_boot_chime();
+    boot_splash_anim();
+
+    vga_buffer::clear_screen();
+    print_splash();
+    vga_buffer::set_color(Color::White, Color::Black);
+    println!("Welcome to ArnsOS v0.2 (x86_64 Rust Kernel)");
+    println!("Type 'help' for a list of commands.\n");
+    shell::print_prompt();
+
+    hlt_loop();
+}
+
+pub fn hlt_loop() -> ! {
+    let mut last_tick = 0;
+    let mut was_active = false;
+
+    loop {
+        x86_64::instructions::hlt();
+
+        let now = interrupts::ticks();
+        if now != last_tick {
+            last_tick = now;
+            sound::tick();
+
+            let matrix_on = matrix::is_active();
+            let fire_on = fire::is_active();
+            let snake_on = snake::is_active();
+            let piano_on = piano::is_active();
+            let gfx_on = gfx_demo::is_active();
+            let raycast_on = raycast::is_active();
+            let grapher_on = grapher::is_active();
+
+            if matrix_on || fire_on || snake_on || piano_on || gfx_on || raycast_on || grapher_on {
+                was_active = true;
+                if matrix_on {
+                    matrix::update();
+                } else if fire_on {
+                    fire::update();
+                } else if snake_on {
+                    snake::update();
+                } else if piano_on {
+                    piano::update();
+                } else if gfx_on {
+                    gfx_demo::update();
+                } else if raycast_on {
+                    raycast::update();
+                } else if grapher_on {
+                    grapher::update();
+                }
+            } else if was_active {
+                was_active = false;
+                if vga_gfx::is_mode_13h() {
+                    vga_gfx::exit_mode_13h();
+                } else {
+                    vga_buffer::clear_screen();
+                }
+                shell::print_prompt();
+            }
+        }
+    }
+}
+
+#[panic_handler]
+fn panic(info: &PanicInfo) -> ! {
+    if vga_gfx::is_mode_13h() {
+        vga_gfx::exit_mode_13h();
+    }
+    vga_buffer::set_color(Color::LightRed, Color::Black);
+    println!("\nKERNEL PANIC: {}", info);
+    hlt_loop();
+}
+
+=== src/matrix.rs ===
+
+use core::sync::atomic::{AtomicBool, Ordering};
+use pc_keyboard::DecodedKey;
+use spin::Mutex;
+use x86_64::instructions::interrupts as cpu_interrupts;
+
+use crate::interrupts;
+use crate::vga_buffer::{self, Color};
+
+const WIDTH: usize = 80;
+const HEIGHT: i16 = 25;
+
+static ACTIVE: AtomicBool = AtomicBool::new(false);
+
+// (Head, Bright trail, Dark trail)
+const PALETTES: [(Color, Color, Color); 6] = [
+    (Color::White, Color::LightGreen, Color::Green),   // 1: Classic Matrix
+    (Color::White, Color::LightCyan, Color::Cyan),     // 2: Cyber Cyan
+    (Color::Yellow, Color::LightRed, Color::Red),      // 3: Red Pill
+    (Color::White, Color::Pink, Color::Magenta),       // 4: Synthwave
+    (Color::White, Color::Yellow, Color::Brown),       // 5: Amber CRT
+    (Color::White, Color::LightBlue, Color::Blue),     // 6: Ice Blue
+];
+
+#[derive(Clone, Copy)]
+struct Column {
+    y: i16,
+    len: i16,
+    speed: u8,
+    counter: u8,
+}
+
+struct MatrixState {
+    cols: [Column; WIDTH],
+    rng: u64,
+    palette_idx: usize,
+}
+
+impl MatrixState {
+    fn next_rand(&mut self) -> u64 {
+        let mut x = self.rng;
+        if x == 0 {
+            x = 0x9E37_79B9_7F4A_7C15;
+        }
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        self.rng = x;
+        x
+    }
+
+    fn rand_char(&mut self) -> u8 {
+        // Printable ASCII characters from '!' (33) to '~' (126)
+        33 + (self.next_rand() % 94) as u8
+    }
+
+    fn reset_col(&mut self, i: usize, stagger: bool) {
+        let offset = if stagger {
+            (self.next_rand() % 30) as i16
+        } else {
+            (self.next_rand() % 12) as i16
+        };
+        self.cols[i] = Column {
+            y: -offset,
+            len: 5 + (self.next_rand() % 14) as i16,
+            speed: 1 + (self.next_rand() % 2) as u8, // 1 = fast, 2 = slower
+            counter: 0,
+        };
+    }
+}
+
+static STATE: Mutex<MatrixState> = Mutex::new(MatrixState {
+    cols: [Column {
+        y: 0,
+        len: 8,
+        speed: 1,
+        counter: 0,
+    }; WIDTH],
+    rng: 1,
+    palette_idx: 0,
+});
+
+pub fn is_active() -> bool {
+    ACTIVE.load(Ordering::Relaxed)
+}
+
+pub fn start() {
+    vga_buffer::clear_screen();
+    vga_buffer::hide_cursor();
+
+    cpu_interrupts::without_interrupts(|| {
+        let mut state = STATE.lock();
+        state.rng = interrupts::ticks().wrapping_mul(6364136223846793005) ^ 0xCAFE_BABE;
+        state.palette_idx = 0;
+        for i in 0..WIDTH {
+            state.reset_col(i, true);
+        }
+    });
+
+    ACTIVE.store(true, Ordering::Relaxed);
+}
+
+pub fn stop() {
+    ACTIVE.store(false, Ordering::Relaxed);
+}
+
+pub fn handle_key(key: DecodedKey) {
+    let mut should_stop = false;
+
+    cpu_interrupts::without_interrupts(|| {
+        let mut state = STATE.lock();
+        match key {
+            DecodedKey::Unicode('q' | 'Q' | '\x1b') => {
+                should_stop = true;
+            }
+            DecodedKey::Unicode('c' | 'C' | ' ' | '\t') => {
+                state.palette_idx = (state.palette_idx + 1) % PALETTES.len();
+            }
+            DecodedKey::Unicode(d @ '1'..='6') => {
+                state.palette_idx = (d as u8 - b'1') as usize;
+            }
+            _ => {}
+        }
+    });
+
+    if should_stop {
+        stop();
+    }
+}
+
+pub fn update() {
+    cpu_interrupts::without_interrupts(|| {
+        let mut state = STATE.lock();
+        let (head_col, bright_col, dark_col) = PALETTES[state.palette_idx];
+
+        for x in 0..WIDTH {
+            state.cols[x].counter += 1;
+            if state.cols[x].counter < state.cols[x].speed {
+                continue;
+            }
+            state.cols[x].counter = 0;
+
+            let y = state.cols[x].y;
+            let len = state.cols[x].len;
+
+            // 1. Bright leading character
+            if y >= 0 && y < HEIGHT {
+                let ch = state.rand_char();
+                vga_buffer::write_char_at(y as usize, x, ch, head_col, Color::Black);
+            }
+
+            // 2. Bright trail just behind the head
+            let body1 = y - 1;
+            if body1 >= 0 && body1 < HEIGHT {
+                let ch = state.rand_char();
+                vga_buffer::write_char_at(body1 as usize, x, ch, bright_col, Color::Black);
+            }
+
+            // 3. Darker fading trail
+            let body2 = y - 4;
+            if body2 >= 0 && body2 < HEIGHT {
+                let ch = state.rand_char();
+                vga_buffer::write_char_at(body2 as usize, x, ch, dark_col, Color::Black);
+            }
+
+            // 4. Erase the tail
+            let tail = y - len;
+            if tail >= 0 && tail < HEIGHT {
+                vga_buffer::write_char_at(tail as usize, x, b' ', Color::Black, Color::Black);
+            }
+
+            state.cols[x].y += 1;
+            if state.cols[x].y - len > HEIGHT {
+                state.reset_col(x, false);
+            }
+        }
+    });
+}
+
+=== src/piano.rs ===
+
+use core::fmt::{self, Write};
+use core::sync::atomic::{AtomicBool, Ordering};
+use pc_keyboard::{KeyCode, KeyEvent, KeyState};
+use spin::Mutex;
+use x86_64::instructions::interrupts as cpu_interrupts;
+
+use crate::sound;
+use crate::vga_gfx::{self, FB_SIZE, WIDTH};
+
+const KEY_START_X: isize = 10; // 10 white keys * 30 px = 300 px centered in 320
+const WHITE_W: isize = 30;
+const WHITE_TOP: isize = 86;
+const WHITE_BOT: isize = 182;
+const BLACK_W: isize = 18;
+const BLACK_BOT: isize = 142;
+
+const SCOPE_X: isize = 10;
+const SCOPE_Y: isize = 22;
+const SCOPE_W: isize = 300;
+const SCOPE_H: isize = 56;
+
+static ACTIVE: AtomicBool = AtomicBool::new(false);
+
+// Custom Mode 13h palette indices
+const COL_BG: u8 = 0;
+const COL_HUD_BG: u8 = 1;
+const COL_TEXT: u8 = 2;
+const COL_ACCENT: u8 = 3;
+const COL_DIM: u8 = 4;
+const COL_SCOPE_BG: u8 = 5;
+const COL_SCOPE_GRID: u8 = 6;
+const COL_SCOPE_WAVE: u8 = 7;
+const COL_WHITE_KEY: u8 = 8;
+const COL_WHITE_SHADE: u8 = 9;
+const COL_WHITE_PRESS: u8 = 10;
+const COL_BLACK_KEY: u8 = 11;
+const COL_BLACK_HI: u8 = 12;
+const COL_BLACK_PRESS: u8 = 13;
+const COL_BORDER: u8 = 14;
+
+const OCT6_FREQ: [u32; 12] = [
+    1047, 1109, 1175, 1245, 1319, 1397, 1480, 1568, 1661, 1760, 1865, 1976,
+];
+
+const NOTE_NAMES: [&str; 12] = [
+    "C ", "C#", "D ", "D#", "E ", "F ", "F#", "G ", "G#", "A ", "A#", "B ",
+];
+
+struct KeyDef {
+    code: KeyCode,
+    label: u8,
+    semitone: u8,
+    is_black: bool,
+    white_slot: usize,
+}
+
+const KEYS: [KeyDef; 17] = [
+    // White keys
+    KeyDef { code: KeyCode::A,    label: b'A', semitone: 0,  is_black: false, white_slot: 0 },
+    KeyDef { code: KeyCode::S,    label: b'S', semitone: 2,  is_black: false, white_slot: 1 },
+    KeyDef { code: KeyCode::D,    label: b'D', semitone: 4,  is_black: false, white_slot: 2 },
+    KeyDef { code: KeyCode::F,    label: b'F', semitone: 5,  is_black: false, white_slot: 3 },
+    KeyDef { code: KeyCode::G,    label: b'G', semitone: 7,  is_black: false, white_slot: 4 },
+    KeyDef { code: KeyCode::H,    label: b'H', semitone: 9,  is_black: false, white_slot: 5 },
+    KeyDef { code: KeyCode::J,    label: b'J', semitone: 11, is_black: false, white_slot: 6 },
+    KeyDef { code: KeyCode::K,    label: b'K', semitone: 12, is_black: false, white_slot: 7 },
+    KeyDef { code: KeyCode::L,    label: b'L', semitone: 14, is_black: false, white_slot: 8 },
+    KeyDef { code: KeyCode::Oem1, label: b';', semitone: 16, is_black: false, white_slot: 9 },
+    // Black keys
+    KeyDef { code: KeyCode::W, label: b'W', semitone: 1,  is_black: true, white_slot: 0 },
+    KeyDef { code: KeyCode::E, label: b'E', semitone: 3,  is_black: true, white_slot: 1 },
+    KeyDef { code: KeyCode::T, label: b'T', semitone: 6,  is_black: true, white_slot: 3 },
+    KeyDef { code: KeyCode::Y, label: b'Y', semitone: 8,  is_black: true, white_slot: 4 },
+    KeyDef { code: KeyCode::U, label: b'U', semitone: 10, is_black: true, white_slot: 5 },
+    KeyDef { code: KeyCode::O, label: b'O', semitone: 13, is_black: true, white_slot: 7 },
+    KeyDef { code: KeyCode::P, label: b'P', semitone: 15, is_black: true, white_slot: 8 },
+];
+
+struct StrBuf {
+    buf: [u8; 48],
+    len: usize,
+}
+
+impl StrBuf {
+    fn new() -> Self {
+        Self { buf: [0; 48], len: 0 }
+    }
+    fn as_str(&self) -> &str {
+        core::str::from_utf8(&self.buf[..self.len]).unwrap_or("")
+    }
+}
+
+impl Write for StrBuf {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        for &b in s.as_bytes() {
+            if self.len < self.buf.len() {
+                self.buf[self.len] = b;
+                self.len += 1;
+            }
+        }
+        Ok(())
+    }
+}
+
+struct PianoState {
+    octave: u8,
+    active_key: Option<usize>,
+    phase: u32,
+}
+
+static STATE: Mutex<PianoState> = Mutex::new(PianoState {
+    octave: 4,
+    active_key: None,
+    phase: 0,
+});
+
+fn load_palette() {
+    vga_gfx::set_palette_color(COL_BG, 5, 6, 10);
+    vga_gfx::set_palette_color(COL_HUD_BG, 8, 12, 24);
+    vga_gfx::set_palette_color(COL_TEXT, 63, 63, 63);
+    vga_gfx::set_palette_color(COL_ACCENT, 63, 52, 16);
+    vga_gfx::set_palette_color(COL_DIM, 28, 32, 40);
+    vga_gfx::set_palette_color(COL_SCOPE_BG, 2, 10, 8);
+    vga_gfx::set_palette_color(COL_SCOPE_GRID, 6, 22, 18);
+    vga_gfx::set_palette_color(COL_SCOPE_WAVE, 14, 63, 46);
+    vga_gfx::set_palette_color(COL_WHITE_KEY, 58, 59, 61);
+    vga_gfx::set_palette_color(COL_WHITE_SHADE, 38, 40, 44);
+    vga_gfx::set_palette_color(COL_WHITE_PRESS, 18, 54, 63);
+    vga_gfx::set_palette_color(COL_BLACK_KEY, 6, 7, 10);
+    vga_gfx::set_palette_color(COL_BLACK_HI, 18, 20, 26);
+    vga_gfx::set_palette_color(COL_BLACK_PRESS, 58, 36, 10);
+    vga_gfx::set_palette_color(COL_BORDER, 14, 42, 54);
+}
+
+fn note_freq(octave: u8, semitone: u8) -> u32 {
+    let oct = octave + (semitone / 12);
+    let idx = (semitone % 12) as usize;
+    let base = OCT6_FREQ[idx];
+    if oct <= 6 {
+        base >> (6 - oct)
+    } else {
+        base << (oct - 6)
+    }
+}
+
+fn find_key(code: KeyCode) -> Option<usize> {
+    KEYS.iter().position(|k| k.code == code)
+}
+
+pub fn is_active() -> bool {
+    ACTIVE.load(Ordering::Relaxed)
+}
+
+pub fn start() {
+    vga_gfx::enter_mode_13h();
+    load_palette();
+
+    cpu_interrupts::without_interrupts(|| {
+        let mut state = STATE.lock();
+        state.octave = 4;
+        state.active_key = None;
+        state.phase = 0;
+    });
+
+    ACTIVE.store(true, Ordering::Relaxed);
+}
+
+pub fn stop() {
+    sound::stop_tone();
+    ACTIVE.store(false, Ordering::Relaxed);
+}
+
+pub fn handle_event(event: KeyEvent) {
+    let mut should_stop = false;
+    let mut next_freq: Option<u32> = None;
+    let mut silence = false;
+
+    cpu_interrupts::without_interrupts(|| {
+        let mut state = STATE.lock();
+
+        match event.state {
+            KeyState::Down => match event.code {
+                KeyCode::Q | KeyCode::Escape => {
+                    should_stop = true;
+                }
+                KeyCode::Z | KeyCode::ArrowLeft => {
+                    if state.octave > 2 {
+                        state.octave -= 1;
+                        if let Some(idx) = state.active_key {
+                            next_freq = Some(note_freq(state.octave, KEYS[idx].semitone));
+                        }
+                    }
+                }
+                KeyCode::X | KeyCode::ArrowRight => {
+                    if state.octave < 6 {
+                        state.octave += 1;
+                        if let Some(idx) = state.active_key {
+                            next_freq = Some(note_freq(state.octave, KEYS[idx].semitone));
+                        }
+                    }
+                }
+                KeyCode::M => {
+                    let muted = !sound::is_muted();
+                    sound::set_muted(muted);
+                }
+                code => {
+                    if let Some(idx) = find_key(code) {
+                        if state.active_key != Some(idx) {
+                            state.active_key = Some(idx);
+                            next_freq = Some(note_freq(state.octave, KEYS[idx].semitone));
+                        }
+                    }
+                }
+            },
+            KeyState::Up => {
+                if let Some(idx) = find_key(event.code) {
+                    if state.active_key == Some(idx) {
+                        state.active_key = None;
+                        silence = true;
+                    }
+                }
+            }
+            _ => {}
+        }
+    });
+
+    if should_stop {
+        stop();
+    } else if silence {
+        sound::stop_tone();
+    } else if let Some(freq) = next_freq {
+        sound::start_tone(freq);
+    }
+}
+
+pub fn update() {
+    cpu_interrupts::without_interrupts(|| {
+        let mut state = STATE.lock();
+        state.phase = state.phase.wrapping_add(4);
+        vga_gfx::with_backbuffer(|buf| render(&state, buf));
+    });
+
+    vga_gfx::present();
+}
+
+fn render(state: &PianoState, buf: &mut [u8; FB_SIZE]) {
+    buf.fill(COL_BG);
+
+    // 1. Top HUD bar
+    vga_gfx::fill_rect(buf, 0, 0, WIDTH as isize, 16, COL_HUD_BG);
+    let mute_str = if sound::is_muted() { "MUTE" } else { "ON  " };
+    let mut hud = StrBuf::new();
+    if let Some(idx) = state.active_key {
+        let semi = KEYS[idx].semitone;
+        let oct = state.octave + (semi / 12);
+        let name = NOTE_NAMES[(semi % 12) as usize];
+        let freq = note_freq(state.octave, semi);
+        let _ = write!(
+            hud,
+            "SYNTH O{} {}{} {:4}Hz SPK:{}",
+            state.octave, name, oct, freq, mute_str
+        );
+    } else {
+        let _ = write!(
+            hud,
+            "SYNTH O{} ---    0Hz SPK:{}",
+            state.octave, mute_str
+        );
+    }
+    vga_gfx::draw_str_8x8(buf, 8, 4, hud.as_str(), COL_TEXT);
+
+    // 2. Real-time square-wave oscilloscope
+    vga_gfx::fill_rect(buf, SCOPE_X - 1, SCOPE_Y - 1, SCOPE_W + 2, SCOPE_H + 2, COL_BORDER);
+    vga_gfx::fill_rect(buf, SCOPE_X, SCOPE_Y, SCOPE_W, SCOPE_H, COL_SCOPE_BG);
+
+    // Scope grid
+    let mid_y = SCOPE_Y + SCOPE_H / 2;
+    vga_gfx::draw_line(buf, SCOPE_X, mid_y, SCOPE_X + SCOPE_W - 1, mid_y, COL_SCOPE_GRID);
+    for gx in (SCOPE_X + 30..SCOPE_X + SCOPE_W).step_by(30) {
+        vga_gfx::draw_line(buf, gx, SCOPE_Y, gx, SCOPE_Y + SCOPE_H - 1, COL_SCOPE_GRID);
+    }
+
+    let active_freq = if sound::is_muted() {
+        None
+    } else {
+        state.active_key.map(|i| note_freq(state.octave, KEYS[i].semitone))
+    };
+
+    if let Some(freq) = active_freq {
+        let amp = 18isize;
+        let high_y = mid_y - amp;
+        let low_y = mid_y + amp;
+        let mut prev_high = false;
+
+        for dx in 0..SCOPE_W {
+            // Fixed-point phase scaled by frequency so higher notes show denser waves
+            let p = ((dx as u32 + state.phase) * freq) / 60;
+            let is_high = (p & 128) != 0;
+            let y = if is_high { high_y } else { low_y };
+
+            if dx > 0 && is_high != prev_high {
+                vga_gfx::draw_line(buf, SCOPE_X + dx, high_y, SCOPE_X + dx, low_y, COL_SCOPE_WAVE);
+            } else {
+                vga_gfx::put_pixel(buf, SCOPE_X + dx, y, COL_SCOPE_WAVE);
+                vga_gfx::put_pixel(buf, SCOPE_X + dx, y + 1, COL_SCOPE_WAVE);
+            }
+            prev_high = is_high;
+        }
+    } else {
+        vga_gfx::draw_line(buf, SCOPE_X, mid_y, SCOPE_X + SCOPE_W - 1, mid_y, COL_SCOPE_WAVE);
+    }
+
+    // 3. White keys
+    for (i, key) in KEYS.iter().enumerate().filter(|(_, k)| !k.is_black) {
+        let pressed = state.active_key == Some(i);
+        let x0 = KEY_START_X + (key.white_slot as isize) * WHITE_W;
+        let fill = if pressed { COL_WHITE_PRESS } else { COL_WHITE_KEY };
+        let y_off = if pressed { 2 } else { 0 };
+
+        // Key body with 2 px gap between keys
+        vga_gfx::fill_rect(buf, x0, WHITE_TOP + y_off, WHITE_W - 2, WHITE_BOT - WHITE_TOP - y_off, fill);
+        // Bottom 3D lip
+        if !pressed {
+            vga_gfx::fill_rect(buf, x0, WHITE_BOT - 4, WHITE_W - 2, 4, COL_WHITE_SHADE);
+        }
+
+        let note = NOTE_NAMES[(key.semitone % 12) as usize].as_bytes()[0];
+        let fg = if pressed { COL_TEXT } else { COL_BLACK_KEY };
+        vga_gfx::draw_char_8x8(buf, x0 + 10, WHITE_BOT - 24 + y_off, note, fg);
+        vga_gfx::draw_char_8x8(buf, x0 + 10, WHITE_BOT - 13 + y_off, key.label, fg);
+    }
+
+    // 4. Black keys on top
+    for (i, key) in KEYS.iter().enumerate().filter(|(_, k)| k.is_black) {
+        let pressed = state.active_key == Some(i);
+        let x0 = KEY_START_X + ((key.white_slot + 1) as isize) * WHITE_W - (BLACK_W / 2) - 1;
+        let fill = if pressed { COL_BLACK_PRESS } else { COL_BLACK_KEY };
+        let y_off = if pressed { 2 } else { 0 };
+
+        vga_gfx::fill_rect(buf, x0, WHITE_TOP, BLACK_W, BLACK_BOT - WHITE_TOP + y_off, fill);
+        if !pressed {
+            // Subtle bevel highlight
+            vga_gfx::fill_rect(buf, x0 + 2, WHITE_TOP + 2, BLACK_W - 4, BLACK_BOT - WHITE_TOP - 8, COL_BLACK_HI);
+        }
+
+        let fg = if pressed { COL_ACCENT } else { COL_TEXT };
+        vga_gfx::draw_char_8x8(buf, x0 + 5, BLACK_BOT - 14 + y_off, key.label, fg);
+    }
+
+    // 5. Bottom hint
+    vga_gfx::draw_str_8x8(buf, 44, 189, "[Z/X]OCT [M]MUTE [Q]EXIT", COL_DIM);
+}
+
+=== src/shell.rs ===
+
+use pc_keyboard::{DecodedKey, KeyCode};
+use spin::Mutex;
+use x86_64::instructions::port::Port;
+
+use crate::interrupts;
+use crate::vga_buffer::{self, Color};
+use crate::{print, println};
+
+const PROMPT_LEN: usize = 6;   // "arns> "
+const BUFFER_SIZE: usize = 73; // 6 + 73 = 79 (reste toujours sur 1 ligne VGA)
+const HISTORY_SIZE: usize = 16;
+
+use core::sync::atomic::{AtomicBool, Ordering};
+
+static READY: AtomicBool = AtomicBool::new(false);
+
+struct Shell {
+    buffer: [u8; BUFFER_SIZE],
+    len: usize,
+    cursor: usize,
+    text_color: Color,
+    history: [[u8; BUFFER_SIZE]; HISTORY_SIZE],
+    history_lens: [usize; HISTORY_SIZE],
+    history_count: usize,
+    history_head: usize,
+    history_nav: Option<usize>,
+}
+
+impl Shell {
+    fn push_history(&mut self, cmd: &[u8]) {
+        if cmd.is_empty() {
+            return;
+        }
+        // Évite les doublons consécutifs
+        if self.history_count > 0 {
+            let last = (self.history_head + HISTORY_SIZE - 1) % HISTORY_SIZE;
+            let last_len = self.history_lens[last];
+            if last_len == cmd.len() && &self.history[last][..last_len] == cmd {
+                return;
+            }
+        }
+        let slot = self.history_head;
+        self.history[slot][..cmd.len()].copy_from_slice(cmd);
+        self.history_lens[slot] = cmd.len();
+        self.history_head = (self.history_head + 1) % HISTORY_SIZE;
+        if self.history_count < HISTORY_SIZE {
+            self.history_count += 1;
+        }
+    }
+
+    fn load_history(&mut self, steps_back: usize) {
+        let idx = (self.history_head + HISTORY_SIZE - 1 - steps_back) % HISTORY_SIZE;
+        let h_len = self.history_lens[idx];
+        self.buffer[..h_len].copy_from_slice(&self.history[idx][..h_len]);
+        self.len = h_len;
+        self.cursor = h_len;
+    }
+}
+
+static SHELL: Mutex<Shell> = Mutex::new(Shell {
+    buffer: [0; BUFFER_SIZE],
+    len: 0,
+    cursor: 0,
+    text_color: Color::White,
+    history: [[0; BUFFER_SIZE]; HISTORY_SIZE],
+    history_lens: [0; HISTORY_SIZE],
+    history_count: 0,
+    history_head: 0,
+    history_nav: None,
+});
+
+pub fn print_prompt() {
+    READY.store(true, Ordering::Relaxed);
+    let text_color = SHELL.lock().text_color;
+    vga_buffer::set_color(Color::LightGreen, Color::Black);
+    print!("arns> ");
+    vga_buffer::set_color(text_color, Color::Black);
+}
+
+pub fn handle_key(key: DecodedKey) {
+    if !READY.load(Ordering::Relaxed) {
+        return;
+    }
+    match key {
+        DecodedKey::Unicode('\n') => {
+            println!();
+            let mut cmd_buf = [0u8; BUFFER_SIZE];
+            let cmd_len;
+            {
+                let mut shell = SHELL.lock();
+                cmd_len = shell.len;
+                cmd_buf[..cmd_len].copy_from_slice(&shell.buffer[..cmd_len]);
+                shell.push_history(&cmd_buf[..cmd_len]);
+                shell.len = 0;
+                shell.cursor = 0;
+                shell.history_nav = None;
+            }
+            if let Ok(line) = core::str::from_utf8(&cmd_buf[..cmd_len]) {
+                execute(line.trim());
+            }
+            if !crate::matrix::is_active()
+                && !crate::fire::is_active()
+                && !crate::snake::is_active()
+                && !crate::piano::is_active()
+                && !crate::gfx_demo::is_active()
+                && !crate::grapher::is_active()
+            {
+                print_prompt();
+            }
+        }
+        DecodedKey::Unicode('\x08') => {
+            let mut snapshot = [0u8; BUFFER_SIZE];
+            let mut redraw = None;
+            {
+                let mut shell = SHELL.lock();
+                if shell.cursor > 0 {
+                    let prev_len = shell.len;
+                    let c = shell.cursor;
+                    shell.buffer.copy_within(c..prev_len, c - 1);
+                    shell.len -= 1;
+                    shell.cursor -= 1;
+                    shell.history_nav = None;
+                    snapshot[..shell.len].copy_from_slice(&shell.buffer[..shell.len]);
+                    redraw = Some((shell.len, shell.cursor, prev_len));
+                }
+            }
+            if let Some((len, cursor, prev_len)) = redraw {
+                vga_buffer::redraw_input(PROMPT_LEN, &snapshot[..len], cursor, prev_len);
+            }
+        }
+        DecodedKey::Unicode('\x7f') | DecodedKey::RawKey(KeyCode::Delete) => {
+            let mut snapshot = [0u8; BUFFER_SIZE];
+            let mut redraw = None;
+            {
+                let mut shell = SHELL.lock();
+                if shell.cursor < shell.len {
+                    let prev_len = shell.len;
+                    let c = shell.cursor;
+                    shell.buffer.copy_within(c + 1..prev_len, c);
+                    shell.len -= 1;
+                    shell.history_nav = None;
+                    snapshot[..shell.len].copy_from_slice(&shell.buffer[..shell.len]);
+                    redraw = Some((shell.len, shell.cursor, prev_len));
+                }
+            }
+            if let Some((len, cursor, prev_len)) = redraw {
+                vga_buffer::redraw_input(PROMPT_LEN, &snapshot[..len], cursor, prev_len);
+            }
+        }
+        DecodedKey::RawKey(KeyCode::ArrowLeft) => {
+            let mut snapshot = [0u8; BUFFER_SIZE];
+            let mut redraw = None;
+            {
+                let mut shell = SHELL.lock();
+                if shell.cursor > 0 {
+                    shell.cursor -= 1;
+                    snapshot[..shell.len].copy_from_slice(&shell.buffer[..shell.len]);
+                    redraw = Some((shell.len, shell.cursor));
+                }
+            }
+            if let Some((len, cursor)) = redraw {
+                vga_buffer::redraw_input(PROMPT_LEN, &snapshot[..len], cursor, len);
+            }
+        }
+        DecodedKey::RawKey(KeyCode::ArrowRight) => {
+            let mut snapshot = [0u8; BUFFER_SIZE];
+            let mut redraw = None;
+            {
+                let mut shell = SHELL.lock();
+                if shell.cursor < shell.len {
+                    shell.cursor += 1;
+                    snapshot[..shell.len].copy_from_slice(&shell.buffer[..shell.len]);
+                    redraw = Some((shell.len, shell.cursor));
+                }
+            }
+            if let Some((len, cursor)) = redraw {
+                vga_buffer::redraw_input(PROMPT_LEN, &snapshot[..len], cursor, len);
+            }
+        }
+        DecodedKey::RawKey(KeyCode::Home) => {
+            let mut snapshot = [0u8; BUFFER_SIZE];
+            let (len, cursor) = {
+                let mut shell = SHELL.lock();
+                shell.cursor = 0;
+                snapshot[..shell.len].copy_from_slice(&shell.buffer[..shell.len]);
+                (shell.len, shell.cursor)
+            };
+            vga_buffer::redraw_input(PROMPT_LEN, &snapshot[..len], cursor, len);
+        }
+        DecodedKey::RawKey(KeyCode::End) => {
+            let mut snapshot = [0u8; BUFFER_SIZE];
+            let (len, cursor) = {
+                let mut shell = SHELL.lock();
+                shell.cursor = shell.len;
+                snapshot[..shell.len].copy_from_slice(&shell.buffer[..shell.len]);
+                (shell.len, shell.cursor)
+            };
+            vga_buffer::redraw_input(PROMPT_LEN, &snapshot[..len], cursor, len);
+        }
+        DecodedKey::RawKey(KeyCode::ArrowUp) => {
+            let mut snapshot = [0u8; BUFFER_SIZE];
+            let mut redraw = None;
+            {
+                let mut shell = SHELL.lock();
+                if shell.history_count > 0 {
+                    let prev_len = shell.len;
+                    let next = match shell.history_nav {
+                        None => 0,
+                        Some(n) => (n + 1).min(shell.history_count - 1),
+                    };
+                    shell.history_nav = Some(next);
+                    shell.load_history(next);
+                    snapshot[..shell.len].copy_from_slice(&shell.buffer[..shell.len]);
+                    redraw = Some((shell.len, shell.cursor, prev_len));
+                }
+            }
+            if let Some((len, cursor, prev_len)) = redraw {
+                vga_buffer::redraw_input(PROMPT_LEN, &snapshot[..len], cursor, prev_len);
+            }
+        }
+        DecodedKey::RawKey(KeyCode::ArrowDown) => {
+            let mut snapshot = [0u8; BUFFER_SIZE];
+            let mut redraw = None;
+            {
+                let mut shell = SHELL.lock();
+                if let Some(n) = shell.history_nav {
+                    let prev_len = shell.len;
+                    if n == 0 {
+                        shell.history_nav = None;
+                        shell.len = 0;
+                        shell.cursor = 0;
+                    } else {
+                        let next = n - 1;
+                        shell.history_nav = Some(next);
+                        shell.load_history(next);
+                    }
+                    snapshot[..shell.len].copy_from_slice(&shell.buffer[..shell.len]);
+                    redraw = Some((shell.len, shell.cursor, prev_len));
+                }
+            }
+            if let Some((len, cursor, prev_len)) = redraw {
+                vga_buffer::redraw_input(PROMPT_LEN, &snapshot[..len], cursor, prev_len);
+            }
+        }
+        DecodedKey::Unicode(c) if c.is_ascii() && !c.is_ascii_control() => {
+            let mut snapshot = [0u8; BUFFER_SIZE];
+            let mut redraw = None;
+            {
+                let mut shell = SHELL.lock();
+                if shell.len < BUFFER_SIZE {
+                    let prev_len = shell.len;
+                    let cur = shell.cursor;
+                    shell.buffer.copy_within(cur..prev_len, cur + 1);
+                    shell.buffer[cur] = c as u8;
+                    shell.len += 1;
+                    shell.cursor += 1;
+                    shell.history_nav = None;
+                    snapshot[..shell.len].copy_from_slice(&shell.buffer[..shell.len]);
+                    redraw = Some((shell.len, shell.cursor, prev_len));
+                }
+            }
+            if let Some((len, cursor, prev_len)) = redraw {
+                vga_buffer::redraw_input(PROMPT_LEN, &snapshot[..len], cursor, prev_len);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn execute(line: &str) {
+    if line.is_empty() {
+        return;
+    }
+
+    let (cmd, arg) = match line.split_once(' ') {
+        Some((c, a)) => (c, a.trim()),
+        None => (line, ""),
+    };
+
+    match cmd {
+        "help" => {
+            println!("Available commands:");
+            vga_buffer::set_color(Color::Yellow, Color::Black);
+            println!("--- SYSTEM ---");
+            vga_buffer::clear_color();
+            println!("  reboot        - Reboot the system");
+            println!("  help          - Show this message");
+            println!("  cpuid         - Show CPU vendor, brand & features");
+            println!("  bench         - Run CPU & RAM cycle benchmarks");
+            println!("  about         - System info");
+            println!("  clear         - Clear the screen");
+            println!("  splash         - Show the splash screen");
+            println!("  uptime        - Show time since boot");
+            println!("  beep <freq> <ms> - Play a beep sound (default: 440Hz, 150ms)");
+            println!("  sound <on|off> - Enable or disable sound");
+            println!("  graph <expr>  - Plot f(x) in Mode 13h (e.g. graph 4*x/3 + 2/3)");
+            println!("  mute          - Toggle sound mute");
+            vga_buffer::set_color(Color::Yellow, Color::Black);
+            println!("--- SHELL ---");
+            vga_buffer::clear_color();
+            println!("  echo <text>   - Print text back");
+            println!("  color <name>  - Change text color (white, cyan, green, yellow, red, pink)");
+            println!("  calc <expr>   - Evaluate a math expression (e.g. calc 2^10 + 42)");
+            println!("  crunch <mode> - Math cruncher (pi, factor, primes, fib, collatz)");
+            vga_buffer::set_color(Color::Yellow, Color::Black);
+            println!("--- ANIMATIONS ---");
+            vga_buffer::clear_color();
+            println!("  matrix        - Start the Matrix effect");
+            println!("  fire          - Start the fire animation, based on the classic DOOM fire effect");
+            println!("  gfx [plasma|fire|test] - VGA Mode 13h (320x200x256) graphics demo");
+            vga_buffer::set_color(Color::Yellow, Color::Black);
+            println!("--- GAMES ---");
+            vga_buffer::clear_color();
+            println!("  snake         - Start the Snake game");
+            println!("  piano         - Start the Piano game");
+            println!("  raycast       - 3D Wolfenstein-style raycaster");
+        }
+        "calc" => {
+            if arg.is_empty() {
+                println!("Usage: calc <expr> (e.g. calc sin(pi/2) + 2^10)");
+                return;
+            }
+            match crate::grapher::eval_const(arg) {
+                Some(val) => {
+                    let neg = val < 0;
+                    let abs = val.unsigned_abs();
+                    let int_part = abs >> 16;
+                    let frac_4 = ((abs & 0xFFFF) * 10_000 + 32_768) >> 16;
+
+                    let sign = if neg && (int_part > 0 || frac_4 > 0) { "-" } else { "" };
+                    if frac_4 == 0 {
+                        println!("= {}{}", sign, int_part);
+                    } else {
+                        // Enlève les zéros inutiles à droite (ex: 2.5000 -> 2.5)
+                        let mut f = frac_4;
+                        let mut digits = 4usize;
+                        while f % 10 == 0 && digits > 1 {
+                            f /= 10;
+                            digits -= 1;
+                        }
+                        match digits {
+                            1 => println!("= {}{}.{:01}", sign, int_part, f),
+                            2 => println!("= {}{}.{:02}", sign, int_part, f),
+                            3 => println!("= {}{}.{:03}", sign, int_part, f),
+                            _ => println!("= {}{}.{:04}", sign, int_part, f),
+                        }
+                    }
+                }
+                None => {
+                    println!("Invalid expression: '{}'", arg);
+                }
+            }
+        }
+        "about" => {
+            println!("ArnsOS v0.2 - 64-bit freestanding Rust kernel");
+            println!("Arch: x86_64 | Video: VGA 80x25 Text | Input: PS/2 IRQ 1");
+        }
+        "clear" => {
+            vga_buffer::clear_screen();
+        }
+        "uptime" => {
+            let ticks = interrupts::ticks();
+            let seconds = ticks / interrupts::TIMER_HZ;
+            let tenths = ((ticks % interrupts::TIMER_HZ) * 10) / interrupts::TIMER_HZ;
+            println!("Uptime: {}.{}s ({} ticks @ {}Hz)", seconds, tenths, ticks, interrupts::TIMER_HZ);
+        }
+        "echo" => {
+            println!("{}", arg);
+        }
+        "crunch" => {
+                crate::crunch::run(arg);
+        }
+        "raycast" => {
+            crate::raycast::start();
+        }
+        "color" => {
+            let new_color = match arg {
+                "white" => Some(Color::White),
+                "cyan" => Some(Color::LightCyan),
+                "green" => Some(Color::LightGreen),
+                "yellow" => Some(Color::Yellow),
+                "red" => Some(Color::LightRed),
+                "pink" => Some(Color::Pink),
+                _ => None,
+            };
+            if let Some(color) = new_color {
+                SHELL.lock().text_color = color;
+                vga_buffer::set_color(color, Color::Black);
+                println!("Color updated.");
+            } else {
+                println!("Usage: color <white|cyan|green|yellow|red|pink>");
+            }
+        }
+        "cpuid" => {
+        crate::sysinfo::print_cpuid();
+        }
+        "bench" => {
+            crate::sysinfo::run_bench();
+        }
+        "splash" => {
+            crate::print_splash();
+            let text_color = SHELL.lock().text_color;
+            vga_buffer::set_color(text_color, Color::Black);
+        }
+        "graph" => {
+            crate::grapher::start(arg);
+        }
+        "beep" => {
+            let mut parts = arg.split_whitespace();
+            let freq = parts
+                .next()
+                .and_then(|s| s.parse::<u32>().ok())
+                .unwrap_or(440);
+            let ms = parts
+                .next()
+                .and_then(|s| s.parse::<u32>().ok())
+                .unwrap_or(150);
+            crate::sound::play_tone(freq, ms);
+            println!("Beep: {} Hz for {} ms", freq, ms);
+        }
+        "sound" => match arg {
+            "on" => {
+                crate::sound::set_muted(false);
+                println!("Sound enabled.");
+            }
+            "off" => {
+                crate::sound::set_muted(true);
+                println!("Sound muted.");
+            }
+            _ => {
+                let status = if crate::sound::is_muted() { "OFF" } else { "ON" };
+                println!("Sound is currently {} (usage: sound <on|off>)", status);
+            }
+        },
+        "mute" => {
+            let next = !crate::sound::is_muted();
+            crate::sound::set_muted(next);
+            println!("Sound {}.", if next { "muted" } else { "unmuted" });
+        }
+        "matrix" => {
+        crate::matrix::start();
+        }
+        "snake" => {
+            crate::snake::start();
+        }
+        "gfx" => {
+            let mode = match arg {
+                "fire" => 1,
+                "test" => 2,
+                _ => 0,
+            };
+            crate::gfx_demo::start(mode);
+        }
+        "fire" => {
+        crate::fire::start();
+        }
+        "piano" => {
+        crate::piano::start();
+        }
+        "reboot" => {
+            println!("Rebooting...");
+            unsafe {
+                let mut port = Port::<u8>::new(0x64);
+                port.write(0xFE);
+            }
+        }
+        _ => {
+            println!("Unknown command: '{}' (type 'help')", cmd);
+        }
+    }
+}
+
+=== src/snake.rs ===
+
+use core::fmt::{self, Write};
+use core::sync::atomic::{AtomicBool, Ordering};
+use pc_keyboard::{DecodedKey, KeyCode};
+use spin::Mutex;
+use x86_64::instructions::interrupts as cpu_interrupts;
+
+use crate::interrupts;
+use crate::vga_gfx::{self, FB_SIZE, WIDTH};
+
+const TILE: isize = 8;
+const HUD_H: isize = 16;
+const GRID_W: usize = 38; // 38 * 8 = 304 px (8 px margin each side)
+const GRID_H: usize = 22; // 22 * 8 = 176 px
+const ARENA_X: isize = 8;
+const ARENA_Y: isize = 20;
+const MAX_LEN: usize = GRID_W * GRID_H;
+
+static ACTIVE: AtomicBool = AtomicBool::new(false);
+
+// Custom Mode 13h palette indices
+const COL_BG_OUTER: u8 = 0;
+const COL_TILE_A: u8 = 1;
+const COL_TILE_B: u8 = 2;
+const COL_BORDER: u8 = 3;
+const COL_HUD_BG: u8 = 4;
+const COL_TEXT: u8 = 5;
+const COL_ACCENT: u8 = 6;
+const COL_HEAD: u8 = 7;
+const COL_BODY_LIGHT: u8 = 8;
+const COL_BODY_DARK: u8 = 9;
+const COL_EYE: u8 = 10;
+const COL_APPLE: u8 = 11;
+const COL_APPLE_LEAF: u8 = 12;
+const COL_BANNER_BG: u8 = 13;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Dir {
+    Up,
+    Down,
+    Left,
+    Right,
+}
+
+impl Dir {
+    fn is_opposite(self, other: Dir) -> bool {
+        matches!(
+            (self, other),
+            (Dir::Up, Dir::Down)
+                | (Dir::Down, Dir::Up)
+                | (Dir::Left, Dir::Right)
+                | (Dir::Right, Dir::Left)
+        )
+    }
+}
+
+struct StrBuf {
+    buf: [u8; 48],
+    len: usize,
+}
+
+impl StrBuf {
+    fn new() -> Self {
+        Self {
+            buf: [0; 48],
+            len: 0,
+        }
+    }
+
+    fn as_str(&self) -> &str {
+        core::str::from_utf8(&self.buf[..self.len]).unwrap_or("")
+    }
+}
+
+impl Write for StrBuf {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        for &b in s.as_bytes() {
+            if self.len < self.buf.len() {
+                self.buf[self.len] = b;
+                self.len += 1;
+            }
+        }
+        Ok(())
+    }
+}
+
+struct SnakeState {
+    body: [(u8, u8); MAX_LEN],
+    head_idx: usize,
+    len: usize,
+    dir: Dir,
+    next_dir: Dir,
+    food: (u8, u8),
+    score: u32,
+    high_score: u32,
+    tick_acc: u8,
+    paused: bool,
+    game_over: bool,
+    dirty: bool,
+    rng: u64,
+}
+
+impl SnakeState {
+    fn next_rand(&mut self) -> u64 {
+        let mut x = self.rng;
+        if x == 0 {
+            x = 0xA076_1D64_78BD_642F;
+        }
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        self.rng = x;
+        x
+    }
+
+    fn contains(&self, pos: (u8, u8), ignore_tail: bool) -> bool {
+        let check_len = if ignore_tail {
+            self.len.saturating_sub(1)
+        } else {
+            self.len
+        };
+        for i in 0..check_len {
+            let idx = (self.head_idx + MAX_LEN - i) % MAX_LEN;
+            if self.body[idx] == pos {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn spawn_food(&mut self) {
+        for _ in 0..64 {
+            let x = (self.next_rand() % GRID_W as u64) as u8;
+            let y = (self.next_rand() % GRID_H as u64) as u8;
+            if !self.contains((x, y), false) {
+                self.food = (x, y);
+                return;
+            }
+        }
+
+        for y in 0..GRID_H as u8 {
+            for x in 0..GRID_W as u8 {
+                if !self.contains((x, y), false) {
+                    self.food = (x, y);
+                    return;
+                }
+            }
+        }
+    }
+
+    fn move_delay(&self) -> u8 {
+        // Starts at 6 ticks (~10 steps/s), speeds up down to 2 ticks (~30 steps/s)
+        let speedups = (self.score / 5).min(4) as u8;
+        6 - speedups
+    }
+
+    fn reset(&mut self) {
+        self.rng = interrupts::ticks().wrapping_mul(6364136223846793005) ^ 0x5A4E_414B;
+        self.dir = Dir::Right;
+        self.next_dir = Dir::Right;
+        self.score = 0;
+        self.tick_acc = 0;
+        self.paused = false;
+        self.game_over = false;
+
+        // Start as a 4-segment snake in the center
+        self.len = 4;
+        self.head_idx = 3;
+        for i in 0..4 {
+            self.body[i] = (17 + i as u8, 11);
+        }
+
+        self.spawn_food();
+        self.dirty = true;
+    }
+}
+
+static STATE: Mutex<SnakeState> = Mutex::new(SnakeState {
+    body: [(0, 0); MAX_LEN],
+    head_idx: 0,
+    len: 0,
+    dir: Dir::Right,
+    next_dir: Dir::Right,
+    food: (0, 0),
+    score: 0,
+    high_score: 0,
+    tick_acc: 0,
+    paused: false,
+    game_over: false,
+    dirty: true,
+    rng: 1,
+});
+
+fn load_palette() {
+    vga_gfx::set_palette_color(COL_BG_OUTER, 4, 5, 9);
+    vga_gfx::set_palette_color(COL_TILE_A, 7, 9, 14);
+    vga_gfx::set_palette_color(COL_TILE_B, 9, 11, 17);
+    vga_gfx::set_palette_color(COL_BORDER, 14, 48, 56);
+    vga_gfx::set_palette_color(COL_HUD_BG, 8, 12, 24);
+    vga_gfx::set_palette_color(COL_TEXT, 63, 63, 63);
+    vga_gfx::set_palette_color(COL_ACCENT, 63, 52, 16);
+    vga_gfx::set_palette_color(COL_HEAD, 42, 63, 18);
+    vga_gfx::set_palette_color(COL_BODY_LIGHT, 16, 54, 22);
+    vga_gfx::set_palette_color(COL_BODY_DARK, 8, 34, 14);
+    vga_gfx::set_palette_color(COL_EYE, 2, 2, 2);
+    vga_gfx::set_palette_color(COL_APPLE, 60, 12, 14);
+    vga_gfx::set_palette_color(COL_APPLE_LEAF, 20, 56, 20);
+    vga_gfx::set_palette_color(COL_BANNER_BG, 46, 10, 12);
+}
+
+pub fn is_active() -> bool {
+    ACTIVE.load(Ordering::Relaxed)
+}
+
+pub fn start() {
+    vga_gfx::enter_mode_13h();
+    load_palette();
+
+    cpu_interrupts::without_interrupts(|| {
+        let mut state = STATE.lock();
+        state.reset();
+    });
+
+    ACTIVE.store(true, Ordering::Relaxed);
+}
+
+pub fn stop() {
+    ACTIVE.store(false, Ordering::Relaxed);
+}
+
+pub fn handle_key(key: DecodedKey) {
+    let mut should_stop = false;
+
+    cpu_interrupts::without_interrupts(|| {
+        let mut state = STATE.lock();
+        match key {
+            DecodedKey::Unicode('q' | 'Q' | '\x1b') => {
+                should_stop = true;
+            }
+            DecodedKey::Unicode('r' | 'R') => {
+                state.reset();
+            }
+            DecodedKey::Unicode('\n') if state.game_over => {
+                state.reset();
+            }
+            DecodedKey::Unicode('p' | 'P' | ' ') if !state.game_over => {
+                state.paused = !state.paused;
+                state.dirty = true;
+            }
+            DecodedKey::Unicode('w' | 'W') | DecodedKey::RawKey(KeyCode::ArrowUp) => {
+                if !state.dir.is_opposite(Dir::Up) {
+                    state.next_dir = Dir::Up;
+                }
+            }
+            DecodedKey::Unicode('s' | 'S') | DecodedKey::RawKey(KeyCode::ArrowDown) => {
+                if !state.dir.is_opposite(Dir::Down) {
+                    state.next_dir = Dir::Down;
+                }
+            }
+            DecodedKey::Unicode('a' | 'A') | DecodedKey::RawKey(KeyCode::ArrowLeft) => {
+                if !state.dir.is_opposite(Dir::Left) {
+                    state.next_dir = Dir::Left;
+                }
+            }
+            DecodedKey::Unicode('d' | 'D') | DecodedKey::RawKey(KeyCode::ArrowRight) => {
+                if !state.dir.is_opposite(Dir::Right) {
+                    state.next_dir = Dir::Right;
+                }
+            }
+            _ => {}
+        }
+    });
+
+    if should_stop {
+        stop();
+    }
+}
+
+pub fn update() {
+    let mut should_present = false;
+    let mut play_eat_sfx = false;
+    let mut play_over_sfx = false;
+
+    cpu_interrupts::without_interrupts(|| {
+        let mut guard = STATE.lock();
+        let state = &mut *guard;
+
+        if !state.paused && !state.game_over {
+            state.tick_acc += 1;
+            if state.tick_acc >= state.move_delay() {
+                state.tick_acc = 0;
+                state.dir = state.next_dir;
+                let (hx, hy) = state.body[state.head_idx];
+
+                let next_pos = match state.dir {
+                    Dir::Up if hy > 0 => Some((hx, hy - 1)),
+                    Dir::Down if (hy as usize) + 1 < GRID_H => Some((hx, hy + 1)),
+                    Dir::Left if hx > 0 => Some((hx - 1, hy)),
+                    Dir::Right if (hx as usize) + 1 < GRID_W => Some((hx + 1, hy)),
+                    _ => None,
+                };
+
+                match next_pos {
+                    None => {
+                        state.game_over = true;
+                        state.dirty = true;
+                        play_over_sfx = true;
+                    }
+                    Some((nx, ny)) => {
+                        let will_eat = (nx, ny) == state.food;
+                        if state.contains((nx, ny), !will_eat) {
+                            state.game_over = true;
+                            state.dirty = true;
+                            play_over_sfx = true;
+                        } else {
+                            let new_head = (state.head_idx + 1) % MAX_LEN;
+                            state.head_idx = new_head;
+                            state.body[new_head] = (nx, ny);
+
+                            if will_eat {
+                                state.len += 1;
+                                state.score += 1;
+                                if state.score > state.high_score {
+                                    state.high_score = state.score;
+                                }
+                                play_eat_sfx = true;
+                                if state.len >= MAX_LEN {
+                                    state.game_over = true;
+                                    play_over_sfx = true;
+                                } else {
+                                    state.spawn_food();
+                                }
+                            }
+                            state.dirty = true;
+                        }
+                    }
+                }
+            }
+        }
+
+        if state.dirty {
+            state.dirty = false;
+            vga_gfx::with_backbuffer(|buf| render(state, buf));
+            should_present = true;
+        }
+    });
+
+    if play_over_sfx {
+        crate::sound::play_game_over();
+    } else if play_eat_sfx {
+        crate::sound::play_eat();
+    }
+
+    if should_present {
+        vga_gfx::present();
+    }
+}
+
+fn render(state: &SnakeState, buf: &mut [u8; FB_SIZE]) {
+    buf.fill(COL_BG_OUTER);
+
+    // 1. Top HUD bar
+    vga_gfx::fill_rect(buf, 0, 0, WIDTH as isize, HUD_H, COL_HUD_BG);
+    let status = if state.game_over {
+        "OVER"
+    } else if state.paused {
+        "PAUS"
+    } else {
+        "PLAY"
+    };
+
+    let mut hud = StrBuf::new();
+    let _ = write!(
+        hud,
+        "SNAKE S:{:<3} B:{:<3} [{}] P/R/Q",
+        state.score, state.high_score, status
+    );
+    vga_gfx::draw_str_8x8(buf, 8, 4, hud.as_str(), COL_TEXT);
+
+    // 2. Arena border
+    let arena_w = GRID_W as isize * TILE;
+    let arena_h = GRID_H as isize * TILE;
+    vga_gfx::fill_rect(buf, ARENA_X - 2, ARENA_Y - 2, arena_w + 4, arena_h + 4, COL_BORDER);
+
+    // 3. Checkerboard floor
+    for gy in 0..GRID_H {
+        let py = ARENA_Y + gy as isize * TILE;
+        for gx in 0..GRID_W {
+            let px = ARENA_X + gx as isize * TILE;
+            let col = if (gx + gy) % 2 == 0 {
+                COL_TILE_A
+            } else {
+                COL_TILE_B
+            };
+            vga_gfx::fill_rect(buf, px, py, TILE, TILE, col);
+        }
+    }
+
+    // 4. Apple (pixel art)
+    let fx = ARENA_X + state.food.0 as isize * TILE;
+    let fy = ARENA_Y + state.food.1 as isize * TILE;
+    vga_gfx::fill_rect(buf, fx + 1, fy + 2, 6, 5, COL_APPLE);
+    vga_gfx::fill_rect(buf, fx + 2, fy + 1, 4, 6, COL_APPLE);
+    vga_gfx::put_pixel(buf, fx + 4, fy, COL_APPLE_LEAF);
+    vga_gfx::put_pixel(buf, fx + 5, fy, COL_APPLE_LEAF);
+    vga_gfx::put_pixel(buf, fx + 2, fy + 3, COL_TEXT); // Shine
+
+    // 5. Snake body (tail to head)
+    for i in (0..state.len).rev() {
+        let idx = (state.head_idx + MAX_LEN - i) % MAX_LEN;
+        let (sx, sy) = state.body[idx];
+        let px = ARENA_X + sx as isize * TILE;
+        let py = ARENA_Y + sy as isize * TILE;
+
+        if i == 0 {
+            // Head
+            vga_gfx::fill_rect(buf, px, py, TILE, TILE, COL_BODY_DARK);
+            vga_gfx::fill_rect(buf, px + 1, py + 1, TILE - 2, TILE - 2, COL_HEAD);
+            // Directional eyes
+            let (e1, e2) = match state.dir {
+                Dir::Right => ((px + 5, py + 2), (px + 5, py + 5)),
+                Dir::Left => ((px + 2, py + 2), (px + 2, py + 5)),
+                Dir::Up => ((px + 2, py + 2), (px + 5, py + 2)),
+                Dir::Down => ((px + 2, py + 5), (px + 5, py + 5)),
+            };
+            vga_gfx::put_pixel(buf, e1.0, e1.1, COL_EYE);
+            vga_gfx::put_pixel(buf, e2.0, e2.1, COL_EYE);
+        } else {
+            // Shaded body segment
+            vga_gfx::fill_rect(buf, px + 1, py + 1, TILE - 2, TILE - 2, COL_BODY_DARK);
+            vga_gfx::fill_rect(buf, px + 2, py + 2, TILE - 4, TILE - 4, COL_BODY_LIGHT);
+        }
+    }
+
+    // 6. Pause / Game Over overlay
+    if state.game_over {
+        vga_gfx::fill_rect(buf, 56, 82, 208, 40, COL_BORDER);
+        vga_gfx::fill_rect(buf, 58, 84, 204, 36, COL_BANNER_BG);
+        vga_gfx::draw_str_8x8(buf, 120, 90, "GAME OVER!", COL_TEXT);
+        vga_gfx::draw_str_8x8(buf, 68, 104, "[R/ENT]RETRY [Q]EXIT", COL_ACCENT);
+    } else if state.paused {
+        vga_gfx::fill_rect(buf, 110, 88, 100, 24, COL_BORDER);
+        vga_gfx::fill_rect(buf, 112, 90, 96, 20, COL_HUD_BG);
+        vga_gfx::draw_str_8x8(buf, 136, 96, "PAUSED", COL_ACCENT);
+    }
+}
+
+=== src/sound.rs ===
+
+use spin::Mutex;
+use x86_64::instructions::interrupts as cpu_interrupts;
+use x86_64::instructions::port::Port;
+use core::sync::atomic::{AtomicBool, Ordering};
+
+const PIT_BASE_HZ: u32 = 1_193_182;
+const QUEUE_CAP: usize = 16;
+
+struct Sequencer {
+    queue: [(u32, u16); QUEUE_CAP], // (frequency_hz, duration_in_60hz_ticks); 0 Hz = rest
+    head: usize,
+    len: usize,
+    remaining: u16,
+    playing: bool,
+}
+
+impl Sequencer {
+    fn clear(&mut self) {
+        self.head = 0;
+        self.len = 0;
+        self.remaining = 0;
+    }
+
+    fn push(&mut self, freq: u32, ticks: u16) {
+        if self.len < QUEUE_CAP && ticks > 0 {
+            let tail = (self.head + self.len) % QUEUE_CAP;
+            self.queue[tail] = (freq, ticks);
+            self.len += 1;
+        }
+    }
+
+    fn start_next(&mut self) {
+        if self.len == 0 {
+            if self.playing {
+                mute_hw();
+                self.playing = false;
+            }
+            return;
+        }
+
+        let (freq, ticks) = self.queue[self.head];
+        self.head = (self.head + 1) % QUEUE_CAP;
+        self.len -= 1;
+        self.remaining = ticks;
+        self.playing = true;
+
+        if freq == 0 {
+            mute_hw();
+        } else {
+            set_freq_hw(freq);
+        }
+    }
+}
+
+static SEQUENCER: Mutex<Sequencer> = Mutex::new(Sequencer {
+    queue: [(0, 0); QUEUE_CAP],
+    head: 0,
+    len: 0,
+    remaining: 0,
+    playing: false,
+});
+
+static MUTED: AtomicBool = AtomicBool::new(false);
+
+pub fn is_muted() -> bool {
+    MUTED.load(Ordering::Relaxed)
+}
+
+pub fn set_muted(muted: bool) {
+    MUTED.store(muted, Ordering::Relaxed);
+    if muted {
+        cpu_interrupts::without_interrupts(|| {
+            let mut seq = SEQUENCER.lock();
+            seq.clear();
+            seq.playing = false;
+            mute_hw();
+        });
+    }
+}
+
+fn set_freq_hw(freq: u32) {
+    if !(20..=20_000).contains(&freq) {
+        mute_hw();
+        return;
+    }
+
+    let divisor = (PIT_BASE_HZ / freq) as u16;
+    unsafe {
+        let mut cmd = Port::<u8>::new(0x43);
+        let mut ch2 = Port::<u8>::new(0x42);
+        let mut speaker = Port::<u8>::new(0x61);
+
+        // 0xB6 = Channel 2 | Lo/Hi byte | Mode 3 Square Wave | Binary
+        cmd.write(0xB6);
+        ch2.write((divisor & 0xFF) as u8);
+        ch2.write(((divisor >> 8) & 0xFF) as u8);
+
+        // Set bits 0 & 1 on port 0x61 to connect PIT Channel 2 to the speaker
+        let val = speaker.read();
+        if (val & 0x03) != 0x03 {
+            speaker.write(val | 0x03);
+        }
+    }
+}
+
+fn mute_hw() {
+    unsafe {
+        let mut speaker = Port::<u8>::new(0x61);
+        let val = speaker.read();
+        speaker.write(val & 0xFC);
+    }
+}
+
+pub fn play_tone(freq: u32, ms: u32) {
+    let ticks = ((ms * 60) / 1000).clamp(1, u16::MAX as u32) as u16;
+    play_sequence(&[(freq, ticks)]);
+}
+
+pub fn play_sequence(notes: &[(u32, u16)]) {
+    if is_muted() {
+        return;
+    }
+    cpu_interrupts::without_interrupts(|| {
+        let mut seq = SEQUENCER.lock();
+        seq.clear();
+        for &(freq, ticks) in notes {
+            seq.push(freq, ticks);
+        }
+        seq.start_next();
+    });
+}
+
+pub fn start_tone(freq: u32) {
+    if is_muted() {
+        return;
+    }
+    cpu_interrupts::without_interrupts(|| {
+        let mut seq = SEQUENCER.lock();
+        seq.clear();
+        seq.playing = false;
+        set_freq_hw(freq);
+    });
+}
+
+pub fn stop_tone() {
+    cpu_interrupts::without_interrupts(|| {
+        let mut seq = SEQUENCER.lock();
+        seq.clear();
+        seq.playing = false;
+        mute_hw();
+    });
+}
+
+pub fn tick() {
+    cpu_interrupts::without_interrupts(|| {
+        let mut seq = SEQUENCER.lock();
+        if seq.remaining > 0 {
+            seq.remaining -= 1;
+            if seq.remaining > 0 {
+                return;
+            }
+        }
+        seq.start_next();
+    });
+}
+
+// --- Built-in SFX & Chimes ---
+
+pub fn play_boot_chime() {
+    // Rising C-major arpeggio: C5 -> E5 -> G5 -> C6
+    play_sequence(&[(523, 5), (659, 5), (784, 5), (1047, 10)]);
+}
+
+pub fn play_eat() {
+    // Quick retro pickup blip
+    play_sequence(&[(587, 3), (880, 4)]);
+}
+
+pub fn play_game_over() {
+    // Classic descending fail notes
+    play_sequence(&[(392, 8), (0, 2), (311, 8), (0, 2), (261, 18)]);
+}
+
+=== src/vga_buffer.rs ===
+
+use core::fmt;
+use spin::Mutex;
+use x86_64::instructions::interrupts;
+use x86_64::instructions::port::Port;
+
+const BUFFER_HEIGHT: usize = 25;
+const BUFFER_WIDTH: usize = 80;
+const VGA_BUFFER: *mut ScreenChar = 0xb8000 as *mut ScreenChar;
+
+#[allow(dead_code)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Color {
+    Black = 0,
+    Blue = 1,
+    Green = 2,
+    Cyan = 3,
+    Red = 4,
+    Magenta = 5,
+    Brown = 6,
+    LightGray = 7,
+    DarkGray = 8,
+    LightBlue = 9,
+    LightGreen = 10,
+    LightCyan = 11,
+    LightRed = 12,
+    Pink = 13,
+    Yellow = 14,
+    White = 15,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(transparent)]
+struct ColorCode(u8);
+
+impl ColorCode {
+    const fn new(foreground: Color, background: Color) -> ColorCode {
+        ColorCode((background as u8) << 4 | (foreground as u8))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(C)]
+struct ScreenChar {
+    ascii_character: u8,
+    color_code: ColorCode,
+}
+
+pub struct Writer {
+    row: usize,
+    col: usize,
+    color_code: ColorCode,
+}
+
+impl Writer {
+    pub fn set_color(&mut self, foreground: Color, background: Color) {
+        self.color_code = ColorCode::new(foreground, background);
+    }
+
+    pub fn clear_screen(&mut self) {
+        for row in 0..BUFFER_HEIGHT {
+            self.clear_row(row);
+        }
+        self.row = 0;
+        self.col = 0;
+        self.update_cursor();
+    }
+
+    pub fn write_byte(&mut self, byte: u8) {
+        match byte {
+            b'\n' => self.new_line(),
+            0x08 => self.backspace(),
+            byte => {
+                if self.col >= BUFFER_WIDTH {
+                    self.new_line();
+                }
+
+                self.write_char(
+                    self.row,
+                    self.col,
+                    ScreenChar {
+                        ascii_character: byte,
+                        color_code: self.color_code,
+                    },
+                );
+                self.col += 1;
+                self.update_cursor();
+            }
+        }
+    }
+
+    pub fn write_string(&mut self, s: &str) {
+        for byte in s.bytes() {
+            match byte {
+                0x20..=0x7e | b'\n' | 0x08 => self.write_byte(byte),
+                _ => self.write_byte(0xfe),
+            }
+        }
+    }
+
+    fn new_line(&mut self) {
+        self.col = 0;
+        if self.row < BUFFER_HEIGHT - 1 {
+            self.row += 1;
+        } else {
+            for row in 1..BUFFER_HEIGHT {
+                for col in 0..BUFFER_WIDTH {
+                    let ch = self.read_char(row, col);
+                    self.write_char(row - 1, col, ch);
+                }
+            }
+            self.clear_row(BUFFER_HEIGHT - 1);
+        }
+        self.update_cursor();
+    }
+
+    fn backspace(&mut self) {
+        if self.col > 0 {
+            self.col -= 1;
+            let blank = ScreenChar {
+                ascii_character: b' ',
+                color_code: self.color_code,
+            };
+            self.write_char(self.row, self.col, blank);
+            self.update_cursor();
+        }
+    }
+
+    fn clear_row(&mut self, row: usize) {
+        let blank = ScreenChar {
+            ascii_character: b' ',
+            color_code: self.color_code,
+        };
+        for col in 0..BUFFER_WIDTH {
+            self.write_char(row, col, blank);
+        }
+    }
+
+    fn write_char(&mut self, row: usize, col: usize, ch: ScreenChar) {
+        unsafe {
+            VGA_BUFFER.add(row * BUFFER_WIDTH + col).write_volatile(ch);
+        }
+    }
+
+    fn read_char(&self, row: usize, col: usize) -> ScreenChar {
+        unsafe { VGA_BUFFER.add(row * BUFFER_WIDTH + col).read_volatile() }
+    }
+
+    fn update_cursor(&self) {
+        let pos = (self.row * BUFFER_WIDTH + self.col) as u16;
+        unsafe {
+            let mut cmd = Port::<u8>::new(0x3D4);
+            let mut data = Port::<u8>::new(0x3D5);
+
+            cmd.write(0x0F);
+            data.write((pos & 0xFF) as u8);
+
+            cmd.write(0x0E);
+            data.write(((pos >> 8) & 0xFF) as u8);
+        }
+    }
+}
+
+impl fmt::Write for Writer {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        self.write_string(s);
+        Ok(())
+    }
+}
+
+pub static WRITER: Mutex<Writer> = Mutex::new(Writer {
+    row: 0,
+    col: 0,
+    color_code: ColorCode::new(Color::LightCyan, Color::Black),
+});
+
+pub fn clear_screen() {
+    interrupts::without_interrupts(|| {
+        WRITER.lock().clear_screen();
+    });
+}
+
+pub fn set_color(foreground: Color, background: Color) {
+    interrupts::without_interrupts(|| {
+        WRITER.lock().set_color(foreground, background);
+    });
+}
+
+pub fn clear_color() {
+    interrupts::without_interrupts(|| {
+        WRITER.lock().set_color(Color::White, Color::Black);
+    });
+}
+
+pub fn write_char_at(row: usize, col: usize, byte: u8, fg: Color, bg: Color) {
+    if row >= BUFFER_HEIGHT || col >= BUFFER_WIDTH {
+        return;
+    }
+    interrupts::without_interrupts(|| {
+        let ch = ScreenChar {
+            ascii_character: byte,
+            color_code: ColorCode::new(fg, bg),
+        };
+        unsafe {
+            VGA_BUFFER.add(row * BUFFER_WIDTH + col).write_volatile(ch);
+        }
+    });
+}
+
+pub fn hide_cursor() {
+    interrupts::without_interrupts(|| unsafe {
+        let mut cmd = Port::<u8>::new(0x3D4);
+        let mut data = Port::<u8>::new(0x3D5);
+        // Move cursor past cell 1999 (off-screen)
+        let pos: u16 = (BUFFER_HEIGHT * BUFFER_WIDTH) as u16;
+        cmd.write(0x0F);
+        data.write((pos & 0xFF) as u8);
+        cmd.write(0x0E);
+        data.write(((pos >> 8) & 0xFF) as u8);
+    });
+}
+
+pub fn redraw_input(start_col: usize, text: &[u8], cursor: usize, prev_len: usize) {
+    interrupts::without_interrupts(|| {
+        let mut w = WRITER.lock();
+        let row = w.row;
+        let color = w.color_code;
+
+        for (i, &b) in text.iter().enumerate() {
+            if start_col + i < BUFFER_WIDTH {
+                w.write_char(
+                    row,
+                    start_col + i,
+                    ScreenChar {
+                        ascii_character: b,
+                        color_code: color,
+                    },
+                );
+            }
+        }
+
+        // Efface les caractères restants si la nouvelle ligne est plus courte
+        for i in text.len()..prev_len {
+            if start_col + i < BUFFER_WIDTH {
+                w.write_char(
+                    row,
+                    start_col + i,
+                    ScreenChar {
+                        ascii_character: b' ',
+                        color_code: color,
+                    },
+                );
+            }
+        }
+
+        w.col = (start_col + cursor).min(BUFFER_WIDTH - 1);
+        w.update_cursor();
+    });
+}
+
+#[macro_export]
+macro_rules! print {
+    ($($arg:tt)*) => ($crate::vga_buffer::_print(format_args!($($arg)*)));
+}
+
+#[macro_export]
+macro_rules! println {
+    () => ($crate::print!("\n"));
+    ($($arg:tt)*) => ($crate::print!("{}\n", format_args!($($arg)*)));
+}
+
+#[doc(hidden)]
+pub fn _print(args: fmt::Arguments) {
+    use core::fmt::Write;
+    interrupts::without_interrupts(|| {
+        WRITER.lock().write_fmt(args).unwrap();
+    });
+}

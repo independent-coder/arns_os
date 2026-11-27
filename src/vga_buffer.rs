@@ -220,6 +220,44 @@ pub fn hide_cursor() {
     });
 }
 
+pub fn redraw_input(start_col: usize, text: &[u8], cursor: usize, prev_len: usize) {
+    interrupts::without_interrupts(|| {
+        let mut w = WRITER.lock();
+        let row = w.row;
+        let color = w.color_code;
+
+        for (i, &b) in text.iter().enumerate() {
+            if start_col + i < BUFFER_WIDTH {
+                w.write_char(
+                    row,
+                    start_col + i,
+                    ScreenChar {
+                        ascii_character: b,
+                        color_code: color,
+                    },
+                );
+            }
+        }
+
+        // Efface les caractères restants si la nouvelle ligne est plus courte
+        for i in text.len()..prev_len {
+            if start_col + i < BUFFER_WIDTH {
+                w.write_char(
+                    row,
+                    start_col + i,
+                    ScreenChar {
+                        ascii_character: b' ',
+                        color_code: color,
+                    },
+                );
+            }
+        }
+
+        w.col = (start_col + cursor).min(BUFFER_WIDTH - 1);
+        w.update_cursor();
+    });
+}
+
 #[macro_export]
 macro_rules! print {
     ($($arg:tt)*) => ($crate::vga_buffer::_print(format_args!($($arg)*)));

@@ -7,6 +7,7 @@ name = "arns_os"
 version = "0.1.0"
 dependencies = [
  "bootloader",
+ "font8x8",
  "pc-keyboard",
  "pic8259",
  "spin",
@@ -36,6 +37,12 @@ name = "const_fn"
 version = "0.4.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "413d67b29ef1021b4d60f4aa1e925ca031751e213832b4b1d588fae623c05c60"
+
+[[package]]
+name = "font8x8"
+version = "0.3.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "875488b8711a968268c7cf5d139578713097ca4635a76044e8fe8eedf831d07e"
 
 [[package]]
 name = "lock_api"
