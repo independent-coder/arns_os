@@ -1,9 +1,16 @@
 #![no_std]
 #![no_main]
 #![feature(abi_x86_interrupt)]
+extern crate alloc;
 use bootloader as _;
 
+mod allocator;
+mod editor;
 mod interrupts;
+mod mouse;
+mod ramfs;
+mod rtc;
+mod sand;
 mod shell;
 mod vga_buffer;
 mod matrix;
@@ -106,10 +113,13 @@ pub fn print_splash() {
 #[unsafe(no_mangle)]
 pub extern "C" fn _start() -> ! {
     enable_fpu_sse();
+    allocator::init();
+    ramfs::init();
 
     interrupts::init_idt();
     unsafe { interrupts::PICS.lock().initialize() };
     interrupts::init_pit(interrupts::TIMER_HZ as u32);
+    mouse::init();
     x86_64::instructions::interrupts::enable();
 
     sound::play_boot_chime();
@@ -132,6 +142,8 @@ pub fn hlt_loop() -> ! {
     loop {
         x86_64::instructions::hlt();
 
+        interrupts::process_keyboard_events();
+
         let now = interrupts::ticks();
         if now != last_tick {
             last_tick = now;
@@ -144,8 +156,10 @@ pub fn hlt_loop() -> ! {
             let gfx_on = gfx_demo::is_active();
             let raycast_on = raycast::is_active();
             let grapher_on = grapher::is_active();
+            let editor_on = editor::is_active();
+            let sand_on = sand::is_active();
 
-            if matrix_on || fire_on || snake_on || piano_on || gfx_on || raycast_on || grapher_on {
+            if matrix_on || fire_on || snake_on || piano_on || gfx_on || raycast_on || grapher_on || editor_on || sand_on {
                 was_active = true;
                 if matrix_on {
                     matrix::update();
@@ -161,6 +175,10 @@ pub fn hlt_loop() -> ! {
                     raycast::update();
                 } else if grapher_on {
                     grapher::update();
+                } else if editor_on {
+                    editor::update();
+                } else if sand_on {
+                    sand::update();
                 }
             } else if was_active {
                 was_active = false;

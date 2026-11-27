@@ -66,13 +66,19 @@ impl Writer {
         self.update_cursor();
     }
 
+    #[allow(dead_code)]
     pub fn write_byte(&mut self, byte: u8) {
+        self.write_byte_no_cursor(byte);
+        self.update_cursor();
+    }
+
+    fn write_byte_no_cursor(&mut self, byte: u8) {
         match byte {
-            b'\n' => self.new_line(),
-            0x08 => self.backspace(),
+            b'\n' => self.new_line_no_cursor(),
+            0x08 => self.backspace_no_cursor(),
             byte => {
                 if self.col >= BUFFER_WIDTH {
-                    self.new_line();
+                    self.new_line_no_cursor();
                 }
 
                 self.write_char(
@@ -84,7 +90,6 @@ impl Writer {
                     },
                 );
                 self.col += 1;
-                self.update_cursor();
             }
         }
     }
@@ -92,13 +97,14 @@ impl Writer {
     pub fn write_string(&mut self, s: &str) {
         for byte in s.bytes() {
             match byte {
-                0x20..=0x7e | b'\n' | 0x08 => self.write_byte(byte),
-                _ => self.write_byte(0xfe),
+                0x20..=0x7e | b'\n' | 0x08 => self.write_byte_no_cursor(byte),
+                _ => self.write_byte_no_cursor(0xfe),
             }
         }
+        self.update_cursor();
     }
 
-    fn new_line(&mut self) {
+    fn new_line_no_cursor(&mut self) {
         self.col = 0;
         if self.row < BUFFER_HEIGHT - 1 {
             self.row += 1;
@@ -111,10 +117,9 @@ impl Writer {
             }
             self.clear_row(BUFFER_HEIGHT - 1);
         }
-        self.update_cursor();
     }
 
-    fn backspace(&mut self) {
+    fn backspace_no_cursor(&mut self) {
         if self.col > 0 {
             self.col -= 1;
             let blank = ScreenChar {
@@ -122,7 +127,6 @@ impl Writer {
                 color_code: self.color_code,
             };
             self.write_char(self.row, self.col, blank);
-            self.update_cursor();
         }
     }
 
@@ -213,6 +217,20 @@ pub fn hide_cursor() {
         let mut data = Port::<u8>::new(0x3D5);
         // Move cursor past cell 1999 (off-screen)
         let pos: u16 = (BUFFER_HEIGHT * BUFFER_WIDTH) as u16;
+        cmd.write(0x0F);
+        data.write((pos & 0xFF) as u8);
+        cmd.write(0x0E);
+        data.write(((pos >> 8) & 0xFF) as u8);
+    });
+}
+
+pub fn set_cursor(row: usize, col: usize) {
+    let r = row.min(BUFFER_HEIGHT - 1);
+    let c = col.min(BUFFER_WIDTH - 1);
+    interrupts::without_interrupts(|| unsafe {
+        let mut cmd = Port::<u8>::new(0x3D4);
+        let mut data = Port::<u8>::new(0x3D5);
+        let pos: u16 = (r * BUFFER_WIDTH + c) as u16;
         cmd.write(0x0F);
         data.write((pos & 0xFF) as u8);
         cmd.write(0x0E);

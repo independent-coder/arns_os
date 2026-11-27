@@ -10,9 +10,11 @@ x86_64 = "0.15"
 pic8259 = "0.11"
 pc-keyboard = "0.7"
 font8x8 = { version = "0.3", default-features = false, features = ["unicode"] }
+linked_list_allocator = "0.10"
 
 [profile.dev]
 panic = "abort"
+opt-level = 2
 
 [profile.release]
 panic = "abort"

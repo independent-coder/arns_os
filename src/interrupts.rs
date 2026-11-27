@@ -1,4 +1,4 @@
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use pc_keyboard::{HandleControl, Keyboard, ScancodeSet1, layouts};
 use pic8259::ChainedPics;
 use spin::{Lazy, Mutex};
@@ -41,6 +41,7 @@ pub fn init_pit(hz: u32) {
 pub enum InterruptIndex {
     Timer = PIC_1_OFFSET,
     Keyboard,
+    Mouse = PIC_2_OFFSET + 4,
 }
 
 impl InterruptIndex {
@@ -55,6 +56,7 @@ static IDT: Lazy<InterruptDescriptorTable> = Lazy::new(|| {
     idt.double_fault.set_handler_fn(double_fault_handler);
     idt[InterruptIndex::Timer.as_u8()].set_handler_fn(timer_interrupt_handler);
     idt[InterruptIndex::Keyboard.as_u8()].set_handler_fn(keyboard_interrupt_handler);
+    idt[InterruptIndex::Mouse.as_u8()].set_handler_fn(mouse_interrupt_handler);
     idt
 });
 
@@ -81,7 +83,33 @@ extern "x86-interrupt" fn timer_interrupt_handler(_stack_frame: InterruptStackFr
     }
 }
 
-extern "x86-interrupt" fn keyboard_interrupt_handler(_stack_frame: InterruptStackFrame) {
+const SCANCODE_QUEUE_SIZE: usize = 64;
+static SCANCODE_BUF: [AtomicU8; SCANCODE_QUEUE_SIZE] = [const { AtomicU8::new(0) }; SCANCODE_QUEUE_SIZE];
+static SCANCODE_HEAD: AtomicUsize = AtomicUsize::new(0);
+static SCANCODE_TAIL: AtomicUsize = AtomicUsize::new(0);
+
+#[inline]
+fn push_scancode(scancode: u8) {
+    let head = SCANCODE_HEAD.load(Ordering::Relaxed);
+    let next = (head + 1) & (SCANCODE_QUEUE_SIZE - 1);
+    if next != SCANCODE_TAIL.load(Ordering::Acquire) {
+        SCANCODE_BUF[head].store(scancode, Ordering::Relaxed);
+        SCANCODE_HEAD.store(next, Ordering::Release);
+    }
+}
+
+#[inline]
+fn pop_scancode() -> Option<u8> {
+    let tail = SCANCODE_TAIL.load(Ordering::Relaxed);
+    if tail == SCANCODE_HEAD.load(Ordering::Acquire) {
+        return None;
+    }
+    let scancode = SCANCODE_BUF[tail].load(Ordering::Relaxed);
+    SCANCODE_TAIL.store((tail + 1) & (SCANCODE_QUEUE_SIZE - 1), Ordering::Release);
+    Some(scancode)
+}
+
+pub fn process_keyboard_events() {
     static KEYBOARD: Lazy<Mutex<Keyboard<layouts::Us104Key, ScancodeSet1>>> = Lazy::new(|| {
         Mutex::new(Keyboard::new(
             ScancodeSet1::new(),
@@ -90,34 +118,57 @@ extern "x86-interrupt" fn keyboard_interrupt_handler(_stack_frame: InterruptStac
         ))
     });
 
-    let mut keyboard = KEYBOARD.lock();
-    let mut port = Port::new(0x60);
+    while let Some(scancode) = pop_scancode() {
+        let mut keyboard = KEYBOARD.lock();
+        if let Ok(Some(key_event)) = keyboard.add_byte(scancode) {
+            if crate::piano::is_active() {
+                drop(keyboard);
+                crate::piano::handle_event(key_event);
+            } else if crate::raycast::is_active() {
+                drop(keyboard);
+                crate::raycast::handle_event(key_event);
+            } else if let Some(key) = keyboard.process_keyevent(key_event) {
+                drop(keyboard);
+                if crate::matrix::is_active() {
+                    crate::matrix::handle_key(key);
+                } else if crate::fire::is_active() {
+                    crate::fire::handle_key(key);
+                } else if crate::snake::is_active() {
+                    crate::snake::handle_key(key);
+                } else if crate::gfx_demo::is_active() {
+                    crate::gfx_demo::handle_key(key);
+                } else if crate::grapher::is_active() {
+                    crate::grapher::handle_key(key);
+                } else if crate::editor::is_active() {
+                    crate::editor::handle_key(key);
+                } else if crate::sand::is_active() {
+                    crate::sand::handle_key(key);
+                } else {
+                    crate::shell::handle_key(key);
+                }
+            }
+        }
+    }
+}
 
+extern "x86-interrupt" fn keyboard_interrupt_handler(_stack_frame: InterruptStackFrame) {
+    let mut port = Port::new(0x60);
     let scancode: u8 = unsafe { port.read() };
-            if let Ok(Some(key_event)) = keyboard.add_byte(scancode) {
-                if crate::piano::is_active() {
-                    crate::piano::handle_event(key_event);
-                } else if crate::raycast::is_active() {
-                    crate::raycast::handle_event(key_event);
-                } else if let Some(key) = keyboard.process_keyevent(key_event) {
-                    if crate::matrix::is_active() {
-                        crate::matrix::handle_key(key);
-                    } else if crate::fire::is_active() {
-                        crate::fire::handle_key(key);
-                    } else if crate::snake::is_active() {
-                        crate::snake::handle_key(key);
-                    } else if crate::gfx_demo::is_active() {
-                        crate::gfx_demo::handle_key(key);
-                    
-                    } else if crate::grapher::is_active() {
-                        crate::grapher::handle_key(key);
-                    } else {
-                        crate::shell::handle_key(key);
-                    }
-            }}
+    push_scancode(scancode);
 
     unsafe {
         PICS.lock()
             .notify_end_of_interrupt(InterruptIndex::Keyboard.as_u8());
+    }
+}
+
+extern "x86-interrupt" fn mouse_interrupt_handler(_stack_frame: InterruptStackFrame) {
+    let mut port = Port::new(0x60);
+    let byte: u8 = unsafe { port.read() };
+    crate::mouse::handle_byte(byte);
+
+    unsafe {
+        PICS.lock()
+            .notify_end_of_interrupt(InterruptIndex::Mouse.as_u8());
     }
 }

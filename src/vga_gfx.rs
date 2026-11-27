@@ -266,8 +266,12 @@ pub fn set_palette_color(index: u8, r: u8, g: u8, b: u8) {
 pub fn wait_vsync() {
     unsafe {
         let mut status = Port::<u8>::new(0x3DA);
-        while (status.read() & 0x08) != 0 {}
-        while (status.read() & 0x08) == 0 {}
+        while (status.read() & 0x08) != 0 {
+            core::hint::spin_loop();
+        }
+        while (status.read() & 0x08) == 0 {
+            core::hint::spin_loop();
+        }
     }
 }
 
@@ -351,20 +355,26 @@ pub fn draw_circle(buf: &mut [u8; FB_SIZE], cx: isize, cy: isize, radius: isize,
 }
 
 
-pub fn draw_char(buf: &mut [u8; FB_SIZE], x: isize, y: isize, ch: u8, color: u8) {
-    let saved = SAVED_TEXT.lock();
-    if !saved.saved {
-        return;
-    }
+#[inline]
+fn draw_char_with_font(buf: &mut [u8; FB_SIZE], x: isize, y: isize, ch: u8, color: u8, font: &[u8; FONT_SIZE]) {
     let glyph_offset = (ch as usize) * 32;
     for row in 0..16usize {
-        let bits = saved.font[glyph_offset + row];
+        let bits = font[glyph_offset + row];
         for col in 0..8usize {
             if (bits & (0x80 >> col)) != 0 {
                 put_pixel(buf, x + col as isize, y + row as isize, color);
             }
         }
     }
+}
+
+#[allow(dead_code)]
+pub fn draw_char(buf: &mut [u8; FB_SIZE], x: isize, y: isize, ch: u8, color: u8) {
+    let saved = SAVED_TEXT.lock();
+    if !saved.saved {
+        return;
+    }
+    draw_char_with_font(buf, x, y, ch, color, &saved.font);
 }
 
 pub fn draw_char_8x8(buf: &mut [u8; FB_SIZE], x: isize, y: isize, ch: u8, color: u8) {
@@ -387,8 +397,12 @@ pub fn draw_str_8x8(buf: &mut [u8; FB_SIZE], mut x: isize, y: isize, s: &str, co
 }
 
 pub fn draw_str(buf: &mut [u8; FB_SIZE], mut x: isize, y: isize, s: &str, color: u8) {
+    let saved = SAVED_TEXT.lock();
+    if !saved.saved {
+        return;
+    }
     for &b in s.as_bytes() {
-        draw_char(buf, x, y, b, color);
+        draw_char_with_font(buf, x, y, b, color, &saved.font);
         x += 8;
     }
 }
