@@ -376,7 +376,7 @@ fn fetch_once(url: &ParsedUrl) -> Option<Vec<u8>> {
     let mut content_len: Option<usize> = None;
     let mut showed_progress = false;
 
-    let mut update_progress = |resp: &[u8], force: bool| {
+    let mut update_progress = |resp: &[u8], force: bool| -> bool {
         if hdr_end.is_none() {
             if let Some(p) = resp.windows(4).position(|w| w == b"\r\n\r\n") {
                 let end = p + 4;
@@ -396,14 +396,13 @@ fn fetch_once(url: &ParsedUrl) -> Option<Vec<u8>> {
 
         let now = interrupts::ticks();
         if !force && now.wrapping_sub(last_ui_tick) < 10 {
-            return;
+            return false;
         }
         let body_bytes = resp.len().saturating_sub(hdr_end.unwrap_or(resp.len()));
         if !force && body_bytes < 4096 {
-            return;
+            return false;
         }
         last_ui_tick = now;
-        showed_progress = true;
 
         let elapsed_ticks = now.wrapping_sub(dl_start).max(1) as usize;
         let kbps = (body_bytes * (interrupts::TIMER_HZ as usize)) / (elapsed_ticks * 1024);
@@ -431,6 +430,7 @@ fn fetch_once(url: &ParsedUrl) -> Option<Vec<u8>> {
                 kbps
             );
         }
+        true
     };
 
     if url.https {
@@ -463,7 +463,9 @@ fn fetch_once(url: &ParsedUrl) -> Option<Vec<u8>> {
                 Ok(n) => {
                     let take = n.min(max_bytes - response.len());
                     response.extend_from_slice(&chunk[..take]);
-                    update_progress(&response, false);
+                    if update_progress(&response, false) {
+                        showed_progress = true;
+                    }
                 }
                 Err(_) => break,
             }
@@ -479,7 +481,9 @@ fn fetch_once(url: &ParsedUrl) -> Option<Vec<u8>> {
                 Ok(n) => {
                     let take = n.min(max_bytes - response.len());
                     response.extend_from_slice(&chunk[..take]);
-                    update_progress(&response, false);
+                    if update_progress(&response, false) {
+                        showed_progress = true;
+                    }
                 }
                 Err(_) => break,
             }
@@ -487,7 +491,7 @@ fn fetch_once(url: &ParsedUrl) -> Option<Vec<u8>> {
     }
 
     if showed_progress {
-        update_progress(&response, true);
+        let _ = update_progress(&response, true);
         println!();
     }
 
