@@ -287,8 +287,6 @@ pub fn handle_key(key: DecodedKey) {
         | DecodedKey::Unicode('Q') => {
             ACTIVE.store(false, Ordering::Relaxed);
             *STATE.lock() = None;
-            crate::vga_buffer::redraw_all();
-            crate::shell::print_prompt();
         }
         DecodedKey::Unicode('f') | DecodedKey::Unicode('F') => {
             if let Some(st) = STATE.lock().as_mut() {

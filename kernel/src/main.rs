@@ -223,7 +223,7 @@ pub fn hlt_loop() -> ! {
                 if vga_gfx::is_mode_13h() {
                     vga_gfx::exit_mode_13h();
                 } else {
-                    vga_buffer::clear_screen();
+                    vga_buffer::redraw_all();
                 }
                 shell::print_prompt();
             }
