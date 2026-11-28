@@ -14,6 +14,7 @@ mod fb;
 mod interrupts;
 mod mandel;
 mod mouse;
+mod paint;
 mod ramfs;
 mod rtc;
 mod sand;
@@ -182,8 +183,9 @@ pub fn hlt_loop() -> ! {
             let wm_on = wm::is_active();
             let mandel_on = mandel::is_active();
             let breakout_on = breakout::is_active();
+            let paint_on = paint::is_active();
 
-            if matrix_on || fire_on || snake_on || piano_on || gfx_on || raycast_on || grapher_on || editor_on || sand_on || wm_on || mandel_on || breakout_on {
+            if matrix_on || fire_on || snake_on || piano_on || gfx_on || raycast_on || grapher_on || editor_on || sand_on || wm_on || mandel_on || breakout_on || paint_on {
                 was_active = true;
                 if matrix_on {
                     matrix::update();
@@ -209,6 +211,8 @@ pub fn hlt_loop() -> ! {
                     mandel::update();
                 } else if breakout_on {
                     breakout::update();
+                } else if paint_on {
+                    paint::update();
                 }
             } else if was_active {
                 was_active = false;

@@ -223,6 +223,8 @@ pub fn process_keyboard_events() {
                     crate::mandel::handle_key(key);
                 } else if crate::breakout::is_active() {
                     crate::breakout::handle_key(key);
+                } else if crate::paint::is_active() {
+                    crate::paint::handle_key(key);
                 } else {
                     crate::shell::handle_key(key);
                 }

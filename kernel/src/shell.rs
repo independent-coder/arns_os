@@ -142,6 +142,7 @@ pub fn handle_key(key: DecodedKey) {
                 && !crate::wm::is_active()
                 && !crate::mandel::is_active()
                 && !crate::breakout::is_active()
+                && !crate::paint::is_active()
             {
                 print_prompt();
             }
@@ -423,6 +424,7 @@ fn execute(line: &str) {
                 println!("  wm              - Native HD Window Manager (mouse + windows)");
                 println!("  mandel          - Interactive HD 32-bit Mandelbrot fractal");
                 println!("  fps             - Toggle FPS counter overlay in GFX apps");
+                println!("  paint [file]    - ArnsPaint HD (.iaz ArnsZip + .bmp export)");
             }
             "games" => {
                 vga_buffer::set_color(Color::Yellow, Color::Black);
@@ -452,7 +454,7 @@ fn execute(line: &str) {
                 vga_buffer::set_color(Color::Yellow, Color::Black);
                 print!("  gfx   : ");
                 vga_buffer::clear_color();
-                println!("matrix fire gfx graph wm mandel fps");
+                println!("matrix fire gfx graph wm mandel paint fps");
                 vga_buffer::set_color(Color::Yellow, Color::Black);
                 print!("  games : ");
                 vga_buffer::clear_color();
@@ -532,6 +534,9 @@ fn execute(line: &str) {
         }
         "breakout" => {
             crate::breakout::start();
+        }
+        "paint" => {
+            crate::paint::start(arg);
         }
         "fetch" => {
             print_fetch();
