@@ -5,6 +5,7 @@ extern crate alloc;
 
 use bootloader_api::{BootInfo, BootloaderConfig, entry_point};
 
+mod ahci;
 mod allocator;
 mod arnszip;
 mod ata;
@@ -13,8 +14,10 @@ mod editor;
 mod fb;
 mod interrupts;
 mod mandel;
+mod memory;
 mod mouse;
 mod paint;
+mod pci;
 mod ramfs;
 mod rtc;
 mod sand;
@@ -120,16 +123,25 @@ pub fn print_splash() {
     }
     println!();
 }
-pub static BOOTLOADER_CONFIG: BootloaderConfig = BootloaderConfig::new_default();
+pub static BOOTLOADER_CONFIG: BootloaderConfig = {
+    let mut config = BootloaderConfig::new_default();
+    config.mappings.physical_memory = Some(bootloader_api::config::Mapping::Dynamic);
+    config
+};
 
 entry_point!(kernel_main, config = &BOOTLOADER_CONFIG);
 
 fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
     enable_fpu_sse();
     allocator::init();
+    memory::init(
+        boot_info.physical_memory_offset.into_option(),
+        &boot_info.memory_regions,
+    );
     if let Some(framebuffer) = boot_info.framebuffer.as_mut() {
         fb::init(framebuffer);
     }
+    ahci::init();
     ramfs::init();
 
     interrupts::init_idt();

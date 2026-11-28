@@ -29,9 +29,11 @@ fn main() {
     let mut cmd = Command::new("qemu-system-x86_64");
     cmd.arg("-drive")
         .arg(format!("format=raw,file={},index=0,media=disk", bios_path))
+        .args(["-device", "ich9-ahci,id=ahci"])
         .arg("-drive")
-        .arg(format!("format=raw,file={},index=1,media=disk", DISK_IMG))
+        .arg(format!("id=arnsdisk,file={},format=raw,if=none", DISK_IMG))
         .args([
+            "-device", "ide-hd,drive=arnsdisk,bus=ahci.0",
             "-audiodev", "sdl,id=snd0",
             "-machine", "pcspk-audiodev=snd0",
             "-accel", "whpx,kernel-irqchip=off",

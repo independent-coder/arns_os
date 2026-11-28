@@ -5,30 +5,86 @@ use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, Ordering};
 use spin::Mutex;
 
-use crate::ata;
+use crate::{ahci, ata};
 
 const MAGIC: &[u8; 8] = b"ARNSFS01";
 const MAX_DISK_BYTES: usize = 2 * 1024 * 1024; // 2 MiB
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DiskBackend {
+    None,
+    Ahci(usize),
+    AtaSlave,
+}
+
 static FS: Mutex<BTreeMap<String, Vec<u8>>> = Mutex::new(BTreeMap::new());
+static BACKEND: Mutex<DiskBackend> = Mutex::new(DiskBackend::None);
 static PERSISTENT: AtomicBool = AtomicBool::new(false);
 
 pub fn is_persistent() -> bool {
     PERSISTENT.load(Ordering::Relaxed)
 }
 
+pub fn backend_name() -> &'static str {
+    match *BACKEND.lock() {
+        DiskBackend::Ahci(_) => "AHCI SATA DMA",
+        DiskBackend::AtaSlave => "ATA PIO Slave",
+        DiskBackend::None => "RAM Only",
+    }
+}
+
+pub fn ahci_drive_index() -> Option<usize> {
+    match *BACKEND.lock() {
+        DiskBackend::Ahci(idx) => Some(idx),
+        _ => None,
+    }
+}
+
+fn read_sec(backend: DiskBackend, lba: u32, buf: &mut [u8; 512]) -> bool {
+    match backend {
+        DiskBackend::Ahci(idx) => ahci::read_sector(idx, lba as u64, buf),
+        DiskBackend::AtaSlave => ata::read_sector(lba, buf),
+        DiskBackend::None => false,
+    }
+}
+
+fn write_sec(backend: DiskBackend, lba: u32, buf: &[u8; 512]) -> bool {
+    match backend {
+        DiskBackend::Ahci(idx) => ahci::write_sector(idx, lba as u64, buf),
+        DiskBackend::AtaSlave => ata::write_sector(lba, buf),
+        DiskBackend::None => false,
+    }
+}
+
+fn detect_arnsfs_backend() -> Option<(DiskBackend, [u8; 512])> {
+    // 1. Check all discovered AHCI SATA drives first (read-only sector 0 check for ARNSFS01)
+    for d in ahci::list_drives() {
+        if d.is_atapi {
+            continue;
+        }
+        let mut sec0 = [0u8; 512];
+        if ahci::read_sector(d.index, 0, &mut sec0) && &sec0[0..8] == MAGIC {
+            return Some((DiskBackend::Ahci(d.index), sec0));
+        }
+    }
+
+    // 2. Fallback to legacy ATA PIO Primary Slave
+    if ata::probe_slave() {
+        let mut sec0 = [0u8; 512];
+        if ata::read_sector(0, &mut sec0) && &sec0[0..8] == MAGIC {
+            return Some((DiskBackend::AtaSlave, sec0));
+        }
+    }
+
+    None
+}
+
 fn load_from_disk(fs: &mut BTreeMap<String, Vec<u8>>) -> bool {
-    if !ata::probe_slave() {
+    let Some((backend, sec0)) = detect_arnsfs_backend() else {
         return false;
-    }
-    let mut sec0 = [0u8; 512];
-    if !ata::read_sector(0, &mut sec0) {
-        return false;
-    }
-    if &sec0[0..8] != MAGIC {
-        // Safety: do NOT touch any drive that doesn't carry our ARNSFS01 signature
-        return false;
-    }
+    };
+
+    *BACKEND.lock() = backend;
 
     let total_len = u32::from_le_bytes([sec0[8], sec0[9], sec0[10], sec0[11]]) as usize;
     let file_count = u32::from_le_bytes([sec0[12], sec0[13], sec0[14], sec0[15]]) as usize;
@@ -43,7 +99,7 @@ fn load_from_disk(fs: &mut BTreeMap<String, Vec<u8>>) -> bool {
     raw[..512].copy_from_slice(&sec0);
     for s in 1..sectors {
         let mut buf = [0u8; 512];
-        if !ata::read_sector(s as u32, &mut buf) {
+        if !read_sec(backend, s as u32, &mut buf) {
             return false;
         }
         raw[s * 512..(s + 1) * 512].copy_from_slice(&buf);
@@ -82,6 +138,11 @@ fn save_to_disk_locked(fs: &BTreeMap<String, Vec<u8>>) -> bool {
     if !is_persistent() {
         return false;
     }
+    let backend = *BACKEND.lock();
+    if backend == DiskBackend::None {
+        return false;
+    }
+
     let mut raw = Vec::new();
     raw.extend_from_slice(MAGIC);
     raw.extend_from_slice(&0u32.to_le_bytes()); // placeholder for total_len
@@ -108,7 +169,7 @@ fn save_to_disk_locked(fs: &BTreeMap<String, Vec<u8>>) -> bool {
     for s in 0..sectors {
         let mut sec = [0u8; 512];
         sec.copy_from_slice(&raw[s * 512..(s + 1) * 512]);
-        if !ata::write_sector(s as u32, &sec) {
+        if !write_sec(backend, s as u32, &sec) {
             return false;
         }
     }

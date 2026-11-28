@@ -14,9 +14,9 @@ const BUFFER_SIZE: usize = 150; // Fits HD console width comfortably
 
 const COMMANDS: &[&str] = &[
     "about", "append", "beep", "bench", "breakout", "calc", "cat", "clear", "color", "cpuid", "crunch",
-    "date", "echo", "edit", "env", "fetch", "fire", "fps", "gfx", "graph", "help", "history", "ls", "mandel",
-    "matrix", "mem", "mkfile", "mute", "panic", "piano", "raycast", "reboot", "rm", "run", "sand", "scale", "set", "snake", "sound",
-    "splash", "time", "touch", "unset", "uptime", "wm", "write",
+    "date", "echo", "edit", "env", "fetch", "fire", "fps", "gfx", "graph", "help", "history", "ls", "lsblk", "lspci", "mandel",
+    "matrix", "mem", "mkfile", "mute", "paint", "panic", "piano", "raycast", "reboot", "rm", "run", "sand", "scale", "set", "snake", "sound",
+    "splash", "sync", "time", "touch", "unset", "unzip", "uptime", "wm", "write", "zip",
 ];
 
 use core::sync::atomic::{AtomicBool, Ordering};
@@ -376,6 +376,8 @@ fn execute(line: &str) {
                 println!("  about           - System info");
                 println!("  fetch           - Neofetch-style system summary");
                 println!("  cpuid           - Show CPU vendor, brand & features");
+                println!("  lspci           - Scan and list PCI devices");
+                println!("  lsblk           - List AHCI SATA & ATA storage devices");
                 println!("  bench           - Run CPU & RAM cycle benchmarks");
                 println!("  mem             - Show kernel heap usage");
                 println!("  uptime          - Show time since boot");
@@ -442,7 +444,7 @@ fn execute(line: &str) {
                 vga_buffer::set_color(Color::Yellow, Color::Black);
                 print!("  sys   : ");
                 vga_buffer::clear_color();
-                println!("about fetch cpuid bench mem uptime date time beep sound mute clear splash reboot");
+                println!("about fetch cpuid lspci lsblk bench mem uptime date time beep sound mute clear splash reboot");
                 vga_buffer::set_color(Color::Yellow, Color::Black);
                 print!("  shell : ");
                 vga_buffer::clear_color();
@@ -668,7 +670,62 @@ fn execute(line: &str) {
             }
         }
         "cpuid" => {
-        crate::sysinfo::print_cpuid();
+            crate::sysinfo::print_cpuid();
+        }
+        "lspci" => {
+            let devs = crate::pci::scan();
+            vga_buffer::set_color(Color::Yellow, Color::Black);
+            println!("PCI Devices ({} found):", devs.len());
+            vga_buffer::clear_color();
+            for d in devs {
+                println!(
+                    "  {:02x}:{:02x}.{}  [{:04x}:{:04x}]  {:02x}.{:02x}.{:02x}  {}",
+                    d.bus,
+                    d.device,
+                    d.function,
+                    d.vendor_id,
+                    d.device_id,
+                    d.class_code,
+                    d.subclass,
+                    d.prog_if,
+                    d.class_name()
+                );
+            }
+        }
+        "lsblk" => {
+            let ctrls = crate::ahci::controller_count();
+            let (maj, min) = crate::ahci::hba_version();
+            vga_buffer::set_color(Color::Yellow, Color::Black);
+            println!(
+                "Storage Backend: {} | AHCI Controllers: {} (v{}.{:x})",
+                crate::ramfs::backend_name(),
+                ctrls,
+                maj,
+                min
+            );
+            vga_buffer::clear_color();
+            let drives = crate::ahci::list_drives();
+            if drives.is_empty() {
+                println!("  (no AHCI SATA drives detected)");
+            } else {
+                let active_idx = crate::ramfs::ahci_drive_index();
+                for d in drives {
+                    let size_mib = (d.sectors * 512) / (1024 * 1024);
+                    let kind = if d.is_atapi { "ATAPI" } else { "SATA " };
+                    let tag = if active_idx == Some(d.index) {
+                        " [ArnsFS]"
+                    } else {
+                        ""
+                    };
+                    println!(
+                        "  ahci{} (port {:>2})  {}  {:>7} MiB  {}{}",
+                        d.index, d.port, kind, size_mib, d.model, tag
+                    );
+                }
+            }
+            if crate::ata::probe_slave() {
+                println!("  ata0  (slave  )  PIO    legacy ATA slave present");
+            }
         }
         "bench" => {
             crate::sysinfo::run_bench();
@@ -926,7 +983,7 @@ fn print_fetch() {
         ("Disk   ", alloc::format!(
             "{} files ({})",
             files,
-            if crate::ramfs::is_persistent() { "ATA Persistent" } else { "RAM-only" }
+            crate::ramfs::backend_name()
         )),
     ];
 
