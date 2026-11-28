@@ -1,5 +1,5 @@
 use alloc::format;
-use alloc::string::String;
+use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use pc_keyboard::{DecodedKey, HandleControl, KeyCode, Keyboard, ScancodeSet1, layouts};
 
@@ -27,6 +27,30 @@ fn content_type_for(name: &str) -> &'static str {
     }
 }
 
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = String::with_capacity(s.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() {
+            if let Ok(hex_str) = core::str::from_utf8(&b[i + 1..i + 3]) {
+                if let Ok(val) = u8::from_str_radix(hex_str, 16) {
+                    if val >= 0x20 && val <= 0x7E && val != b'/' && val != b'\\' {
+                        out.push(val as char);
+                    }
+                    i += 3;
+                    continue;
+                }
+            }
+        }
+        if b[i] != b'/' && b[i] != b'\\' {
+            out.push(b[i] as char);
+        }
+        i += 1;
+    }
+    out
+}
+
 fn build_dashboard_html(reqs_served: usize) -> Vec<u8> {
     let (fb_w, fb_h) = fb::dimensions();
     let (h_used, h_free, h_total) = allocator::stats();
@@ -41,7 +65,7 @@ fn build_dashboard_html(reqs_served: usize) -> Vec<u8> {
     for (name, size) in ramfs::list() {
         let ctype = content_type_for(&name);
         file_rows.push_str(&format!(
-            "<tr><td><a href=\"/files/{0}\">{0}</a></td><td>{1} B ({2} KiB)</td><td>{3}</td><td><a class=\"btn\" href=\"/files/{0}\">Open / Download</a></td></tr>",
+            "<tr><td><a href=\"/files/{0}\">{0}</a></td><td>{1} B ({2} KiB)</td><td>{3}</td><td><a class=\"btn\" href=\"/files/{0}\">Open</a> <button class=\"btn del\" onclick=\"delFile('{0}')\">Del</button></td></tr>",
             name,
             size,
             (size + 1023) / 1024,
@@ -56,14 +80,17 @@ body{{background:#0d1320;color:#e6eef8;font-family:system-ui,monospace;margin:0;
 .wrap{{max-width:960px;margin:0 auto}}\
 h1{{color:#38bdf8;margin:0 0 6px 0}}h2{{color:#7dd3fc;border-bottom:1px solid #1e293b;padding-bottom:6px}}\
 .sub{{color:#94a3b8;margin-bottom:20px}}\
-.grid{{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:16px;margin-bottom:24px}}\
+.grid{{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:16px;margin-bottom:20px}}\
 .card{{background:#162033;border:1px solid #283a5a;border-radius:8px;padding:16px}}\
 .bar{{background:#0b101b;border:1px solid #334155;height:14px;border-radius:4px;overflow:hidden;margin-top:8px}}\
 .fill{{background:#38bdf8;height:100%}}.fill2{{background:#4ade80;height:100%}}\
 table{{width:100%;border-collapse:collapse;background:#162033;border:1px solid #283a5a;border-radius:8px;overflow:hidden}}\
 th,td{{text-align:left;padding:10px 14px;border-bottom:1px solid #1e293b}}\
 th{{background:#1e2b45;color:#7dd3fc}}a{{color:#38bdf8;text-decoration:none}}a:hover{{text-decoration:underline}}\
-.btn{{background:#0284c7;color:#fff;padding:4px 10px;border-radius:4px;font-size:13px}}\
+.btn{{background:#0284c7;color:#fff;padding:5px 11px;border-radius:4px;font-size:13px;border:none;cursor:pointer;display:inline-block}}\
+.btn:hover{{background:#0369a1}}.del{{background:#b91c1c;margin-left:6px}}.del:hover{{background:#991b1b}}\
+.upbox{{display:flex;gap:12px;align-items:center;flex-wrap:wrap}}\
+#upst{{color:#4ade80;font-size:13px}}\
 </style></head><body><div class=\"wrap\">\
 <h1>ArnsOS Web Control Center</h1>\
 <div class=\"sub\">Served live from bare-metal x86_64 Rust Kernel | Uptime: {0}s | RTC: {1:04}-{2:02}-{3:02} {4:02}:{5:02}:{6:02} UTC | Requests: {7}</div>\
@@ -72,10 +99,34 @@ th{{background:#1e2b45;color:#7dd3fc}}a{{color:#38bdf8;text-decoration:none}}a:h
 <div class=\"card\"><b>ArnsFS Storage ({12})</b><br>{13} / {14} KiB ({15} files, {16}% used)<div class=\"bar\"><div class=\"fill2\" style=\"width:{16}%\"></div></div></div>\
 <div class=\"card\"><b>Hardware & Network</b><br>Display: HD {17}x{18} 32bpp<br>NIC: {19} ({20})<br>MAC: {21:02x}:{22:02x}:{23:02x}:{24:02x}:{25:02x}:{26:02x}<br>IPv4: {27}.{28}.{29}.{30} | GW: {31}.{32}.{33}.{34} | DNS: {35}.{36}.{37}.{38}</div>\
 </div>\
+<div class=\"card\" style=\"margin-bottom:20px\">\
+<b>Upload File to ArnsFS (64 MiB AHCI Disk)</b><br><br>\
+<div class=\"upbox\">\
+<input type=\"file\" id=\"upfile\">\
+<button class=\"btn\" onclick=\"uploadFile()\">Upload to ArnsOS</button>\
+<span id=\"upst\"></span>\
+</div></div>\
 <h2>ArnsFS Files ({15})</h2>\
 <table><tr><th>Filename</th><th>Size</th><th>MIME Type</th><th>Action</th></tr>{39}</table>\
 <p style=\"color:#64748b;margin-top:20px;font-size:13px\">JSON Telemetry API: <a href=\"/api/status\">/api/status</a></p>\
-</div></body></html>",
+</div>\
+<script>\
+async function uploadFile(){{\
+const inp=document.getElementById('upfile');const st=document.getElementById('upst');\
+if(!inp.files.length){{st.textContent='Select a file first.';return;}}\
+const f=inp.files[0];st.textContent='Uploading '+f.name+' ('+f.size+' B)...';\
+try{{\
+const r=await fetch('/upload/'+encodeURIComponent(f.name),{{method:'POST',body:f}});\
+st.textContent=await r.text();\
+if(r.ok)setTimeout(()=>location.reload(),400);\
+}}catch(e){{st.textContent='Error: '+e;}}\
+}}\
+async function delFile(n){{\
+if(!confirm('Delete '+n+'?'))return;\
+await fetch('/delete/'+encodeURIComponent(n),{{method:'POST'}});\
+location.reload();\
+}}\
+</script></body></html>",
         uptime_s,
         dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second,
         reqs_served,
@@ -106,7 +157,18 @@ fn build_http_response(status: &str, content_type: &str, body: &[u8]) -> Vec<u8>
     out
 }
 
+struct ActiveConn {
+    client_ip: [u8; 4],
+    client_port: u16,
+    srv_seq: u32,
+    srv_ack: u32,
+    rx_buf: Vec<u8>,
+    hdr_end: Option<usize>,
+    content_len: usize,
+}
+
 /// Run the built-in ArnsOS HTTP server on `port` (default 80) until Esc or Q is pressed.
+/// Supports GET dashboard, GET /files/<name>, GET /api/status, POST /upload/<name>, and POST /delete/<name>.
 pub fn run(port: u16) {
     if !nic_is_present() {
         println!("No Ethernet NIC detected.");
@@ -115,10 +177,13 @@ pub fn run(port: u16) {
 
     let (_, _, _, ip, _, _) = summary();
     vga_buffer::set_color(Color::LightCyan, Color::Black);
-    println!("=== ArnsHTTPD Web Server Listening on {}:{} ===", format!("{}.{}.{}.{}", ip[0], ip[1], ip[2], ip[3]), port);
+    println!(
+        "=== ArnsHTTPD Web Server Listening on {}.{}.{}.{}:{} ===",
+        ip[0], ip[1], ip[2], ip[3], port
+    );
     vga_buffer::set_color(Color::Yellow, Color::Black);
     println!("  -> On Windows (QEMU): open http://localhost:8080 in Chrome/Edge/Firefox!");
-    println!("  -> On LAN (Bare-Metal): open http://{}.{}.{}.{}:{}/", ip[0], ip[1], ip[2], ip[3], port);
+    println!("  -> Supports live dashboard, file downloads, and direct web uploads!");
     println!("  -> Press Esc or Q to stop the server.\n");
     vga_buffer::clear_color();
 
@@ -131,9 +196,7 @@ pub fn run(port: u16) {
     let mut buf = [0u8; 2048];
     let mut reqs_served = 0usize;
     let mut last_tick = interrupts::ticks();
-
-    // Active connection tracking
-    let mut active_client: Option<([u8; 4], u16, u32, u32)> = None; // (client_ip, client_port, srv_seq, srv_ack)
+    let mut conn: Option<ActiveConn> = None;
 
     loop {
         let now = interrupts::ticks();
@@ -142,7 +205,6 @@ pub fn run(port: u16) {
             sound::tick();
         }
 
-        // Check keyboard for Esc / Q to stop server
         while let Some(sc) = interrupts::pop_scancode() {
             if let Ok(Some(ev)) = kb.add_byte(sc) {
                 if let Some(key) = kb.process_keyevent(ev) {
@@ -187,7 +249,6 @@ pub fn run(port: u16) {
         }
 
         let client_ip = [ip_hdr[12], ip_hdr[13], ip_hdr[14], ip_hdr[15]];
-        // Learn client/router MAC immediately so SYN-ACK never stalls on ARP
         learn_arp(client_ip, src_mac);
 
         let tcp = &ip_hdr[ihl..ip_end];
@@ -210,23 +271,81 @@ pub fn run(port: u16) {
             let srv_seq = 0x5000_0000u32 ^ (unsafe { core::arch::x86_64::_rdtsc() } as u32);
             let srv_ack = seg_seq.wrapping_add(1);
             let _ = send_tcp_segment(client_ip, port, client_port, srv_seq, srv_ack, 0x12, &[]);
-            active_client = Some((client_ip, client_port, srv_seq.wrapping_add(1), srv_ack));
+            conn = Some(ActiveConn {
+                client_ip,
+                client_port,
+                srv_seq: srv_seq.wrapping_add(1),
+                srv_ack,
+                rx_buf: Vec::new(),
+                hdr_end: None,
+                content_len: 0,
+            });
             continue;
         }
 
-        // 2. Incoming HTTP request payload
+        // 2. Incoming TCP payload (supports multi-packet POST uploads!)
         if !payload.is_empty() {
-            let mut srv_seq = match active_client {
-                Some((cip, cport, s, _)) if cip == client_ip && cport == client_port => s,
-                _ => u32::from_be_bytes([tcp[8], tcp[9], tcp[10], tcp[11]]),
+            let matching = matches!(
+                conn.as_ref(),
+                Some(c) if c.client_ip == client_ip && c.client_port == client_port
+            );
+            if !matching {
+                let srv_seq = u32::from_be_bytes([tcp[8], tcp[9], tcp[10], tcp[11]]);
+                conn = Some(ActiveConn {
+                    client_ip,
+                    client_port,
+                    srv_seq,
+                    srv_ack: seg_seq,
+                    rx_buf: Vec::new(),
+                    hdr_end: None,
+                    content_len: 0,
+                });
+            }
+
+            let c = conn.as_mut().unwrap();
+            if seg_seq == c.srv_ack {
+                c.rx_buf.extend_from_slice(payload);
+                c.srv_ack = c.srv_ack.wrapping_add(payload.len() as u32);
+            }
+            // Send ACK (or dup-ACK if out-of-order)
+            let _ = send_tcp_segment(client_ip, port, client_port, c.srv_seq, c.srv_ack, 0x10, &[]);
+
+            // Parse HTTP headers once \r\n\r\n arrives
+            if c.hdr_end.is_none() {
+                if let Some(p) = c.rx_buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                    let end = p + 4;
+                    c.hdr_end = Some(end);
+                    if let Ok(hs) = core::str::from_utf8(&c.rx_buf[..end]) {
+                        c.content_len = hs
+                            .lines()
+                            .find_map(|l| {
+                                let (k, v) = l.split_once(':')?;
+                                if k.eq_ignore_ascii_case("content-length") {
+                                    v.trim().parse::<usize>().ok()
+                                } else {
+                                    None
+                                }
+                            })
+                            .unwrap_or(0);
+                    }
+                }
+            }
+
+            // Wait until full Content-Length body has arrived
+            let ready = match c.hdr_end {
+                Some(end) => c.rx_buf.len() >= end + c.content_len,
+                None => false,
             };
+            if !ready {
+                continue;
+            }
 
-            let srv_ack = seg_seq.wrapping_add(payload.len() as u32);
-            // ACK the request
-            let _ = send_tcp_segment(client_ip, port, client_port, srv_seq, srv_ack, 0x10, &[]);
+            let finished = conn.take().unwrap();
+            let hdr_end = finished.hdr_end.unwrap();
+            let req_hdr = core::str::from_utf8(&finished.rx_buf[..hdr_end]).unwrap_or("");
+            let req_body = &finished.rx_buf[hdr_end..(hdr_end + finished.content_len).min(finished.rx_buf.len())];
 
-            let req_str = core::str::from_utf8(payload).unwrap_or("");
-            let first_line = req_str.lines().next().unwrap_or("GET / HTTP/1.0");
+            let first_line = req_hdr.lines().next().unwrap_or("GET / HTTP/1.0");
             let mut parts = first_line.split_whitespace();
             let method = parts.next().unwrap_or("GET");
             let raw_path = parts.next().unwrap_or("/");
@@ -234,7 +353,27 @@ pub fn run(port: u16) {
 
             reqs_served += 1;
 
-            let (status, ctype, body) = if path == "/" || path == "/index.html" {
+            let (status, ctype, body) = if method == "POST" {
+                if let Some(enc_name) = path.strip_prefix("/upload/") {
+                    let fname = percent_decode(enc_name);
+                    if fname.is_empty() {
+                        ("400 Bad Request", "text/plain; charset=utf-8", b"Missing filename".to_vec())
+                    } else {
+                        ramfs::write(&fname, req_body);
+                        let msg = format!("Uploaded '{}' ({} B) to ArnsFS!", fname, req_body.len());
+                        ("200 OK", "text/plain; charset=utf-8", msg.into_bytes())
+                    }
+                } else if let Some(enc_name) = path.strip_prefix("/delete/") {
+                    let fname = percent_decode(enc_name);
+                    if ramfs::remove(&fname) {
+                        ("200 OK", "text/plain; charset=utf-8", b"Deleted".to_vec())
+                    } else {
+                        ("404 Not Found", "text/plain; charset=utf-8", b"Not Found".to_vec())
+                    }
+                } else {
+                    ("404 Not Found", "text/plain; charset=utf-8", b"Unknown POST endpoint".to_vec())
+                }
+            } else if path == "/" || path == "/index.html" {
                 ("200 OK", "text/html; charset=utf-8", build_dashboard_html(reqs_served))
             } else if path == "/api/status" {
                 let (hu, hf, ht) = allocator::stats();
@@ -245,9 +384,10 @@ pub fn run(port: u16) {
                     up_s, hu, hf, ht, du, dt_b, dc
                 );
                 ("200 OK", "application/json", json.into_bytes())
-            } else if let Some(fname) = path.strip_prefix("/files/") {
-                if let Some(file_bytes) = ramfs::read(fname) {
-                    ("200 OK", content_type_for(fname), file_bytes)
+            } else if let Some(enc_name) = path.strip_prefix("/files/") {
+                let fname = percent_decode(enc_name);
+                if let Some(file_bytes) = ramfs::read(&fname) {
+                    ("200 OK", content_type_for(&fname), file_bytes)
                 } else {
                     ("404 Not Found", "text/plain; charset=utf-8", b"404 File Not Found in ArnsFS".to_vec())
                 }
@@ -263,11 +403,13 @@ pub fn run(port: u16) {
             println!(
                 "  [{}.{}.{}.{}:{}] {} {} -> {} ({} B)",
                 client_ip[0], client_ip[1], client_ip[2], client_ip[3],
-                client_port, method, path, status, body.len()
+                client_port, method, path, status,
+                if method == "POST" { req_body.len() } else { body.len() }
             );
             vga_buffer::clear_color();
 
-            // Stream response in 1400-byte MSS chunks
+            let mut srv_seq = finished.srv_seq;
+            let srv_ack = finished.srv_ack;
             let mut sent = 0usize;
             while sent < resp.len() {
                 let chunk_len = (resp.len() - sent).min(1400);
@@ -284,9 +426,7 @@ pub fn run(port: u16) {
                 sent += chunk_len;
             }
 
-            // Close connection cleanly with FIN|ACK
             let _ = send_tcp_segment(client_ip, port, client_port, srv_seq, srv_ack, 0x11, &[]);
-            active_client = None;
             continue;
         }
 
@@ -295,7 +435,7 @@ pub fn run(port: u16) {
             let srv_seq = u32::from_be_bytes([tcp[8], tcp[9], tcp[10], tcp[11]]);
             let srv_ack = seg_seq.wrapping_add(1);
             let _ = send_tcp_segment(client_ip, port, client_port, srv_seq, srv_ack, 0x10, &[]);
-            active_client = None;
+            conn = None;
         }
     }
 }
