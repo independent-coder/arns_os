@@ -15,7 +15,7 @@ const BUFFER_SIZE: usize = 150; // Fits HD console width comfortably
 const COMMANDS: &[&str] = &[
     "about", "append", "beep", "bench", "calc", "cat", "clear", "color", "cpuid", "crunch",
     "date", "echo", "edit", "env", "fire", "fps", "gfx", "graph", "help", "history", "ls", "mandel",
-    "matrix", "mem", "mute", "piano", "raycast", "reboot", "rm", "sand", "set", "snake", "sound",
+    "matrix", "mem", "mute", "piano", "raycast", "reboot", "rm", "sand", "scale", "set", "snake", "sound",
     "splash", "time", "touch", "unset", "uptime", "wm", "write",
 ];
 
@@ -390,6 +390,7 @@ fn execute(line: &str) {
                 println!("  set K=V / env   - Set or list env vars (unset K)");
                 println!("  history         - Show command history (Tab completes)");
                 println!("  color <name>    - white, cyan, green, yellow, red, pink");
+                println!("  scale <1|2>     - Set console text scale (1=fine HD, 2=large)");
                 println!("  calc <expr>     - Evaluate math (e.g. calc 2^10 + 42)");
                 println!("  crunch <mode>   - pi, factor, primes, fib, collatz");
                 println!("  graph <expr>    - Plot f(x) in Mode 13h");
@@ -437,7 +438,7 @@ fn execute(line: &str) {
                 vga_buffer::set_color(Color::Yellow, Color::Black);
                 print!("  shell : ");
                 vga_buffer::clear_color();
-                println!("echo set unset env history color calc crunch graph");
+                println!("echo set unset env history color scale calc crunch graph");
                 vga_buffer::set_color(Color::Yellow, Color::Black);
                 print!("  files : ");
                 vga_buffer::clear_color();
@@ -523,6 +524,27 @@ fn execute(line: &str) {
             let on = crate::vga_gfx::toggle_fps();
             println!("FPS counter: {}", if on { "ON" } else { "OFF" });
         }
+        "scale" => match arg {
+            "1" => {
+                vga_buffer::set_scale(1);
+                let (c, r) = vga_buffer::dims();
+                println!("Console scale set to 1 ({}x{}).", c, r);
+            }
+            "2" => {
+                vga_buffer::set_scale(2);
+                let (c, r) = vga_buffer::dims();
+                println!("Console scale set to 2 ({}x{}).", c, r);
+            }
+            _ => {
+                let (c, r) = vga_buffer::dims();
+                println!(
+                    "Current scale: {} ({}x{}). Usage: scale <1|2>",
+                    vga_buffer::get_scale(),
+                    c,
+                    r
+                );
+            }
+        },
         "color" => {
             let new_color = match arg {
                 "white" => Some(Color::White),

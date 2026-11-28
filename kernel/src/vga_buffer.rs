@@ -1,4 +1,5 @@
 use core::fmt;
+use core::sync::atomic::{AtomicUsize, Ordering};
 use font8x8::{BASIC_FONTS, UnicodeFonts};
 use spin::Mutex;
 use x86_64::instructions::interrupts;
@@ -7,8 +8,20 @@ use crate::fb;
 
 const MAX_ROWS: usize = 64;
 const MAX_COLS: usize = 160;
-const CELL_W: usize = 8;
-const CELL_H: usize = 12;
+const BASE_CELL_W: usize = 8;
+const BASE_CELL_H: usize = 12;
+
+static TEXT_SCALE: AtomicUsize = AtomicUsize::new(1);
+
+pub fn get_scale() -> usize {
+    TEXT_SCALE.load(Ordering::Relaxed)
+}
+
+pub fn set_scale(scale: usize) {
+    let s = scale.clamp(1, 2);
+    TEXT_SCALE.store(s, Ordering::Relaxed);
+    clear_screen();
+}
 
 #[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -82,34 +95,42 @@ fn grid_dims() -> (usize, usize) {
     if fb_w == 0 || fb_h == 0 {
         return (80, 25);
     }
-    let cols = (fb_w / CELL_W).clamp(40, MAX_COLS);
-    let rows = (fb_h / CELL_H).clamp(20, MAX_ROWS);
+    let s = TEXT_SCALE.load(Ordering::Relaxed);
+    let cols = (fb_w / (BASE_CELL_W * s)).clamp(40, MAX_COLS);
+    let rows = (fb_h / (BASE_CELL_H * s)).clamp(20, MAX_ROWS);
     (cols, rows)
 }
 
 fn render_cell(row: usize, col: usize, ch: ScreenChar, underline_cursor: bool) {
-    let px = col * CELL_W;
-    let py = row * CELL_H;
+    let s = TEXT_SCALE.load(Ordering::Relaxed);
+    let cell_w = BASE_CELL_W * s;
+    let cell_h = BASE_CELL_H * s;
+    let px = col * cell_w;
+    let py = row * cell_h;
     let (fr, fg, fb_c) = color_to_rgb(ch.fg);
     let (br, bg, bb) = color_to_rgb(ch.bg);
     let glyph = BASIC_FONTS.get(ch.ascii_character as char).unwrap_or([0; 8]);
 
     fb::with_fb(|f| {
-        f.fill_rect(px, py, CELL_W, CELL_H, br, bg, bb);
+        f.fill_rect(px, py, cell_w, cell_h, br, bg, bb);
         for gy in 0..8usize {
             let bits = glyph[gy];
             if bits == 0 {
                 continue;
             }
-            let y0 = py + gy + 2;
+            let y0 = py + (gy + 2) * s;
             for gx in 0..8usize {
                 if (bits & (1 << gx)) != 0 {
-                    f.put_pixel(px + gx, y0, fr, fg, fb_c);
+                    if s == 1 {
+                        f.put_pixel(px + gx, y0, fr, fg, fb_c);
+                    } else {
+                        f.fill_rect(px + gx * s, y0, s, s, fr, fg, fb_c);
+                    }
                 }
             }
         }
         if underline_cursor {
-            f.fill_rect(px, py + CELL_H - 2, CELL_W, 2, 255, 255, 255);
+            f.fill_rect(px, py + cell_h - 2 * s, cell_w, 2 * s, 255, 255, 255);
         }
     });
 }
