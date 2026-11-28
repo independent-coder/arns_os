@@ -4,7 +4,7 @@ use std::path::Path;
 use std::process::Command;
 
 const DISK_IMG: &str = "arns_disk.img";
-const DISK_SIZE: u64 = 64 * 1024 * 1024; // 64 MiB persistent ArnsFS disk
+const DISK_SIZE: u64 = 128 * 1024 * 1024; // 128 MiB persistent ArnsFS disk
 
 fn ensure_disk_image() {
     if !Path::new(DISK_IMG).exists() {

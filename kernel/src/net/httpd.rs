@@ -100,9 +100,9 @@ th{{background:#1e2b45;color:#7dd3fc}}a{{color:#38bdf8;text-decoration:none}}a:h
 <div class=\"card\"><b>Hardware & Network</b><br>Display: HD {17}x{18} 32bpp<br>NIC: {19} ({20})<br>MAC: {21:02x}:{22:02x}:{23:02x}:{24:02x}:{25:02x}:{26:02x}<br>IPv4: {27}.{28}.{29}.{30} | GW: {31}.{32}.{33}.{34} | DNS: {35}.{36}.{37}.{38}</div>\
 </div>\
 <div class=\"card\" style=\"margin-bottom:20px\">\
-<b>Upload File to ArnsFS (64 MiB AHCI Disk)</b><br><br>\
+<b>Upload Files to ArnsFS (128 MiB AHCI Disk)</b><br><br>\
 <div class=\"upbox\">\
-<input type=\"file\" id=\"upfile\">\
+<input type=\"file\" id=\"upfile\" multiple>\
 <button class=\"btn\" onclick=\"uploadFile()\">Upload to ArnsOS</button>\
 <span id=\"upst\"></span>\
 </div></div>\
@@ -113,13 +113,17 @@ th{{background:#1e2b45;color:#7dd3fc}}a{{color:#38bdf8;text-decoration:none}}a:h
 <script>\
 async function uploadFile(){{\
 const inp=document.getElementById('upfile');const st=document.getElementById('upst');\
-if(!inp.files.length){{st.textContent='Select a file first.';return;}}\
-const f=inp.files[0];st.textContent='Uploading '+f.name+' ('+f.size+' B)...';\
+if(!inp.files.length){{st.textContent='Select one or more files first.';return;}}\
+const total=inp.files.length;let ok=0;\
+for(let i=0;i<total;i++){{\
+const f=inp.files[i];st.textContent='Uploading ['+(i+1)+'/'+total+'] '+f.name+' ('+f.size+' B)...';\
 try{{\
 const r=await fetch('/upload/'+encodeURIComponent(f.name),{{method:'POST',body:f}});\
-st.textContent=await r.text();\
-if(r.ok)setTimeout(()=>location.reload(),400);\
-}}catch(e){{st.textContent='Error: '+e;}}\
+if(r.ok)ok++;\
+}}catch(e){{st.textContent='Error on '+f.name+': '+e;return;}}\
+}}\
+st.textContent='Uploaded '+ok+'/'+total+' file(s) to ArnsFS!';\
+setTimeout(()=>location.reload(),400);\
 }}\
 async function delFile(n){{\
 if(!confirm('Delete '+n+'?'))return;\

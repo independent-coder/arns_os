@@ -5,7 +5,7 @@ use std::io::Write;
 use std::path::Path;
 
 const DISK_IMG: &str = "arns_disk.img";
-const DISK_SIZE: usize = 64 * 1024 * 1024;
+const DISK_SIZE: usize = 128 * 1024 * 1024;
 const MAGIC: &[u8; 8] = b"ARNSFS01";
 
 fn load_disk(path: &str) -> BTreeMap<String, Vec<u8>> {
@@ -55,7 +55,7 @@ fn save_disk(path: &str, files: &BTreeMap<String, Vec<u8>>) {
         let nb = name.as_bytes();
         let nlen = nb.len().min(u16::MAX as usize);
         if raw.len() + 2 + nlen + 4 + data.len() > DISK_SIZE {
-            eprintln!("Warning: disk full (64 MiB), skipping '{}'", name);
+            eprintln!("Warning: disk full (128 MiB), skipping '{}'", name);
             continue;
         }
         raw.extend_from_slice(&(nlen as u16).to_le_bytes());
