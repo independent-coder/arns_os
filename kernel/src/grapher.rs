@@ -4,7 +4,7 @@ use pc_keyboard::{DecodedKey, KeyCode};
 use spin::Mutex;
 use x86_64::instructions::interrupts as cpu_interrupts;
 
-use crate::vga_gfx::{self, FB_SIZE, HEIGHT, WIDTH};
+use crate::fb::{self, Framebuffer};
 
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 
@@ -97,19 +97,7 @@ fn mini_glyph(c: u8) -> [u8; 5] {
     }
 }
 
-fn draw_mini_str(buf: &mut [u8; FB_SIZE], mut x: isize, y: isize, s: &str, color: u8) {
-    for &b in s.as_bytes() {
-        let g = mini_glyph(b);
-        for (ry, &row) in g.iter().enumerate() {
-            for rx in 0..3isize {
-                if (row & (0b100 >> rx)) != 0 {
-                    vga_gfx::put_pixel(buf, x + rx, y + ry as isize, color);
-                }
-            }
-        }
-        x += 4;
-    }
-}
+
 
 struct StrBuf {
     buf: [u8; 96],
@@ -438,29 +426,18 @@ static STATE: Mutex<GraphState> = Mutex::new(GraphState {
     dirty: true,
 });
 
-fn load_palette() {
-    vga_gfx::set_palette_color(COL_BG, 4, 5, 8);
-    vga_gfx::set_palette_color(COL_GRID, 11, 13, 17);
-    vga_gfx::set_palette_color(COL_AXIS, 34, 38, 44);
-    vga_gfx::set_palette_color(COL_CURVE, 16, 60, 63);
-    vga_gfx::set_palette_color(COL_HUD_BG, 8, 12, 24);
-    vga_gfx::set_palette_color(COL_TEXT, 63, 63, 63);
-    vga_gfx::set_palette_color(COL_ACCENT, 63, 52, 16);
-    vga_gfx::set_palette_color(COL_DIM, 36, 40, 48);
-}
+fn load_palette() {}
 
 pub fn is_active() -> bool {
     ACTIVE.load(Ordering::Relaxed)
 }
 
 pub fn start(expr: &str) {
-    vga_gfx::enter_mode_13h();
-    load_palette();
-
     cpu_interrupts::without_interrupts(|| {
         let mut guard = STATE.lock();
-let state = &mut *guard;
+        let state = &mut *guard;
         state.reset_view();
+        state.px_per_unit = 48; // Nice HD default zoom
         state.editing = false;
         if expr.is_empty() {
             state.preset_idx = 0;
@@ -568,9 +545,36 @@ let state = &mut *guard;
     }
 }
 
-pub fn update() {
-    let mut should_blit = false;
+fn draw_line_fb(f: &mut Framebuffer, mut x0: isize, mut y0: isize, x1: isize, y1: isize, r: u8, g: u8, b: u8, top: isize, bot: isize) {
+    let dx = (x1 - x0).abs();
+    let sx = if x0 < x1 { 1 } else { -1 };
+    let dy = -(y1 - y0).abs();
+    let sy = if y0 < y1 { 1 } else { -1 };
+    let mut err = dx + dy;
+    loop {
+        if x0 >= 0 && y0 >= top && y0 < bot {
+            f.put_pixel(x0 as usize, y0 as usize, r, g, b);
+            if y0 + 1 < bot {
+                f.put_pixel(x0 as usize, (y0 + 1) as usize, r, g, b);
+            }
+        }
+        if x0 == x1 && y0 == y1 {
+            break;
+        }
+        let e2 = 2 * err;
+        if e2 >= dy {
+            err += dy;
+            x0 += sx;
+        }
+        if e2 <= dx {
+            err += dx;
+            y0 += sy;
+        }
+    }
+}
 
+pub fn update() {
+    let (fb_w, fb_h) = fb::dimensions();
     cpu_interrupts::without_interrupts(|| {
         let mut guard = STATE.lock();
         let state = &mut *guard;
@@ -578,50 +582,46 @@ pub fn update() {
             return;
         }
         state.dirty = false;
-        vga_gfx::with_backbuffer(|buf| render(state, buf));
-        should_blit = true;
+        fb::with_fb(|f| render(state, f, fb_w, fb_h));
     });
-
-    if should_blit {
-        vga_gfx::present();
-    }
 }
 
-fn render(state: &mut GraphState, buf: &mut [u8; FB_SIZE]) {
-    let top_h: isize = 18;
-    let bot_h: isize = 16;
-    let plot_bot: isize = HEIGHT as isize - bot_h;
-    let cx_px: isize = (WIDTH / 2) as isize;
+fn render(state: &mut GraphState, f: &mut Framebuffer, fb_w: usize, fb_h: usize) {
+    if fb_w == 0 || fb_h == 0 {
+        return;
+    }
+    let top_h: isize = 28;
+    let bot_h: isize = 34;
+    let plot_bot: isize = fb_h as isize - bot_h;
+    let cx_px: isize = (fb_w / 2) as isize;
     let cy_px: isize = top_h + ((plot_bot - top_h) / 2);
     let ppu = state.px_per_unit;
 
-    buf.fill(COL_BG);
+    f.clear(14, 18, 28);
 
     let origin_x = cx_px - ((state.center_x * ppu) / SCALE) as isize;
     let origin_y = cy_px + ((state.center_y * ppu) / SCALE) as isize;
 
-    // 1. Grid lines (every 1 math unit)
     let step = ppu as isize;
-    if step >= 6 {
+    if step >= 8 {
         let mut gx = origin_x.rem_euclid(step);
-        while gx < WIDTH as isize {
-            vga_gfx::draw_line(buf, gx, top_h, gx, plot_bot - 1, COL_GRID);
+        while gx < fb_w as isize {
+            f.fill_rect(gx as usize, top_h as usize, 1, (plot_bot - top_h) as usize, 28, 36, 52);
             gx += step;
         }
         let mut gy = origin_y.rem_euclid(step);
         while gy < plot_bot {
             if gy >= top_h {
-                vga_gfx::draw_line(buf, 0, gy, WIDTH as isize - 1, gy, COL_GRID);
+                f.fill_rect(0, gy as usize, fb_w, 1, 28, 36, 52);
             }
             gy += step;
         }
     }
 
-    // 2. Axes + numeric ticks
-    let label_step: i64 = if ppu >= 28 { 1 } else if ppu >= 14 { 2 } else { 5 };
+    let label_step: i64 = if ppu >= 32 { 1 } else if ppu >= 16 { 2 } else { 5 };
 
     if origin_y >= top_h && origin_y < plot_bot {
-        vga_gfx::draw_line(buf, 0, origin_y, WIDTH as isize - 1, origin_y, COL_AXIS);
+        f.fill_rect(0, origin_y as usize, fb_w, 1, 110, 128, 155);
         let min_u = (state.center_x - ((cx_px as i64) * SCALE) / ppu) / SCALE - 1;
         let max_u = (state.center_x + ((cx_px as i64) * SCALE) / ppu) / SCALE + 1;
         for u in min_u..=max_u {
@@ -629,18 +629,18 @@ fn render(state: &mut GraphState, buf: &mut [u8; FB_SIZE]) {
                 continue;
             }
             let px = origin_x + (u * ppu) as isize;
-            if px >= 8 && px < WIDTH as isize - 12 {
-                vga_gfx::draw_line(buf, px, origin_y - 2, px, origin_y + 2, COL_AXIS);
+            if px >= 16 && px < fb_w as isize - 24 {
+                f.fill_rect(px as usize, (origin_y - 3) as usize, 1, 7, 130, 150, 180);
                 let mut lb = StrBuf::new();
                 let _ = write!(lb, "{}", u);
-                let ly = if origin_y + 9 < plot_bot { origin_y + 4 } else { origin_y - 8 };
-                draw_mini_str(buf, px - (lb.len as isize * 2), ly, lb.as_str(), COL_DIM);
+                let ly = if origin_y + 14 < plot_bot { origin_y + 6 } else { origin_y - 12 };
+                f.draw_str_8x8((px - (lb.len as isize * 4)).max(0) as usize, ly as usize, lb.as_str(), 130, 150, 180, 1);
             }
         }
     }
 
-    if origin_x >= 0 && origin_x < WIDTH as isize {
-        vga_gfx::draw_line(buf, origin_x, top_h, origin_x, plot_bot - 1, COL_AXIS);
+    if origin_x >= 0 && origin_x < fb_w as isize {
+        f.fill_rect(origin_x as usize, top_h as usize, 1, (plot_bot - top_h) as usize, 110, 128, 155);
         let half_h = ((plot_bot - top_h) / 2) as i64;
         let min_u = (state.center_y - (half_h * SCALE) / ppu) / SCALE - 1;
         let max_u = (state.center_y + (half_h * SCALE) / ppu) / SCALE + 1;
@@ -649,36 +649,33 @@ fn render(state: &mut GraphState, buf: &mut [u8; FB_SIZE]) {
                 continue;
             }
             let py = origin_y - (u * ppu) as isize;
-            if py >= top_h + 4 && py < plot_bot - 6 {
-                vga_gfx::draw_line(buf, origin_x - 2, py, origin_x + 2, py, COL_AXIS);
+            if py >= top_h + 8 && py < plot_bot - 10 {
+                f.fill_rect((origin_x - 3).max(0) as usize, py as usize, 7, 1, 130, 150, 180);
                 let mut lb = StrBuf::new();
                 let _ = write!(lb, "{}", u);
-                let lx = if origin_x + 18 < WIDTH as isize { origin_x + 4 } else { origin_x - 16 };
-                draw_mini_str(buf, lx, py - 2, lb.as_str(), COL_DIM);
+                let lx = if origin_x + 32 < fb_w as isize { origin_x + 6 } else { origin_x - 28 };
+                f.draw_str_8x8(lx.max(0) as usize, (py - 4) as usize, lb.as_str(), 130, 150, 180, 1);
             }
         }
     }
 
-    // 3. Plot f(x)
     let mut expr_copy = [0u8; MAX_EXPR];
     let len = state.expr_len;
     expr_copy[..len].copy_from_slice(&state.expr[..len]);
     let expr = core::str::from_utf8(&expr_copy[..len]).unwrap_or("x");
 
     let mut prev_y: Option<isize> = None;
-    for px in 0..WIDTH as isize {
+    for px in 0..fb_w as isize {
         let x = state.center_x + ((px - cx_px) as i64 * SCALE) / ppu;
         if let Some(y) = eval(expr, x) {
             let py = cy_px - ((y - state.center_y) * ppu / SCALE) as isize;
-            if py >= top_h - 40 && py < plot_bot + 40 {
+            if py >= top_h - 120 && py < plot_bot + 120 {
                 if let Some(last_y) = prev_y {
-                    if (py - last_y).abs() < 80 {
-                        vga_gfx::draw_line(buf, px - 1, last_y, px, py, COL_CURVE);
-                    } else {
-                        vga_gfx::put_pixel(buf, px, py, COL_CURVE);
+                    if (py - last_y).abs() < 240 {
+                        draw_line_fb(f, px - 1, last_y, px, py, 64, 240, 255, top_h, plot_bot);
                     }
-                } else {
-                    vga_gfx::put_pixel(buf, px, py, COL_CURVE);
+                } else if py >= top_h && py < plot_bot {
+                    f.put_pixel(px as usize, py as usize, 64, 240, 255);
                 }
                 prev_y = Some(py);
             } else {
@@ -689,26 +686,25 @@ fn render(state: &mut GraphState, buf: &mut [u8; FB_SIZE]) {
         }
     }
 
-    // Highlight y-intercept f(0) if visible
     let y0 = eval(expr, 0);
     if let Some(yv) = y0 {
         let py0 = cy_px - ((yv - state.center_y) * ppu / SCALE) as isize;
-        if origin_x >= 2 && origin_x < WIDTH as isize - 2 && py0 >= top_h + 2 && py0 < plot_bot - 2 {
-            vga_gfx::fill_rect(buf, origin_x - 1, py0 - 1, 3, 3, COL_ACCENT);
+        if origin_x >= 3 && origin_x < fb_w as isize - 3 && py0 >= top_h + 3 && py0 < plot_bot - 3 {
+            f.fill_rect((origin_x - 3) as usize, (py0 - 3) as usize, 7, 7, 255, 220, 72);
         }
     }
 
-    // 4. Top HUD bar
-    vga_gfx::fill_rect(buf, 0, 0, WIDTH as isize, top_h, COL_HUD_BG);
-    vga_gfx::draw_str(buf, 4, 1, "f(x)=", COL_ACCENT);
-    vga_gfx::draw_str(buf, 44, 1, expr, COL_TEXT);
+    f.fill_rect(0, 0, fb_w, top_h as usize, 20, 28, 46);
+    f.fill_rect(0, (top_h - 1) as usize, fb_w, 1, 56, 189, 248);
+    f.draw_str_8x8(10, 10, "f(x) = ", 255, 220, 72, 1);
+    f.draw_str_8x8(66, 10, expr, 255, 255, 255, 1);
     if state.editing {
-        let cursor_x = 44 + (len as isize * 8);
-        vga_gfx::fill_rect(buf, cursor_x, 3, 7, 12, COL_ACCENT);
+        let cursor_x = 66 + len * 8;
+        f.fill_rect(cursor_x, 8, 8, 12, 255, 220, 72);
     }
 
-    // 5. Bottom info & controls bar
-    vga_gfx::fill_rect(buf, 0, plot_bot, WIDTH as isize, bot_h, COL_HUD_BG);
+    f.fill_rect(0, plot_bot as usize, fb_w, bot_h as usize, 20, 28, 46);
+    f.fill_rect(0, plot_bot as usize, fb_w, 1, 56, 189, 248);
 
     let mut info = StrBuf::new();
     let _ = info.write_str("f(0)=");
@@ -716,17 +712,17 @@ fn render(state: &mut GraphState, buf: &mut [u8; FB_SIZE]) {
         Some(yv) => write_fp(&mut info, yv),
         None => { let _ = info.write_str("UNDEF"); }
     }
-    let _ = write!(info, "  1u={}px  C=(", ppu);
+    let _ = write!(info, "  |  1u={}px  |  Center=(", ppu);
     write_fp(&mut info, state.center_x);
-    let _ = info.write_str(",");
+    let _ = info.write_str(", ");
     write_fp(&mut info, state.center_y);
     let _ = info.write_str(")");
-    draw_mini_str(buf, 4, plot_bot + 2, info.as_str(), COL_ACCENT);
+    f.draw_str_8x8(10, (plot_bot + 6) as usize, info.as_str(), 255, 220, 72, 1);
 
     let hint = if state.editing {
-        "EDIT MODE: TYPE EXPR   ENTER:OK   BKSP:DEL   ESC:CANCEL"
+        "EDIT MODE: Type expression  |  Enter: Plot  |  Backspace: Delete  |  Esc: Cancel"
     } else {
-        "WASD:PAN  +/-:ZOOM  E:EDIT  TAB:PRESET  R:RST  Q:EXIT"
+        "WASD/Arrows: Pan  |  +/-: Zoom  |  E: Edit f(x)  |  Tab: Preset  |  R: Reset  |  Q: Exit"
     };
-    draw_mini_str(buf, 4, plot_bot + 9, hint, COL_TEXT);
+    f.draw_str_8x8(10, (plot_bot + 20) as usize, hint, 210, 225, 240, 1);
 }
