@@ -51,8 +51,14 @@ print \"Math Check 2: \" sousTotal \"+\" \"(\" sousTotal \"*\" taux \")\" \" = \
    while x > 0\n\
        let x = x - 1\n\
    end\n\n\
-5. Builtins:\n\
-   input x \"Prompt: \" - Read user input (int or string)\n\
+5. Functions & Escapes:\n\
+   fn chime\n\
+       beep 660 80\n\
+   end\n\
+   call chime\n\
+   print \"Line 1\\nLine 2\"\n\n\
+6. Builtins:\n\
+   input x \"Prompt: \" - Read user input (number or string)\n\
    beep <hz> <ms>     - Play PC speaker tone\n\
    sleep <ticks>      - Pause (60 ticks = 1 sec)\n\
    clear              - Clear screen\n".to_vec(),

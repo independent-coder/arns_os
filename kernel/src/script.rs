@@ -63,6 +63,7 @@ impl Value {
 
 struct Env {
     vars: BTreeMap<String, Value>,
+    funcs: BTreeMap<String, Vec<String>>,
     steps: usize,
 }
 
@@ -70,6 +71,7 @@ impl Env {
     fn new() -> Self {
         Self {
             vars: BTreeMap::new(),
+            funcs: BTreeMap::new(),
             steps: 0,
         }
     }
@@ -111,15 +113,30 @@ fn tokenize(s: &str) -> Result<Vec<Tok>, String> {
         }
         if c == b'"' {
             i += 1;
-            let start = i;
+            let mut text = String::new();
             while i < b.len() && b[i] != b'"' {
-                i += 1;
+                if b[i] == b'\\' && i + 1 < b.len() {
+                    i += 1;
+                    match b[i] {
+                        b'n' => text.push('\n'),
+                        b't' => text.push_str("    "),
+                        b'"' => text.push('"'),
+                        b'\\' => text.push('\\'),
+                        other => {
+                            text.push('\\');
+                            text.push(other as char);
+                        }
+                    }
+                    i += 1;
+                } else {
+                    text.push(b[i] as char);
+                    i += 1;
+                }
             }
             if i >= b.len() {
                 return Err("Unterminated string literal".to_string());
             }
-            let text = core::str::from_utf8(&b[start..i]).unwrap_or("");
-            toks.push(Tok::Str(text.to_string()));
+            toks.push(Tok::Str(text));
             i += 1;
             continue;
         }
@@ -325,7 +342,7 @@ fn find_matching_end(lines: &[&str], start: usize) -> Result<usize, String> {
     let mut depth = 0usize;
     for i in start..lines.len() {
         let l = lines[i].trim();
-        if l.starts_with("if ") || l.starts_with("while ") || l.starts_with("for ") {
+        if l.starts_with("if ") || l.starts_with("while ") || l.starts_with("for ") || l.starts_with("fn ") {
             depth += 1;
         } else if l == "end" {
             if depth == 0 {
@@ -467,6 +484,25 @@ fn exec_block(lines: &[&str], env: &mut Env) -> Result<(), String> {
                 exec_block(&lines[pc + 1..end_idx], env)?;
             }
             pc = end_idx + 1;
+        } else if let Some(name) = raw.strip_prefix("fn ") {
+            let end_idx = find_matching_end(lines, pc + 1)?;
+            let fn_name = name.trim().trim_end_matches("()").trim().to_string();
+            let body: Vec<String> = lines[pc + 1..end_idx]
+                .iter()
+                .map(|s| s.to_string())
+                .collect();
+            env.funcs.insert(fn_name, body);
+            pc = end_idx + 1;
+        } else if let Some(name) = raw.strip_prefix("call ") {
+            let fn_name = name.trim().trim_end_matches("()").trim();
+            let body = env
+                .funcs
+                .get(fn_name)
+                .cloned()
+                .ok_or_else(|| format!("Undefined function '{}'", fn_name))?;
+            let refs: Vec<&str> = body.iter().map(|s| s.as_str()).collect();
+            exec_block(&refs, env)?;
+            pc += 1;
         } else if let Some(rest) = raw.strip_prefix("for ") {
             let end_idx = find_matching_end(lines, pc + 1)?;
             let (lhs, rhs) = rest

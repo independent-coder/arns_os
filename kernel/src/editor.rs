@@ -91,14 +91,26 @@ impl EditorState {
         draw_bar(0, cols, &header_left, &header_right, Color::White, Color::Blue);
 
         // Document lines
+        let is_as = self.filename.ends_with(".as");
         for row in 0..view_rows {
             let line_idx = self.scroll_y + row;
             let screen_row = row + 1;
             if line_idx < self.lines.len() {
-                let bytes = self.lines[line_idx].as_bytes();
+                let line = &self.lines[line_idx];
+                let bytes = line.as_bytes();
+                let colors = if is_as {
+                    Some(highlight_as_line(line))
+                } else {
+                    None
+                };
                 for col in 0..cols {
-                    let ch = bytes.get(self.scroll_x + col).copied().unwrap_or(b' ');
-                    vga_buffer::write_char_at(screen_row, col, ch, Color::White, Color::Black);
+                    let pos = self.scroll_x + col;
+                    let ch = bytes.get(pos).copied().unwrap_or(b' ');
+                    let fg = colors
+                        .as_ref()
+                        .and_then(|c| c.get(pos).copied())
+                        .unwrap_or(Color::White);
+                    vga_buffer::write_char_at(screen_row, col, ch, fg, Color::Black);
                 }
             } else {
                 vga_buffer::write_char_at(screen_row, 0, b'~', Color::DarkGray, Color::Black);
@@ -325,4 +337,69 @@ pub fn handle_key(key: DecodedKey) {
     if state.dirty {
         state.render();
     }
+}
+
+fn is_as_keyword(word: &str) -> bool {
+    matches!(
+        word,
+        "let" | "print" | "input" | "if" | "else" | "while" | "for" | "to"
+            | "fn" | "call" | "end" | "beep" | "sleep" | "clear"
+    )
+}
+
+fn highlight_as_line(line: &str) -> Vec<Color> {
+    let b = line.as_bytes();
+    let mut cols = alloc::vec![Color::White; b.len()];
+    let mut i = 0;
+    while i < b.len() {
+        let c = b[i];
+        if c == b'#' {
+            for k in i..b.len() {
+                cols[k] = Color::Green;
+            }
+            break;
+        }
+        if c == b'"' {
+            cols[i] = Color::Yellow;
+            i += 1;
+            while i < b.len() {
+                cols[i] = Color::Yellow;
+                if b[i] == b'\\' && i + 1 < b.len() {
+                    cols[i] = Color::LightRed;
+                    cols[i + 1] = Color::LightRed;
+                    i += 2;
+                    continue;
+                }
+                if b[i] == b'"' {
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            continue;
+        }
+        if c.is_ascii_digit() {
+            while i < b.len() && (b[i].is_ascii_digit() || b[i] == b'.') {
+                cols[i] = Color::Pink;
+                i += 1;
+            }
+            continue;
+        }
+        if c.is_ascii_alphabetic() || c == b'_' {
+            let start = i;
+            while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') {
+                i += 1;
+            }
+            if let Ok(w) = core::str::from_utf8(&b[start..i]) {
+                if is_as_keyword(w) {
+                    for k in start..i {
+                        cols[k] = Color::LightCyan;
+                    }
+                }
+            }
+            continue;
+        }
+        i += 1;
+    }
+    cols
 }
