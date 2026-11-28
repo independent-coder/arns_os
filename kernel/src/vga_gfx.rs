@@ -1,4 +1,5 @@
-use core::sync::atomic::{AtomicBool, Ordering};
+use alloc::format;
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use font8x8::{BASIC_FONTS, UnicodeFonts};
 use spin::Mutex;
 use x86_64::instructions::interrupts as cpu_interrupts;
@@ -10,8 +11,18 @@ pub const HEIGHT: usize = 200;
 pub const FB_SIZE: usize = WIDTH * HEIGHT;
 
 static IN_MODE_13H: AtomicBool = AtomicBool::new(false);
+static SHOW_FPS: AtomicBool = AtomicBool::new(true);
+static FPS_FRAMES: AtomicU32 = AtomicU32::new(0);
+static FPS_LAST_TICK: AtomicU64 = AtomicU64::new(0);
+static FPS_CURRENT: AtomicU32 = AtomicU32::new(0);
 static BACKBUFFER: Mutex<[u8; FB_SIZE]> = Mutex::new([0; FB_SIZE]);
 static PALETTE: Mutex<[(u8, u8, u8); 256]> = Mutex::new([(0, 0, 0); 256]);
+
+pub fn toggle_fps() -> bool {
+    let next = !SHOW_FPS.load(Ordering::Relaxed);
+    SHOW_FPS.store(next, Ordering::Relaxed);
+    next
+}
 
 pub fn is_mode_13h() -> bool {
     IN_MODE_13H.load(Ordering::Relaxed)
@@ -159,11 +170,33 @@ where
 
 /// Blit the shared 320x200 backbuffer upscaled & centered onto the HD framebuffer.
 pub fn present() {
+    let now = crate::interrupts::ticks();
+    let frames = FPS_FRAMES.fetch_add(1, Ordering::Relaxed) + 1;
+    let last = FPS_LAST_TICK.load(Ordering::Relaxed);
+    let elapsed = now.wrapping_sub(last);
+    if elapsed >= crate::interrupts::TIMER_HZ / 2 {
+        let fps = (frames as u64 * crate::interrupts::TIMER_HZ) / elapsed.max(1);
+        FPS_CURRENT.store(fps as u32, Ordering::Relaxed);
+        FPS_FRAMES.store(0, Ordering::Relaxed);
+        FPS_LAST_TICK.store(now, Ordering::Relaxed);
+    }
+
     cpu_interrupts::without_interrupts(|| {
         if is_mode_13h() {
             let buf = BACKBUFFER.lock();
             let pal = PALETTE.lock();
             fb::blit_indexed_scaled(&buf, &pal);
+            if SHOW_FPS.load(Ordering::Relaxed) {
+                let fps = FPS_CURRENT.load(Ordering::Relaxed);
+                let label = format!("FPS:{:>2}", fps);
+                let (fb_w, _) = fb::dimensions();
+                let bw = label.len() * 8 + 8;
+                let bx = fb_w.saturating_sub(bw + 4);
+                fb::with_fb(|f| {
+                    f.fill_rect(bx, 4, bw, 14, 12, 16, 26);
+                    f.draw_str_8x8(bx + 4, 7, &label, 120, 255, 140, 1);
+                });
+            }
         }
     });
 }

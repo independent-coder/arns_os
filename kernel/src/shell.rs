@@ -14,7 +14,7 @@ const BUFFER_SIZE: usize = 73; // 6 + 73 = 79 (reste toujours sur 1 ligne VGA)
 
 const COMMANDS: &[&str] = &[
     "about", "append", "beep", "bench", "calc", "cat", "clear", "color", "cpuid", "crunch",
-    "date", "echo", "edit", "env", "fire", "gfx", "graph", "help", "history", "ls", "mandel",
+    "date", "echo", "edit", "env", "fire", "fps", "gfx", "graph", "help", "history", "ls", "mandel",
     "matrix", "mem", "mute", "piano", "raycast", "reboot", "rm", "sand", "set", "snake", "sound",
     "splash", "time", "touch", "unset", "uptime", "wm", "write",
 ];
@@ -416,6 +416,7 @@ fn execute(line: &str) {
                 println!("  graph <expr>    - Plot f(x) in Mode 13h");
                 println!("  wm              - Native HD Window Manager (mouse + windows)");
                 println!("  mandel          - Interactive HD 32-bit Mandelbrot fractal");
+                println!("  fps             - Toggle FPS counter overlay in GFX apps");
             }
             "games" => {
                 vga_buffer::set_color(Color::Yellow, Color::Black);
@@ -444,7 +445,7 @@ fn execute(line: &str) {
                 vga_buffer::set_color(Color::Yellow, Color::Black);
                 print!("  gfx   : ");
                 vga_buffer::clear_color();
-                println!("matrix fire gfx graph wm mandel");
+                println!("matrix fire gfx graph wm mandel fps");
                 vga_buffer::set_color(Color::Yellow, Color::Black);
                 print!("  games : ");
                 vga_buffer::clear_color();
@@ -517,6 +518,10 @@ fn execute(line: &str) {
         }
         "mandel" => {
             crate::mandel::start();
+        }
+        "fps" => {
+            let on = crate::vga_gfx::toggle_fps();
+            println!("FPS counter: {}", if on { "ON" } else { "OFF" });
         }
         "color" => {
             let new_color = match arg {
