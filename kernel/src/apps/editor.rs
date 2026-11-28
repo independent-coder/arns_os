@@ -248,6 +248,7 @@ pub fn handle_key(key: DecodedKey) {
             if crate::viewer::is_active() {
                 crate::interrupts::wait_any_key();
                 crate::viewer::close_silent();
+                vga_buffer::clear_screen();
             } else {
                 vga_buffer::set_color(Color::Yellow, Color::Black);
                 crate::println!("\n--- Press any key to return to ArnsEdit ---");

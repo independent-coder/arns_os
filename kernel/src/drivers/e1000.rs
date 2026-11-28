@@ -53,7 +53,7 @@ const TDESC_STA_DD: u8 = 1 << 0;
 // RX Descriptor status bits
 const RDESC_STA_DD: u8 = 1 << 0;
 
-const RX_COUNT: usize = 16;
+const RX_COUNT: usize = 64;
 const TX_COUNT: usize = 8;
 const BUF_SIZE: usize = 2048;
 

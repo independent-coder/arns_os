@@ -32,7 +32,7 @@ const DESC_EOR: u32 = 1 << 30;
 const DESC_FS: u32 = 1 << 29;
 const DESC_LS: u32 = 1 << 28;
 
-const RX_COUNT: usize = 16;
+const RX_COUNT: usize = 64;
 const TX_COUNT: usize = 8;
 const BUF_SIZE: usize = 2048;
 

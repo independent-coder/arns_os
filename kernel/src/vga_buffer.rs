@@ -219,6 +219,7 @@ impl Writer {
         let (cols, _) = grid_dims();
         match byte {
             b'\n' => self.new_line_no_cursor(),
+            b'\r' => self.col = 0,
             0x08 => self.backspace_no_cursor(),
             byte => {
                 if self.col >= cols {
@@ -240,7 +241,7 @@ impl Writer {
         self.erase_old_cursor();
         for byte in s.bytes() {
             match byte {
-                0x20..=0x7e | b'\n' | 0x08 => self.write_byte_no_cursor(byte),
+                0x20..=0x7e | b'\n' | b'\r' | 0x08 => self.write_byte_no_cursor(byte),
                 _ => self.write_byte_no_cursor(0xfe),
             }
         }

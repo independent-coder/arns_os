@@ -14,7 +14,7 @@ use crate::net::{
     ETHERTYPE_IPV4, IP_PROTO_TCP,
 };
 use crate::vga_buffer::{self, Color};
-use crate::{interrupts, println, ramfs};
+use crate::{interrupts, print, println, ramfs};
 
 #[derive(Debug)]
 struct TcpIoError;
@@ -142,9 +142,12 @@ impl TcpStream {
         let flags = tcp[13];
         let payload = &tcp[data_off..];
 
-        if !payload.is_empty() && seg_seq == self.ack {
-            self.rx_buf.extend(payload.iter().copied());
-            self.ack = self.ack.wrapping_add(payload.len() as u32);
+        if !payload.is_empty() {
+            if seg_seq == self.ack {
+                self.rx_buf.extend(payload.iter().copied());
+                self.ack = self.ack.wrapping_add(payload.len() as u32);
+            }
+            // Send ACK (or dup-ACK on out-of-order segment to trigger Fast Retransmit)
             let _ = send_tcp_segment(
                 self.dst_ip,
                 self.src_port,
@@ -367,6 +370,68 @@ fn fetch_once(url: &ParsedUrl) -> Option<Vec<u8>> {
     let mut response = Vec::new();
     let max_bytes = 4 * 1024 * 1024;
     let mut chunk = [0u8; 2048];
+    let dl_start = interrupts::ticks();
+    let mut last_ui_tick = dl_start;
+    let mut hdr_end: Option<usize> = None;
+    let mut content_len: Option<usize> = None;
+    let mut showed_progress = false;
+
+    let mut update_progress = |resp: &[u8], force: bool| {
+        if hdr_end.is_none() {
+            if let Some(p) = resp.windows(4).position(|w| w == b"\r\n\r\n") {
+                let end = p + 4;
+                hdr_end = Some(end);
+                if let Ok(hs) = core::str::from_utf8(&resp[..end]) {
+                    content_len = hs.lines().find_map(|l| {
+                        let (k, v) = l.split_once(':')?;
+                        if k.eq_ignore_ascii_case("content-length") {
+                            v.trim().parse::<usize>().ok()
+                        } else {
+                            None
+                        }
+                    });
+                }
+            }
+        }
+
+        let now = interrupts::ticks();
+        if !force && now.wrapping_sub(last_ui_tick) < 10 {
+            return;
+        }
+        let body_bytes = resp.len().saturating_sub(hdr_end.unwrap_or(resp.len()));
+        if !force && body_bytes < 4096 {
+            return;
+        }
+        last_ui_tick = now;
+        showed_progress = true;
+
+        let elapsed_ticks = now.wrapping_sub(dl_start).max(1) as usize;
+        let kbps = (body_bytes * (interrupts::TIMER_HZ as usize)) / (elapsed_ticks * 1024);
+
+        if let Some(total) = content_len.filter(|&t| t > 0) {
+            let pct = ((body_bytes * 100) / total).min(100);
+            let filled = (pct * 20) / 100;
+            let mut bar = [b' '; 20];
+            for b in bar.iter_mut().take(filled) {
+                *b = b'#';
+            }
+            let bar_str = core::str::from_utf8(&bar).unwrap_or("");
+            print!(
+                "\rDownloading: [{}] {:>3}% ({}/{} KiB) @ {} KiB/s   ",
+                bar_str,
+                pct,
+                body_bytes / 1024,
+                total / 1024,
+                kbps
+            );
+        } else {
+            print!(
+                "\rDownloading: {} KiB @ {} KiB/s   ",
+                body_bytes / 1024,
+                kbps
+            );
+        }
+    };
 
     if url.https {
         // Heap-allocate 16 KiB TLS record buffers so kernel stack stays tiny
@@ -398,6 +463,7 @@ fn fetch_once(url: &ParsedUrl) -> Option<Vec<u8>> {
                 Ok(n) => {
                     let take = n.min(max_bytes - response.len());
                     response.extend_from_slice(&chunk[..take]);
+                    update_progress(&response, false);
                 }
                 Err(_) => break,
             }
@@ -413,10 +479,16 @@ fn fetch_once(url: &ParsedUrl) -> Option<Vec<u8>> {
                 Ok(n) => {
                     let take = n.min(max_bytes - response.len());
                     response.extend_from_slice(&chunk[..take]);
+                    update_progress(&response, false);
                 }
                 Err(_) => break,
             }
         }
+    }
+
+    if showed_progress {
+        update_progress(&response, true);
+        println!();
     }
 
     Some(response)
