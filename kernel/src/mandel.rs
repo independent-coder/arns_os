@@ -7,19 +7,20 @@ use crate::fb::{self, Framebuffer};
 use crate::mouse;
 
 const HUD_H: usize = 20;
-const SHIFT: u32 = 28;
-const ONE: i64 = 1i64 << SHIFT; // Q4.28 fixed-point (|x| < 4 -> x*x < 2^60 < i64::MAX)
-const ESCAPE_R2: i64 = 4 * ONE;
+const SHIFT: u32 = 60;
+const ONE: i128 = 1i128 << SHIFT; // Q4.60 fixed-point (|x| < 4 -> x*x < 2^124 < i128::MAX)
+const ESCAPE_R2: i128 = 4 * ONE;
+const MIN_SCALE: i128 = 1i128 << 12;
 
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 
 struct MandelState {
-    cx: i64,       // center X in Q4.28
-    cy: i64,       // center Y in Q4.28
-    scale: i64,    // height of viewport in Q4.28
+    cx: i128,      // center X in Q4.60
+    cy: i128,      // center Y in Q4.60
+    scale: i128,   // height of viewport in Q4.60
     max_iter: u32,
     palette: u8,
-    zoom_lvl: u32,
+    zoom_lvl: u64,
     prev_left: bool,
     prev_right: bool,
     cursor_x: i32,
@@ -134,20 +135,20 @@ impl MandelState {
 
         // Render at 2x2 pixel blocks for instant HD responsiveness
         let step = 2usize;
-        let dy_per_px = self.scale / (view_h as i64);
+        let dy_per_px = self.scale / (view_h as i128);
         let dx_per_px = dy_per_px;
-        let x_start = self.cx - dx_per_px * (fb_w as i64 / 2);
-        let y_start = self.cy - dy_per_px * (view_h as i64 / 2);
+        let x_start = self.cx - dx_per_px * (fb_w as i128 / 2);
+        let y_start = self.cy - dy_per_px * (view_h as i128 / 2);
         let max_it = self.max_iter;
 
         let mut py = 0usize;
         while py < view_h {
-            let c_im = y_start + dy_per_px * (py as i64);
+            let c_im = y_start + dy_per_px * (py as i128);
             let mut px = 0usize;
             while px < fb_w {
-                let c_re = x_start + dx_per_px * (px as i64);
-                let mut z_re: i64 = 0;
-                let mut z_im: i64 = 0;
+                let c_re = x_start + dx_per_px * (px as i128);
+                let mut z_re: i128 = 0;
+                let mut z_im: i128 = 0;
                 let mut iter: u32 = 0;
 
                 while iter < max_it {
@@ -216,14 +217,14 @@ pub fn update() {
     s.prev_left = left;
     s.prev_right = right;
 
-    let view_h = fb_h.saturating_sub(HUD_H) as i64;
+    let view_h = fb_h.saturating_sub(HUD_H) as i128;
     if just_left && my >= HUD_H as i32 && view_h > 0 {
         let dy_per_px = s.scale / view_h;
-        let target_x = s.cx + dy_per_px * (mx as i64 - (fb_w as i64 / 2));
-        let target_y = s.cy + dy_per_px * ((my as i64 - HUD_H as i64) - (view_h / 2));
+        let target_x = s.cx + dy_per_px * (mx as i128 - (fb_w as i128 / 2));
+        let target_y = s.cy + dy_per_px * ((my as i128 - HUD_H as i128) - (view_h / 2));
         s.cx = target_x;
         s.cy = target_y;
-        if s.scale > 4096 {
+        if s.scale > MIN_SCALE {
             s.scale /= 2;
             s.zoom_lvl = s.zoom_lvl.saturating_mul(2);
         }
@@ -291,7 +292,7 @@ pub fn handle_key(key: DecodedKey) {
             s.dirty = true;
         }
         DecodedKey::Unicode('+') | DecodedKey::Unicode('=') | DecodedKey::Unicode('z') | DecodedKey::Unicode('Z') => {
-            if s.scale > 4096 {
+            if s.scale > MIN_SCALE {
                 s.scale /= 2;
                 s.zoom_lvl = s.zoom_lvl.saturating_mul(2);
                 s.dirty = true;
