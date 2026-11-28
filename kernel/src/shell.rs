@@ -14,7 +14,7 @@ const BUFFER_SIZE: usize = 150; // Fits HD console width comfortably
 
 const COMMANDS: &[&str] = &[
     "about", "append", "beep", "bench", "breakout", "browse", "calc", "cat", "clear", "color", "cpuid", "crunch", "curl",
-    "date", "df", "dhcp", "echo", "edit", "env", "fetch", "fire", "fps", "getexif", "gfx", "graph", "help", "history", "httpd", "httpget", "ls", "lsblk", "lspci", "mandel",
+    "date", "df", "dhcp", "echo", "edit", "env", "fetch", "fire", "fps", "getexif", "gfx", "graph", "grep", "help", "history", "httpd", "httpget", "ls", "lsblk", "lspci", "mandel",
     "matrix", "mem", "mkfile", "mute", "net", "nslookup", "paint", "panic", "piano", "ping", "raycast", "reboot", "rm", "run", "sand", "scale", "set", "snake", "sound",
     "speedtest", "splash", "sync", "time", "touch", "unset", "unzip", "uptime", "view", "wm", "write", "zip",
 ];
@@ -414,8 +414,9 @@ fn execute(line: &str) {
                 vga_buffer::set_color(Color::Yellow, Color::Black);
                 println!("--- FILES (RAMFS) ---");
                 vga_buffer::clear_color();
-                println!("  ls              - List files in RAM");
+                println!("  ls [glob|/re/]  - List files (supports *, ? and /regex/)");
                 println!("  df              - Show ArnsFS disk & kernel heap space usage");
+                println!("  grep <re> [f]   - Regex search in files (supports *, /regex/)");
                 println!("  cat <f>         - Print file contents");
                 println!("  touch <f>       - Create an empty file");
                 println!("  write <f> <txt> - Overwrite file with text");
@@ -466,7 +467,7 @@ fn execute(line: &str) {
                 vga_buffer::set_color(Color::Yellow, Color::Black);
                 print!("  files : ");
                 vga_buffer::clear_color();
-                println!("ls df cat touch write append rm edit mkfile run sync zip unzip getexif");
+                println!("ls df grep cat touch write append rm edit mkfile run sync zip unzip getexif");
                 vga_buffer::set_color(Color::Yellow, Color::Black);
                 print!("  gfx   : ");
                 vga_buffer::clear_color();
@@ -922,12 +923,67 @@ fn execute(line: &str) {
         }
         "ls" => {
             let files = crate::ramfs::list();
-            if files.is_empty() {
-                println!("(empty)");
+            let filtered: Vec<(String, usize)> = if arg.is_empty() {
+                files
             } else {
-                for (name, size) in files {
+                files
+                    .into_iter()
+                    .filter(|(n, _)| match_pattern(arg, n))
+                    .collect()
+            };
+            if filtered.is_empty() {
+                println!("(no matching files)");
+            } else {
+                let mut total_b = 0usize;
+                for (name, size) in &filtered {
+                    total_b += *size;
                     println!("  {:>8} B  {}", size, name);
                 }
+                if !arg.is_empty() {
+                    println!("  -- {} file(s), {} KiB --", filtered.len(), total_b / 1024);
+                }
+            }
+        }
+        "grep" => {
+            if arg.is_empty() {
+                println!("Usage: grep <regex> [file|glob]  (e.g. grep \"fn |let \" *.as)");
+                return;
+            }
+            let (pat, target) = if let Some(rest) = arg.strip_prefix('"') {
+                if let Some((p, r)) = rest.split_once('"') {
+                    (p, r.trim())
+                } else {
+                    (arg, "*")
+                }
+            } else if let Some((p, r)) = arg.split_once(' ') {
+                (p.trim(), r.trim())
+            } else {
+                (arg, "*")
+            };
+            let target_pat = if target.is_empty() { "*" } else { target };
+            let files = expand_files(target_pat);
+            if files.is_empty() {
+                println!("No files match '{}'.", target_pat);
+                return;
+            }
+            let mut hits = 0usize;
+            for fname in files {
+                if let Some(data) = crate::ramfs::read(&fname) {
+                    if let Ok(text) = core::str::from_utf8(&data) {
+                        for (idx, line) in text.lines().enumerate() {
+                            if regex_match(pat, line) {
+                                vga_buffer::set_color(Color::LightCyan, Color::Black);
+                                print!("{}:{}: ", fname, idx + 1);
+                                vga_buffer::clear_color();
+                                println!("{}", line);
+                                hits += 1;
+                            }
+                        }
+                    }
+                }
+            }
+            if hits == 0 {
+                println!("(no matches for /{}/)", pat);
             }
         }
         "df" => {
@@ -1015,7 +1071,15 @@ fn execute(line: &str) {
         }
         "rm" => {
             if arg.is_empty() {
-                println!("Usage: rm <filename>");
+                println!("Usage: rm <filename | glob | /regex/>  (e.g. rm *.jpg)");
+            } else if is_pattern(arg) {
+                let targets = expand_files(arg);
+                if targets.is_empty() {
+                    println!("No files match '{}'.", arg);
+                } else {
+                    let removed = crate::ramfs::remove_many(&targets);
+                    println!("Removed {} file(s) matching '{}'.", removed, arg);
+                }
             } else if crate::ramfs::remove(arg) {
                 println!("Removed '{}'.", arg);
             } else {
@@ -1121,4 +1185,188 @@ fn print_fetch() {
     }
     vga_buffer::clear_color();
     println!("\n");
+}
+
+// --- Pure-Rust Glob (*, ?) & Regex (^, $, ., *, +, ?, [...], \d, \w, \s, |) Engine ---
+
+fn is_pattern(s: &str) -> bool {
+    s.contains('*') || s.contains('?') || (s.len() >= 2 && s.starts_with('/') && s.ends_with('/'))
+}
+
+fn glob_match(pat: &str, text: &str) -> bool {
+    let p = pat.as_bytes();
+    let t = text.as_bytes();
+    let (mut pi, mut ti) = (0usize, 0usize);
+    let (mut star_p, mut star_t) = (None, 0usize);
+    while ti < t.len() {
+        if pi < p.len() && (p[pi] == b'?' || p[pi].eq_ignore_ascii_case(&t[ti])) {
+            pi += 1;
+            ti += 1;
+        } else if pi < p.len() && p[pi] == b'*' {
+            star_p = Some(pi);
+            star_t = ti;
+            pi += 1;
+        } else if let Some(sp) = star_p {
+            pi = sp + 1;
+            star_t += 1;
+            ti = star_t;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == b'*' {
+        pi += 1;
+    }
+    pi == p.len()
+}
+
+fn match_pattern(pat: &str, text: &str) -> bool {
+    if pat.len() >= 2 && pat.starts_with('/') && pat.ends_with('/') {
+        regex_match(&pat[1..pat.len() - 1], text)
+    } else {
+        glob_match(pat, text)
+    }
+}
+
+fn expand_files(pat: &str) -> Vec<String> {
+    crate::ramfs::list()
+        .into_iter()
+        .map(|(n, _)| n)
+        .filter(|n| match_pattern(pat, n))
+        .collect()
+}
+
+/// Match a regex pattern anywhere in `text` (supports `|`, `^`, `$`, `.`, `*`, `+`, `?`, `[a-z]`, `[^...]`, `\d`, `\w`, `\s`).
+pub fn regex_match(pattern: &str, text: &str) -> bool {
+    for branch in pattern.split('|') {
+        if regex_match_branch(branch.as_bytes(), text.as_bytes()) {
+            return true;
+        }
+    }
+    false
+}
+
+fn regex_match_branch(pat: &[u8], text: &[u8]) -> bool {
+    if pat.first() == Some(&b'^') {
+        return regex_here(&pat[1..], text);
+    }
+    for start in 0..=text.len() {
+        if regex_here(pat, &text[start..]) {
+            return true;
+        }
+    }
+    false
+}
+
+fn parse_atom(pat: &[u8]) -> Option<(usize, fn(u8, &[u8]) -> bool, &[u8])> {
+    if pat.is_empty() {
+        return None;
+    }
+    match pat[0] {
+        b'.' => Some((1, |_, _| true, &[])),
+        b'\\' if pat.len() >= 2 => {
+            let pred: fn(u8, &[u8]) -> bool = match pat[1] {
+                b'd' => |c, _| c.is_ascii_digit(),
+                b'D' => |c, _| !c.is_ascii_digit(),
+                b'w' => |c, _| c.is_ascii_alphanumeric() || c == b'_',
+                b'W' => |c, _| !(c.is_ascii_alphanumeric() || c == b'_'),
+                b's' => |c, _| c.is_ascii_whitespace(),
+                b'S' => |c, _| !c.is_ascii_whitespace(),
+                _ => |c, lit| lit.first() == Some(&c),
+            };
+            Some((2, pred, &pat[1..2]))
+        }
+        b'[' => {
+            if let Some(end) = pat[1..].iter().position(|&b| b == b']') {
+                let inner = &pat[1..1 + end];
+                let pred: fn(u8, &[u8]) -> bool = |c, cls| {
+                    let (neg, body) = if cls.first() == Some(&b'^') {
+                        (true, &cls[1..])
+                    } else {
+                        (false, cls)
+                    };
+                    let mut matched = false;
+                    let mut i = 0;
+                    while i < body.len() {
+                        if i + 2 < body.len() && body[i + 1] == b'-' {
+                            if c >= body[i] && c <= body[i + 2] {
+                                matched = true;
+                                break;
+                            }
+                            i += 3;
+                        } else {
+                            if c == body[i] {
+                                matched = true;
+                                break;
+                            }
+                            i += 1;
+                        }
+                    }
+                    if neg { !matched } else { matched }
+                };
+                Some((end + 2, pred, inner))
+            } else {
+                Some((1, |c, lit| lit.first() == Some(&c), &pat[0..1]))
+            }
+        }
+        _ => Some((1, |c, lit| lit.first() == Some(&c), &pat[0..1])),
+    }
+}
+
+fn regex_here(pat: &[u8], text: &[u8]) -> bool {
+    if pat.is_empty() {
+        return true;
+    }
+    if pat == b"$" {
+        return text.is_empty();
+    }
+    let Some((atom_len, pred, extra)) = parse_atom(pat) else {
+        return true;
+    };
+    let rest = &pat[atom_len..];
+    if let Some(&q @ (b'*' | b'+' | b'?')) = rest.first() {
+        let after_q = &rest[1..];
+        match q {
+            b'*' => {
+                let mut i = 0;
+                while i <= text.len() {
+                    if regex_here(after_q, &text[i..]) {
+                        return true;
+                    }
+                    if i < text.len() && pred(text[i], extra) {
+                        i += 1;
+                    } else {
+                        break;
+                    }
+                }
+                false
+            }
+            b'+' => {
+                if text.is_empty() || !pred(text[0], extra) {
+                    return false;
+                }
+                let mut i = 1;
+                while i <= text.len() {
+                    if regex_here(after_q, &text[i..]) {
+                        return true;
+                    }
+                    if i < text.len() && pred(text[i], extra) {
+                        i += 1;
+                    } else {
+                        break;
+                    }
+                }
+                false
+            }
+            b'?' => {
+                if regex_here(after_q, text) {
+                    return true;
+                }
+                !text.is_empty() && pred(text[0], extra) && regex_here(after_q, &text[1..])
+            }
+            _ => false,
+        }
+    } else {
+        !text.is_empty() && pred(text[0], extra) && regex_here(rest, &text[1..])
+    }
 }

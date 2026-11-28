@@ -378,3 +378,18 @@ pub fn remove(name: &str) -> bool {
     }
     removed
 }
+
+/// Remove multiple files in a single batch and sync to disk once.
+pub fn remove_many(names: &[String]) -> usize {
+    let mut fs = FS.lock();
+    let mut count = 0usize;
+    for name in names {
+        if fs.remove(name).is_some() {
+            count += 1;
+        }
+    }
+    if count > 0 {
+        let _ = save_to_disk_locked(&fs);
+    }
+    count
+}

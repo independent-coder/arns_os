@@ -85,7 +85,7 @@ Flash the appropriate `.img` to a USB drive using **Rufus** (DD Image mode) or *
 | :--- | :--- |
 | **System** | `about`, `fetch`, `cpuid`, `lspci`, `lsblk`, `net`, `dhcp`, `ping`, `nslookup`, `curl`, `httpget`, `browse`, `httpd`, `speedtest`, `bench`, `mem`, `uptime`, `date`, `time`, `beep`, `sound`, `mute`, `clear`, `splash`, `panic`, `reboot` |
 | **Shell & Math** | `help [cat]`, `echo`, `set`, `unset`, `env`, `history`, `color`, `scale <1\|1.5\|2>`, `calc`, `crunch`, `graph` |
-| **Files & Scripts** | `ls`, `df`, `cat`, `touch`, `write`, `append`, `rm`, `mkfile`, `sync`, `zip`, `unzip`, `getexif`, `edit`, `run` |
+| **Files & Scripts** | `ls`, `df`, `grep`, `cat`, `touch`, `write`, `append`, `rm`, `mkfile`, `sync`, `zip`, `unzip`, `getexif`, `edit`, `run` |
 | **GFX & WM** | `wm`, `browse`, `paint`, `view`, `mandel`, `matrix`, `fire`, `gfx`, `fps` |
 | **Games** | `sand`, `breakout`, `raycast`, `snake`, `piano` |
 
