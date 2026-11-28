@@ -14,9 +14,9 @@ const BUFFER_SIZE: usize = 73; // 6 + 73 = 79 (reste toujours sur 1 ligne VGA)
 
 const COMMANDS: &[&str] = &[
     "about", "append", "beep", "bench", "calc", "cat", "clear", "color", "cpuid", "crunch",
-    "date", "echo", "edit", "env", "fire", "gfx", "graph", "help", "history", "ls", "matrix",
-    "mem", "mute", "piano", "raycast", "reboot", "rm", "sand", "set", "snake", "sound", "splash",
-    "time", "touch", "unset", "uptime", "wm", "write",
+    "date", "echo", "edit", "env", "fire", "gfx", "graph", "help", "history", "ls", "mandel",
+    "matrix", "mem", "mute", "piano", "raycast", "reboot", "rm", "sand", "set", "snake", "sound",
+    "splash", "time", "touch", "unset", "uptime", "wm", "write",
 ];
 
 use core::sync::atomic::{AtomicBool, Ordering};
@@ -140,6 +140,7 @@ pub fn handle_key(key: DecodedKey) {
                 && !crate::editor::is_active()
                 && !crate::sand::is_active()
                 && !crate::wm::is_active()
+                && !crate::mandel::is_active()
             {
                 print_prompt();
             }
@@ -414,6 +415,7 @@ fn execute(line: &str) {
                 println!("  gfx [fire|test] - VGA Mode 13h graphics demo");
                 println!("  graph <expr>    - Plot f(x) in Mode 13h");
                 println!("  wm              - Native HD Window Manager (mouse + windows)");
+                println!("  mandel          - Interactive HD 32-bit Mandelbrot fractal");
             }
             "games" => {
                 vga_buffer::set_color(Color::Yellow, Color::Black);
@@ -442,7 +444,7 @@ fn execute(line: &str) {
                 vga_buffer::set_color(Color::Yellow, Color::Black);
                 print!("  gfx   : ");
                 vga_buffer::clear_color();
-                println!("matrix fire gfx graph wm");
+                println!("matrix fire gfx graph wm mandel");
                 vga_buffer::set_color(Color::Yellow, Color::Black);
                 print!("  games : ");
                 vga_buffer::clear_color();
@@ -512,6 +514,9 @@ fn execute(line: &str) {
         }
         "wm" => {
             crate::wm::start();
+        }
+        "mandel" => {
+            crate::mandel::start();
         }
         "color" => {
             let new_color = match arg {

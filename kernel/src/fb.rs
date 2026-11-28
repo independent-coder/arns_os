@@ -49,6 +49,23 @@ impl Framebuffer {
         }
     }
 
+    #[inline]
+    pub fn invert_pixel(&mut self, x: usize, y: usize) {
+        if x < self.width && y < self.height {
+            let offset = (y * self.stride + x) * self.bpp;
+            unsafe {
+                let p0 = self.ptr.add(offset);
+                *p0 = !*p0;
+                if self.bpp >= 3 {
+                    let p1 = self.ptr.add(offset + 1);
+                    let p2 = self.ptr.add(offset + 2);
+                    *p1 = !*p1;
+                    *p2 = !*p2;
+                }
+            }
+        }
+    }
+
     pub fn fill_rect(&mut self, x: usize, y: usize, w: usize, h: usize, r: u8, g: u8, b: u8) {
         let x1 = (x + w).min(self.width);
         let y1 = (y + h).min(self.height);

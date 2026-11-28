@@ -9,6 +9,7 @@ mod allocator;
 mod editor;
 mod fb;
 mod interrupts;
+mod mandel;
 mod mouse;
 mod ramfs;
 mod rtc;
@@ -174,8 +175,9 @@ pub fn hlt_loop() -> ! {
             let editor_on = editor::is_active();
             let sand_on = sand::is_active();
             let wm_on = wm::is_active();
+            let mandel_on = mandel::is_active();
 
-            if matrix_on || fire_on || snake_on || piano_on || gfx_on || raycast_on || grapher_on || editor_on || sand_on || wm_on {
+            if matrix_on || fire_on || snake_on || piano_on || gfx_on || raycast_on || grapher_on || editor_on || sand_on || wm_on || mandel_on {
                 was_active = true;
                 if matrix_on {
                     matrix::update();
@@ -197,6 +199,8 @@ pub fn hlt_loop() -> ! {
                     sand::update();
                 } else if wm_on {
                     wm::update();
+                } else if mandel_on {
+                    mandel::update();
                 }
             } else if was_active {
                 was_active = false;
