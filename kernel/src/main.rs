@@ -5,42 +5,25 @@ extern crate alloc;
 
 use bootloader_api::{BootInfo, BootloaderConfig, entry_point};
 
-mod ahci;
 mod allocator;
-mod arnszip;
-mod ata;
-mod breakout;
-mod e1000;
-mod net;
-mod editor;
-mod fb;
-mod http;
+mod apps;
+mod drivers;
+mod fs;
 mod interrupts;
-mod mandel;
 mod memory;
-mod mouse;
-mod paint;
-mod pci;
-mod ramfs;
-mod rtc;
-mod rtl8168;
-mod sand;
+mod net;
 mod script;
-mod wm;
 mod shell;
-mod vga_buffer;
-mod viewer;
-mod matrix;
-mod fire;
-mod snake;
-mod sound;
-mod piano;
-mod vga_gfx;
-mod gfx_demo;
-mod grapher;
 mod sysinfo;
-mod crunch;
-mod raycast;
+mod vga_buffer;
+
+pub use apps::{
+    breakout, crunch, editor, fire, gfx_demo, grapher, mandel, matrix, paint, piano, raycast, sand,
+    snake, viewer, wm,
+};
+pub use drivers::{ahci, ata, e1000, fb, mouse, pci, rtc, rtl8168, sound, vga_gfx};
+pub use fs::{arnszip, ramfs};
+pub use net::http;
 
 use core::panic::PanicInfo;
 use vga_buffer::Color;

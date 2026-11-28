@@ -1,3 +1,5 @@
+pub mod http;
+
 use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::vec::Vec;

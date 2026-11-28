@@ -8,10 +8,10 @@ A freestanding 64-bit (`x86_64`) operating system written **100% in Rust**, boot
 
 - **Kernel & Hardware**
   - Freestanding `#![no_std]` `x86_64` Rust kernel (`bootloader_api 0.11`) with PII-free builds (`strip = "debuginfo"` + dynamic `--remap-path-prefix`)
-  - **100% native 32-bit RGB/BGR HD linear framebuffer** (`kernel/src/fb.rs`) with full **RAM double-buffering** (zero flicker) and automatic max-resolution detection
+  - **100% native 32-bit RGB/BGR HD linear framebuffer** (`kernel/src/drivers/fb.rs`) with full **RAM double-buffering** (zero flicker) and automatic max-resolution detection
   - **32 MiB kernel heap** (`linked_list_allocator`) + **4-level Paging MMIO mapper & physical DMA frame allocator** (`kernel/src/memory.rs`)
-  - **PCI Bus Scanner** (`kernel/src/pci.rs`, `lspci`) + **100% Rust AHCI SATA DMA driver** (`kernel/src/ahci.rs`, `lsblk`) with `IDENTIFY DEVICE` & 4 KiB burst LBA48 `READ/WRITE_DMA_EXT`
-  - **Custom Networking Stack + TLS 1.3** (`kernel/src/e1000.rs`, `kernel/src/rtl8168.rs`, `kernel/src/net.rs`, `kernel/src/http.rs`): Intel e1000 & Realtek RTL8168/8111 Gigabit DMA drivers, Ethernet II, ARP, IPv4, ICMP (`ping`), UDP/DNS (`nslookup`), **DHCP** (`dhcp`), and **TCP + HTTP/HTTPS (TLS 1.3 `AES-128-GCM-SHA256`)** (`curl` / `httpget`)
+  - **PCI Bus Scanner** (`kernel/src/drivers/pci.rs`, `lspci`) + **100% Rust AHCI SATA DMA driver** (`kernel/src/drivers/ahci.rs`, `lsblk`) with `IDENTIFY DEVICE` & 4 KiB burst LBA48 `READ/WRITE_DMA_EXT`
+  - **Custom Networking Stack + TLS 1.3** (`kernel/src/drivers/e1000.rs`, `kernel/src/drivers/rtl8168.rs`, `kernel/src/net/`): Intel e1000 & Realtek RTL8168/8111 Gigabit DMA drivers, Ethernet II, ARP, IPv4, ICMP (`ping`), UDP/DNS (`nslookup`), **DHCP** (`dhcp`), and **TCP + HTTP/HTTPS (TLS 1.3 `AES-128-GCM-SHA256`)** (`curl` / `httpget`)
   - **8259 PIC + PIT (60 Hz)** with hardware IRQ masking & lock-free PS/2 keyboard scancode ring-buffer
   - **PS/2 Mouse driver (IRQ 12)** + **CMOS Real-Time Clock (RTC)** + **PC Speaker audio**
   - **Psychedelic animated Kernel Panic BSOD** with glitch/plasma animation, 5-note synth alarm, clean filename reporting, and `R` to reboot

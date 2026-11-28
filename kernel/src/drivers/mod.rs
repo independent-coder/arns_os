@@ -1,0 +1,10 @@
+pub mod ahci;
+pub mod ata;
+pub mod e1000;
+pub mod fb;
+pub mod mouse;
+pub mod pci;
+pub mod rtc;
+pub mod rtl8168;
+pub mod sound;
+pub mod vga_gfx;
