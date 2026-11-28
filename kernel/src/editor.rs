@@ -122,7 +122,11 @@ impl EditorState {
 
         // Bottom status bar
         let status_row = rows.saturating_sub(1);
-        let default_help = " F2: Save | Esc: Quit | Arrows/Home/End/PgUp/PgDn";
+        let default_help = if self.filename.ends_with(".as") {
+            " F2: Save | F5: Run .as | Esc: Quit | Arrows/Home/End/PgUp/PgDn"
+        } else {
+            " F2: Save | Esc: Quit | Arrows/Home/End/PgUp/PgDn"
+        };
         let status_left = self.status_msg.as_deref().unwrap_or(default_help);
         let dt = crate::rtc::read_datetime();
         let status_right = format!("{:02}:{:02}:{:02} ", dt.hour, dt.minute, dt.second);
@@ -211,6 +215,24 @@ pub fn handle_key(key: DecodedKey) {
         }
         DecodedKey::RawKey(KeyCode::F2) => {
             state.save();
+            return;
+        }
+        DecodedKey::RawKey(KeyCode::F5) => {
+            state.save();
+            let fname = state.filename.clone();
+            drop(state);
+            vga_buffer::clear_screen();
+            vga_buffer::set_color(Color::LightCyan, Color::Black);
+            crate::println!("=== Running '{}' ===\n", fname);
+            vga_buffer::clear_color();
+            crate::script::run_file(&fname);
+            vga_buffer::set_color(Color::Yellow, Color::Black);
+            crate::println!("\n--- Press any key to return to ArnsEdit ---");
+            vga_buffer::clear_color();
+            crate::interrupts::wait_any_key();
+            let mut state = STATE.lock();
+            state.status_msg = Some(format!("Ran '{}'", fname));
+            state.render();
             return;
         }
         DecodedKey::RawKey(KeyCode::ArrowUp) => {

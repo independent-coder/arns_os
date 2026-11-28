@@ -118,6 +118,30 @@ fn pop_scancode() -> Option<u8> {
     Some(scancode)
 }
 
+pub fn wait_any_key() {
+    let mut kb = Keyboard::new(
+        ScancodeSet1::new(),
+        layouts::Us104Key,
+        HandleControl::Ignore,
+    );
+    let mut last_tick = ticks();
+    loop {
+        x86_64::instructions::hlt();
+        let now = ticks();
+        if now != last_tick {
+            last_tick = now;
+            crate::sound::tick();
+        }
+        while let Some(scancode) = pop_scancode() {
+            if let Ok(Some(ev)) = kb.add_byte(scancode) {
+                if ev.state == pc_keyboard::KeyState::Down {
+                    return;
+                }
+            }
+        }
+    }
+}
+
 pub fn read_line_blocking() -> String {
     let mut kb = Keyboard::new(
         ScancodeSet1::new(),
