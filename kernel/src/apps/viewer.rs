@@ -45,7 +45,7 @@ fn decode_iaz(data: &[u8]) -> Result<DecodedImage, &'static str> {
     }
     let w = u16::from_le_bytes([data[4], data[5]]) as usize;
     let h = u16::from_le_bytes([data[6], data[7]]) as usize;
-    if w == 0 || h == 0 || w > 4096 || h > 4096 {
+    if w == 0 || h == 0 || w > 8192 || h > 8192 {
         return Err("Invalid IAZ dimensions");
     }
     let raw = arnszip::decompress(&data[8..]).map_err(|_| "IAZ ArnsZip decompression failed")?;
@@ -170,7 +170,7 @@ fn decode_png(data: &[u8]) -> Result<DecodedImage, &'static str> {
     let hdr = minipng::decode_png_header(data).map_err(|_| "Invalid PNG header")?;
     let w = hdr.width() as usize;
     let h = hdr.height() as usize;
-    if w == 0 || h == 0 || w > 4096 || h > 4096 {
+    if w == 0 || h == 0 || w > 8192 || h > 8192 {
         return Err("PNG dimensions too large");
     }
     let req = hdr.required_bytes_rgba8bpc();
@@ -206,7 +206,7 @@ fn decode_jpeg(data: &[u8]) -> Result<DecodedImage, &'static str> {
     let info = decoder.info().ok_or("Missing JPEG info")?;
     let w = info.width as usize;
     let h = info.height as usize;
-    if w == 0 || h == 0 || w > 4096 || h > 4096 {
+    if w == 0 || h == 0 || w > 8192 || h > 8192 {
         return Err("JPEG dimensions too large");
     }
     let needed = w * h * 3;

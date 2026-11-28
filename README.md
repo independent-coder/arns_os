@@ -9,7 +9,7 @@ A freestanding 64-bit (`x86_64`) operating system written **100% in Rust**, boot
 - **Kernel & Hardware**
   - Freestanding `#![no_std]` `x86_64` Rust kernel (`bootloader_api 0.11`) with PII-free builds (`strip = "debuginfo"` + dynamic `--remap-path-prefix`)
   - **100% native 32-bit RGB/BGR HD linear framebuffer** (`kernel/src/drivers/fb.rs`) with full **RAM double-buffering** (zero flicker) and automatic max-resolution detection
-  - **32 MiB kernel heap** (`linked_list_allocator`) + **4-level Paging MMIO mapper & physical DMA frame allocator** (`kernel/src/memory.rs`)
+  - **96 MiB kernel heap** (`linked_list_allocator`) + **4-level Paging MMIO mapper & physical DMA frame allocator** (`kernel/src/memory.rs`)
   - **PCI Bus Scanner** (`kernel/src/drivers/pci.rs`, `lspci`) + **100% Rust AHCI SATA DMA driver** (`kernel/src/drivers/ahci.rs`, `lsblk`) with `IDENTIFY DEVICE` & 4 KiB burst LBA48 `READ/WRITE_DMA_EXT`
   - **Custom Networking Stack + TLS 1.3** (`kernel/src/drivers/e1000.rs`, `kernel/src/drivers/rtl8168.rs`, `kernel/src/net/`): Intel e1000 & Realtek RTL8168/8111 Gigabit DMA drivers, Ethernet II, ARP, IPv4, ICMP (`ping`), UDP/DNS (`nslookup`), **DHCP** (`dhcp`), and **TCP + HTTP/HTTPS (TLS 1.3 `AES-128-GCM-SHA256`)** (`curl` / `httpget`)
   - **8259 PIC + PIT (60 Hz)** with hardware IRQ masking & lock-free PS/2 keyboard scancode ring-buffer
@@ -44,7 +44,7 @@ A freestanding 64-bit (`x86_64`) operating system written **100% in Rust**, boot
 | Component | Minimum | Recommended |
 | :--- | :--- | :--- |
 | **CPU** | 64-bit `x86_64` with x87 FPU & SSE2 | Any modern `x86_64` CPU (Intel / AMD) |
-| **RAM** | **64 MiB** (32 MiB kernel heap + framebuffer + DMA) | **256 MiB** or more |
+| **RAM** | **128 MiB** (96 MiB kernel heap + framebuffer + DMA) | **256 MiB** or more |
 | **Firmware** | Legacy BIOS (MBR) or 64-bit UEFI (Secure Boot off) | Legacy BIOS or UEFI |
 | **Display** | 32-bit VBE / GOP linear framebuffer (`800×600`) | `1280×720` or higher |
 | **Input** | PS/2 keyboard & mouse (or USB with BIOS Legacy Emulation) | PS/2 KB + Mouse |

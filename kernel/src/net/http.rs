@@ -354,7 +354,7 @@ fn fetch_once(url: &ParsedUrl) -> Option<Vec<u8>> {
     );
 
     let mut response = Vec::new();
-    let max_bytes = 1024 * 1024;
+    let max_bytes = 4 * 1024 * 1024;
     let mut chunk = [0u8; 2048];
 
     if url.https {

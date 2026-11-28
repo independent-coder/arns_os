@@ -1,6 +1,6 @@
 use linked_list_allocator::LockedHeap;
 
-pub const HEAP_SIZE: usize = 32 * 1024 * 1024; // 32 MiB (HD double-buffer + JPEG/PNG decoding + apps)
+pub const HEAP_SIZE: usize = 96 * 1024 * 1024; // 96 MiB (HD double-buffer + high-res JPEG/PNG + apps)
 
 #[repr(align(16))]
 struct HeapMem([u8; HEAP_SIZE]);
