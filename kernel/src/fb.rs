@@ -1,11 +1,14 @@
 use alloc::format;
+use alloc::vec;
+use alloc::vec::Vec;
 use bootloader_api::info::{FrameBuffer, PixelFormat};
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use font8x8::{BASIC_FONTS, UnicodeFonts};
 use spin::Mutex;
 
 pub struct Framebuffer {
-    ptr: *mut u8,
+    vram: *mut u8,
+    back: Vec<u8>,
     width: usize,
     height: usize,
     stride: usize,
@@ -18,27 +21,55 @@ unsafe impl Send for Framebuffer {}
 impl Framebuffer {
     #[inline]
     fn write_pixel_raw(&mut self, offset: usize, r: u8, g: u8, b: u8) {
+        let ptr = self.back.as_mut_ptr();
         unsafe {
             match self.format {
                 PixelFormat::Rgb => {
-                    *self.ptr.add(offset) = r;
-                    *self.ptr.add(offset + 1) = g;
-                    *self.ptr.add(offset + 2) = b;
+                    *ptr.add(offset) = r;
+                    *ptr.add(offset + 1) = g;
+                    *ptr.add(offset + 2) = b;
                 }
                 PixelFormat::Bgr => {
-                    *self.ptr.add(offset) = b;
-                    *self.ptr.add(offset + 1) = g;
-                    *self.ptr.add(offset + 2) = r;
+                    *ptr.add(offset) = b;
+                    *ptr.add(offset + 1) = g;
+                    *ptr.add(offset + 2) = r;
                 }
                 PixelFormat::U8 => {
                     let gray = ((r as u16 * 77 + g as u16 * 150 + b as u16 * 29) >> 8) as u8;
-                    *self.ptr.add(offset) = gray;
+                    *ptr.add(offset) = gray;
                 }
                 _ => {
-                    *self.ptr.add(offset) = b;
-                    *self.ptr.add(offset + 1) = g;
-                    *self.ptr.add(offset + 2) = r;
+                    *ptr.add(offset) = b;
+                    *ptr.add(offset + 1) = g;
+                    *ptr.add(offset + 2) = r;
                 }
+            }
+        }
+    }
+
+    pub fn present(&self) {
+        if !self.back.is_empty() {
+            unsafe {
+                core::ptr::copy_nonoverlapping(self.back.as_ptr(), self.vram, self.back.len());
+            }
+        }
+    }
+
+    pub fn present_rect(&self, x: usize, y: usize, w: usize, h: usize) {
+        let x1 = (x + w).min(self.width);
+        let y1 = (y + h).min(self.height);
+        let row_bytes = x1.saturating_sub(x) * self.bpp;
+        if row_bytes == 0 {
+            return;
+        }
+        unsafe {
+            for py in y..y1 {
+                let off = (py * self.stride + x) * self.bpp;
+                core::ptr::copy_nonoverlapping(
+                    self.back.as_ptr().add(off),
+                    self.vram.add(off),
+                    row_bytes,
+                );
             }
         }
     }
@@ -55,12 +86,13 @@ impl Framebuffer {
     pub fn invert_pixel(&mut self, x: usize, y: usize) {
         if x < self.width && y < self.height {
             let offset = (y * self.stride + x) * self.bpp;
+            let ptr = self.back.as_mut_ptr();
             unsafe {
-                let p0 = self.ptr.add(offset);
+                let p0 = ptr.add(offset);
                 *p0 = !*p0;
                 if self.bpp >= 3 {
-                    let p1 = self.ptr.add(offset + 1);
-                    let p2 = self.ptr.add(offset + 2);
+                    let p1 = ptr.add(offset + 1);
+                    let p2 = ptr.add(offset + 2);
                     *p1 = !*p1;
                     *p2 = !*p2;
                 }
@@ -167,7 +199,7 @@ impl Framebuffer {
                 };
             }
 
-            let dst32 = self.ptr as *mut u32;
+            let dst32 = self.back.as_mut_ptr() as *mut u32;
             for sy in 0..200 {
                 let srow = sy * 320;
                 let base_y = oy + sy * scale;
@@ -206,10 +238,13 @@ static FB: Mutex<Option<Framebuffer>> = Mutex::new(None);
 
 pub fn init(fb: &'static mut FrameBuffer) {
     let info = fb.info();
-    let ptr = fb.buffer_mut().as_mut_ptr();
+    let vram = fb.buffer_mut().as_mut_ptr();
+    let buf_len = info.stride * info.height * info.bytes_per_pixel;
+    let back = vec![0u8; buf_len];
     let mut guard = FB.lock();
     *guard = Some(Framebuffer {
-        ptr,
+        vram,
+        back,
         width: info.width,
         height: info.height,
         stride: info.stride,
@@ -218,10 +253,25 @@ pub fn init(fb: &'static mut FrameBuffer) {
     });
     if let Some(f) = guard.as_mut() {
         f.clear(0, 0, 0);
+        f.present();
     }
 }
 
+/// Draw into the RAM backbuffer and automatically blit to VRAM (flicker-free!).
 pub fn with_fb<F, R>(f: F) -> Option<R>
+where
+    F: FnOnce(&mut Framebuffer) -> R,
+{
+    let mut guard = FB.lock();
+    guard.as_mut().map(|fb| {
+        let res = f(fb);
+        fb.present();
+        res
+    })
+}
+
+/// Draw into the RAM backbuffer without full-screen present (caller calls `present_rect`).
+pub fn with_fb_no_present<F, R>(f: F) -> Option<R>
 where
     F: FnOnce(&mut Framebuffer) -> R,
 {

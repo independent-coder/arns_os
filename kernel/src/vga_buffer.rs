@@ -111,7 +111,7 @@ fn render_cell(row: usize, col: usize, ch: ScreenChar, underline_cursor: bool) {
     let (br, bg, bb) = color_to_rgb(ch.bg);
     let glyph = BASIC_FONTS.get(ch.ascii_character as char).unwrap_or([0; 8]);
 
-    fb::with_fb(|f| {
+    fb::with_fb_no_present(|f| {
         f.fill_rect(px, py, cell_w, cell_h, br, bg, bb);
         for gy in 0..8usize {
             let bits = glyph[gy];
@@ -132,6 +132,7 @@ fn render_cell(row: usize, col: usize, ch: ScreenChar, underline_cursor: bool) {
         if underline_cursor {
             f.fill_rect(px, py + cell_h - 2 * s, cell_w, 2 * s, 255, 255, 255);
         }
+        f.present_rect(px, py, cell_w, cell_h);
     });
 }
 
