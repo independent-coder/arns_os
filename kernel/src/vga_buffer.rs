@@ -12,7 +12,7 @@ const BASE_CELL_W: usize = 8;
 const BASE_CELL_H: usize = 12;
 
 // Stored in half-units: 2 = 1.0x (8x12), 3 = 1.5x (12x18), 4 = 2.0x (16x24)
-static TEXT_SCALE_HALF: AtomicUsize = AtomicUsize::new(2);
+static TEXT_SCALE_HALF: AtomicUsize = AtomicUsize::new(3);
 
 pub fn get_scale_str() -> &'static str {
     match TEXT_SCALE_HALF.load(Ordering::Relaxed) {
