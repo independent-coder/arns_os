@@ -1,4 +1,6 @@
+use alloc::format;
 use bootloader_api::info::{FrameBuffer, PixelFormat};
+use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use font8x8::{BASIC_FONTS, UnicodeFonts};
 use spin::Mutex;
 
@@ -241,4 +243,30 @@ pub fn clear(r: u8, g: u8, b: u8) {
 
 pub fn blit_indexed_scaled(src: &[u8; 320 * 200], palette: &[(u8, u8, u8); 256]) {
     with_fb(|f| f.blit_indexed_scaled(src, palette));
+}
+
+static HD_FPS_FRAMES: AtomicU32 = AtomicU32::new(0);
+static HD_FPS_LAST_TICK: AtomicU64 = AtomicU64::new(0);
+static HD_FPS_CURRENT: AtomicU32 = AtomicU32::new(0);
+
+/// Call once per frame in native HD apps to update & draw the FPS badge if enabled.
+pub fn tick_and_draw_fps(f: &mut Framebuffer) {
+    let now = crate::interrupts::ticks();
+    let frames = HD_FPS_FRAMES.fetch_add(1, Ordering::Relaxed) + 1;
+    let last = HD_FPS_LAST_TICK.load(Ordering::Relaxed);
+    let elapsed = now.wrapping_sub(last);
+    if elapsed >= crate::interrupts::TIMER_HZ / 2 {
+        let fps = (frames as u64 * crate::interrupts::TIMER_HZ) / elapsed.max(1);
+        HD_FPS_CURRENT.store(fps as u32, Ordering::Relaxed);
+        HD_FPS_FRAMES.store(0, Ordering::Relaxed);
+        HD_FPS_LAST_TICK.store(now, Ordering::Relaxed);
+    }
+    if crate::vga_gfx::show_fps() {
+        let fps = HD_FPS_CURRENT.load(Ordering::Relaxed);
+        let label = format!("FPS:{:>2}", fps);
+        let bw = label.len() * 8 + 8;
+        let bx = f.width.saturating_sub(bw + 4);
+        f.fill_rect(bx, 4, bw, 16, 12, 16, 26);
+        f.draw_str_8x8(bx + 4, 8, &label, 120, 255, 140, 1);
+    }
 }

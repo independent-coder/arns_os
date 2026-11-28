@@ -3,7 +3,7 @@ use pc_keyboard::{KeyCode, KeyEvent, KeyState};
 use spin::Mutex;
 use x86_64::instructions::interrupts as cpu_interrupts;
 
-use crate::vga_gfx::{self, FB_SIZE, HEIGHT, WIDTH};
+use crate::fb::{self, Framebuffer};
 
 const MAP_W: usize = 16;
 const MAP_H: usize = 16;
@@ -28,20 +28,8 @@ const MAP: [[u8; MAP_W]; MAP_H] = [
     [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1],
 ];
 
-// Palette Mode 13h :
-// 0..16  : Dégradé sol/plafond
-// 16..32 : Mur 1 (Cyan)
-// 32..48 : Mur 2 (Rouge)
-// 48..64 : Mur 3 (Vert)
-// 64..80 : Mur 4 (Or)
-const COL_MAP_BG: u8 = 80;
-const COL_MAP_WALL: u8 = 81;
-const COL_MAP_PLAYER: u8 = 82;
-const COL_TEXT: u8 = 83;
-
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 
-// Petits helpers f32 100% no_std
 #[inline]
 fn fabs(x: f32) -> f32 {
     if x < 0.0 { -x } else { x }
@@ -136,50 +124,14 @@ static STATE: Mutex<RayState> = Mutex::new(RayState {
     show_map: true,
 });
 
-fn load_palette() {
-    // 0..16 : sol/plafond avec brouillard
-    for i in 0..16u8 {
-        let v = i * 2;
-        vga_gfx::set_palette_color(i, v / 2, v / 2, v);
-    }
-
-    // 4 couleurs de murs x 16 niveaux de luminosité (0 = sombre/loin, 15 = clair/proche)
-    let bases: [(u8, u8, u8); 4] = [
-        (16, 56, 63), // 1: Cyan
-        (63, 18, 16), // 2: Rouge
-        (18, 60, 26), // 3: Vert
-        (63, 48, 14), // 4: Or
-    ];
-
-    for (w, &(br, bg, bb)) in bases.iter().enumerate() {
-        let base_idx = 16 + (w as u8) * 16;
-        for shade in 0..16u8 {
-            let k = (shade as u16) + 2; // garde un minimum visible
-            let r = ((br as u16 * k) / 17).min(63) as u8;
-            let g = ((bg as u16 * k) / 17).min(63) as u8;
-            let b = ((bb as u16 * k) / 17).min(63) as u8;
-            vga_gfx::set_palette_color(base_idx + shade, r, g, b);
-        }
-    }
-
-    vga_gfx::set_palette_color(COL_MAP_BG, 4, 6, 10);
-    vga_gfx::set_palette_color(COL_MAP_WALL, 26, 34, 44);
-    vga_gfx::set_palette_color(COL_MAP_PLAYER, 63, 60, 12);
-    vga_gfx::set_palette_color(COL_TEXT, 63, 63, 63);
-}
-
 pub fn is_active() -> bool {
     ACTIVE.load(Ordering::Relaxed)
 }
 
 pub fn start() {
-    vga_gfx::enter_mode_13h();
-    load_palette();
-
     cpu_interrupts::without_interrupts(|| {
         STATE.lock().reset();
     });
-
     ACTIVE.store(true, Ordering::Relaxed);
 }
 
@@ -210,6 +162,7 @@ pub fn handle_event(event: KeyEvent) {
 }
 
 pub fn update() {
+    let (fb_w, fb_h) = fb::dimensions();
     cpu_interrupts::without_interrupts(|| {
         let mut s = STATE.lock();
 
@@ -246,27 +199,44 @@ pub fn update() {
             }
         }
 
-        vga_gfx::with_backbuffer(|buf| render(&s, buf));
+        fb::with_fb(|f| render(&s, f, fb_w, fb_h));
     });
-
-    vga_gfx::present();
 }
 
-fn render(s: &RayState, buf: &mut [u8; FB_SIZE]) {
-    let half_h = HEIGHT / 2;
+#[inline]
+fn wall_rgb(hit: u8, shade: u8) -> (u8, u8, u8) {
+    let f = shade as u16; // 0..=15
+    match (hit.saturating_sub(1)) & 3 {
+        0 => ((f * 4) as u8, (40 + f * 14) as u8, (60 + f * 13) as u8),
+        1 => ((60 + f * 13) as u8, (16 + f * 4) as u8, (16 + f * 4) as u8),
+        2 => ((16 + f * 5) as u8, (50 + f * 13) as u8, (20 + f * 5) as u8),
+        _ => ((60 + f * 13) as u8, (48 + f * 12) as u8, (10 + f * 3) as u8),
+    }
+}
 
-    // 1. Plafond & sol avec dégradé de profondeur
-    for y in 0..half_h {
-        let col = ((half_h - y) * 10 / half_h) as u8;
-        let top_row = y * WIDTH;
-        let bot_row = (HEIGHT - 1 - y) * WIDTH;
-        buf[top_row..top_row + WIDTH].fill(col / 2);
-        buf[bot_row..bot_row + WIDTH].fill(col);
+fn render(s: &RayState, f: &mut Framebuffer, fb_w: usize, fb_h: usize) {
+    if fb_w == 0 || fb_h == 0 {
+        return;
+    }
+    let half_h = fb_h / 2;
+
+    // 1. Ceiling & floor gradient (native HD)
+    let bands = 16usize;
+    let band_h = (half_h / bands).max(1);
+    for b in 0..bands {
+        let y_top = b * band_h;
+        let y_bot = fb_h.saturating_sub((b + 1) * band_h);
+        let h = if b + 1 == bands { half_h.saturating_sub(y_top) } else { band_h };
+        let c = ((bands - b) * 140 / bands) as u8;
+        f.fill_rect(0, y_top, fb_w, h, c / 5, c / 4, c / 2);
+        f.fill_rect(0, y_bot, fb_w, h, c / 3, c / 3, c / 2);
     }
 
-    // 2. Raycasting colonne par colonne (320 rayons)
-    for x in 0..WIDTH {
-        let camera_x = 2.0 * (x as f32) / (WIDTH as f32) - 1.0;
+    // 2. Raycasting (2px columns -> 640 rays in 720p, crisp & fast)
+    let col_w = 2usize;
+    let mut x = 0usize;
+    while x < fb_w {
+        let camera_x = 2.0 * (x as f32) / (fb_w as f32) - 1.0;
         let ray_dir_x = s.dir_x + s.plane_x * camera_x;
         let ray_dir_y = s.dir_y + s.plane_y * camera_x;
 
@@ -313,75 +283,52 @@ fn render(s: &RayState, buf: &mut [u8; FB_SIZE]) {
             }
         }
 
-        if hit == 0 {
-            continue;
-        }
+        if hit != 0 {
+            let perp_dist = if side == 0 {
+                side_dist_x - delta_dist_x
+            } else {
+                side_dist_y - delta_dist_y
+            }
+            .max(0.05);
 
-        let perp_dist = if side == 0 {
-            side_dist_x - delta_dist_x
-        } else {
-            side_dist_y - delta_dist_y
-        }
-        .max(0.05);
+            let line_h = (fb_h as f32 / perp_dist) as isize;
+            let draw_start = (-line_h / 2 + half_h as isize).max(0) as usize;
+            let draw_end = (line_h / 2 + half_h as isize).min((fb_h - 1) as isize) as usize;
 
-        let line_h = (HEIGHT as f32 / perp_dist) as isize;
-        let draw_start = (-line_h / 2 + half_h as isize).max(0) as usize;
-        let draw_end = (line_h / 2 + half_h as isize).min((HEIGHT - 1) as isize) as usize;
-
-        // Calcul de la teinte selon la distance + face touchée
-        let mut shade = (15.0 - perp_dist * 1.4) as i32;
-        if side == 1 {
-            shade -= 3;
+            let mut shade = (15.0 - perp_dist * 1.3) as i32;
+            if side == 1 {
+                shade -= 3;
+            }
+            let (r, g, b) = wall_rgb(hit, shade.clamp(0, 15) as u8);
+            f.fill_rect(x, draw_start, col_w, draw_end.saturating_sub(draw_start) + 1, r, g, b);
         }
-        let shade = shade.clamp(0, 15) as u8;
-        let wall_base = 16 + ((hit - 1) & 3) * 16;
-        let color = wall_base + shade;
-
-        for y in draw_start..=draw_end {
-            buf[y * WIDTH + x] = color;
-        }
+        x += col_w;
     }
 
-    // 3. Minimap (en haut à gauche)
+    // 3. HD Minimap (top-left)
     if s.show_map {
-        let scale = 3isize;
-        let ox = 6isize;
-        let oy = 6isize;
-        vga_gfx::fill_rect(
-            buf,
-            ox - 1,
-            oy - 1,
-            MAP_W as isize * scale + 2,
-            MAP_H as isize * scale + 2,
-            COL_MAP_BG,
-        );
+        let scale = 8usize;
+        let ox = 12usize;
+        let oy = 12usize;
+        f.fill_rect(ox - 2, oy - 2, MAP_W * scale + 4, MAP_H * scale + 4, 14, 18, 28);
+        f.draw_rect_outline(ox - 2, oy - 2, MAP_W * scale + 4, MAP_H * scale + 4, 70, 110, 160);
         for my in 0..MAP_H {
             for mx in 0..MAP_W {
                 if MAP[my][mx] != 0 {
-                    vga_gfx::fill_rect(
-                        buf,
-                        ox + mx as isize * scale,
-                        oy + my as isize * scale,
-                        scale,
-                        scale,
-                        COL_MAP_WALL,
-                    );
+                    let (r, g, b) = wall_rgb(MAP[my][mx], 12);
+                    f.fill_rect(ox + mx * scale, oy + my * scale, scale - 1, scale - 1, r, g, b);
                 }
             }
         }
-        let px = ox + (s.pos_x * scale as f32) as isize;
-        let py = oy + (s.pos_y * scale as f32) as isize;
-        vga_gfx::fill_rect(buf, px - 1, py - 1, 3, 3, COL_MAP_PLAYER);
-        vga_gfx::draw_line(
-            buf,
-            px,
-            py,
-            px + (s.dir_x * 6.0) as isize,
-            py + (s.dir_y * 6.0) as isize,
-            COL_TEXT,
-        );
+        let px = ox + (s.pos_x * scale as f32) as usize;
+        let py = oy + (s.pos_y * scale as f32) as usize;
+        f.fill_rect(px.saturating_sub(2), py.saturating_sub(2), 5, 5, 255, 255, 255);
     }
 
-    // 4. Petit rappel des touches en bas
-    vga_gfx::draw_str_8x8(buf, 36, 189, "WASD:MOVE  M:MAP  Q:EXIT", COL_TEXT);
+    // 4. HD Bottom HUD + FPS
+    let hud = "WASD/ARROWS: MOVE  |  M: MINIMAP  |  Q/ESC: EXIT";
+    let hx = fb_w.saturating_sub(hud.len() * 8) / 2;
+    f.fill_rect(0, fb_h - 22, fb_w, 22, 12, 16, 26);
+    f.draw_str_8x8(hx, fb_h - 15, hud, 220, 235, 255, 1);
+    fb::tick_and_draw_fps(f);
 }

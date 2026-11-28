@@ -24,6 +24,10 @@ pub fn toggle_fps() -> bool {
     next
 }
 
+pub fn show_fps() -> bool {
+    SHOW_FPS.load(Ordering::Relaxed)
+}
+
 pub fn is_mode_13h() -> bool {
     IN_MODE_13H.load(Ordering::Relaxed)
 }
