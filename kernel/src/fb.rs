@@ -1,4 +1,5 @@
 use bootloader_api::info::{FrameBuffer, PixelFormat};
+use font8x8::{BASIC_FONTS, UnicodeFonts};
 use spin::Mutex;
 
 pub struct Framebuffer {
@@ -62,6 +63,66 @@ impl Framebuffer {
 
     pub fn clear(&mut self, r: u8, g: u8, b: u8) {
         self.fill_rect(0, 0, self.width, self.height, r, g, b);
+    }
+
+    pub fn draw_rect_outline(
+        &mut self,
+        x: usize,
+        y: usize,
+        w: usize,
+        h: usize,
+        r: u8,
+        g: u8,
+        b: u8,
+    ) {
+        if w == 0 || h == 0 {
+            return;
+        }
+        self.fill_rect(x, y, w, 1, r, g, b);
+        self.fill_rect(x, y + h - 1, w, 1, r, g, b);
+        self.fill_rect(x, y, 1, h, r, g, b);
+        self.fill_rect(x + w - 1, y, 1, h, r, g, b);
+    }
+
+    pub fn draw_char_8x8(
+        &mut self,
+        x: usize,
+        y: usize,
+        ch: u8,
+        r: u8,
+        g: u8,
+        b: u8,
+        scale: usize,
+    ) {
+        let glyph = BASIC_FONTS.get(ch as char).unwrap_or([0; 8]);
+        for gy in 0..8usize {
+            let bits = glyph[gy];
+            if bits == 0 {
+                continue;
+            }
+            for gx in 0..8usize {
+                if (bits & (1 << gx)) != 0 {
+                    self.fill_rect(x + gx * scale, y + gy * scale, scale, scale, r, g, b);
+                }
+            }
+        }
+    }
+
+    pub fn draw_str_8x8(
+        &mut self,
+        mut x: usize,
+        y: usize,
+        s: &str,
+        r: u8,
+        g: u8,
+        b: u8,
+        scale: usize,
+    ) {
+        let step = 8 * scale;
+        for &byte in s.as_bytes() {
+            self.draw_char_8x8(x, y, byte, r, g, b, scale);
+            x += step;
+        }
     }
 
     pub fn blit_indexed_scaled(

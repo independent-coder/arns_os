@@ -16,7 +16,7 @@ const COMMANDS: &[&str] = &[
     "about", "append", "beep", "bench", "calc", "cat", "clear", "color", "cpuid", "crunch",
     "date", "echo", "edit", "env", "fire", "gfx", "graph", "help", "history", "ls", "matrix",
     "mem", "mute", "piano", "raycast", "reboot", "rm", "sand", "set", "snake", "sound", "splash",
-    "time", "touch", "unset", "uptime", "write",
+    "time", "touch", "unset", "uptime", "wm", "write",
 ];
 
 use core::sync::atomic::{AtomicBool, Ordering};
@@ -139,6 +139,7 @@ pub fn handle_key(key: DecodedKey) {
                 && !crate::raycast::is_active()
                 && !crate::editor::is_active()
                 && !crate::sand::is_active()
+                && !crate::wm::is_active()
             {
                 print_prompt();
             }
@@ -412,6 +413,7 @@ fn execute(line: &str) {
                 println!("  fire            - Classic DOOM fire effect");
                 println!("  gfx [fire|test] - VGA Mode 13h graphics demo");
                 println!("  graph <expr>    - Plot f(x) in Mode 13h");
+                println!("  wm              - Native HD Window Manager (mouse + windows)");
             }
             "games" => {
                 vga_buffer::set_color(Color::Yellow, Color::Black);
@@ -440,7 +442,7 @@ fn execute(line: &str) {
                 vga_buffer::set_color(Color::Yellow, Color::Black);
                 print!("  gfx   : ");
                 vga_buffer::clear_color();
-                println!("matrix fire gfx graph");
+                println!("matrix fire gfx graph wm");
                 vga_buffer::set_color(Color::Yellow, Color::Black);
                 print!("  games : ");
                 vga_buffer::clear_color();
@@ -507,6 +509,9 @@ fn execute(line: &str) {
         }
         "sand" => {
             crate::sand::start();
+        }
+        "wm" => {
+            crate::wm::start();
         }
         "color" => {
             let new_color = match arg {

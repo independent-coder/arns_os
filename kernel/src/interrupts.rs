@@ -151,6 +151,8 @@ pub fn process_keyboard_events() {
                     crate::editor::handle_key(key);
                 } else if crate::sand::is_active() {
                     crate::sand::handle_key(key);
+                } else if crate::wm::is_active() {
+                    crate::wm::handle_key(key);
                 } else {
                     crate::shell::handle_key(key);
                 }

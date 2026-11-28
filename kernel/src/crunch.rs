@@ -1,4 +1,9 @@
+use alloc::format;
+use alloc::string::String;
+use alloc::vec;
+use alloc::vec::Vec;
 use core::arch::x86_64::_rdtsc;
+use core::fmt::Write as _;
 use spin::Mutex;
 
 use crate::vga_buffer::{self, Color};
@@ -38,8 +43,8 @@ pub fn run(arg: &str) {
             crunch_primes(limit);
         }
         "fib" => match val_str.parse::<u32>() {
-            Ok(n) if n <= 186 => crunch_fib(n),
-            _ => println!("Usage: crunch fib <0..=186>"),
+            Ok(n) if n <= 50_000 => crunch_fib(n),
+            _ => println!("Usage: crunch fib <0..=50000>"),
         },
         "collatz" => match val_str.parse::<u64>() {
             Ok(n) if n >= 1 => crunch_collatz(n),
@@ -52,7 +57,7 @@ pub fn run(arg: &str) {
             println!("  crunch pi [1..500]        - Compute digits of Pi (spigot)");
             println!("  crunch factor <u64>       - Prime factorization");
             println!("  crunch primes [2..5000000] - Sieve of Eratosthenes");
-            println!("  crunch fib <0..186>       - 128-bit Fibonacci");
+            println!("  crunch fib <0..50000>     - Arbitrary-precision Fibonacci (RAM BigInt)");
             println!("  crunch collatz <u64>      - 3n+1 steps & peak");
         }
     }
@@ -211,35 +216,91 @@ fn crunch_primes(limit: usize) {
     vga_buffer::clear_color();
 }
 
-fn crunch_fib(n: u32) {
-    let t0 = rdtsc();
-    let res = if n == 0 {
-        Some(0u128)
-    } else {
-        let mut a: u128 = 0;
-        let mut b: u128 = 1;
-        let mut overflow = false;
-        for _ in 1..n {
-            match a.checked_add(b) {
-                Some(next) => {
-                    a = b;
-                    b = next;
-                }
-                None => {
-                    overflow = true;
-                    break;
-                }
-            }
+const BIG_BASE: u64 = 1_000_000_000;
+
+fn big_add_into(a: &[u32], b: &[u32], out: &mut Vec<u32>) {
+    out.clear();
+    let len = a.len().max(b.len());
+    let mut carry: u64 = 0;
+    for i in 0..len {
+        let av = *a.get(i).unwrap_or(&0) as u64;
+        let bv = *b.get(i).unwrap_or(&0) as u64;
+        let sum = av + bv + carry;
+        if sum >= BIG_BASE {
+            out.push((sum - BIG_BASE) as u32);
+            carry = 1;
+        } else {
+            out.push(sum as u32);
+            carry = 0;
         }
-        if overflow { None } else { Some(b) }
-    };
-    let cycles = rdtsc().wrapping_sub(t0);
-    match res {
-        Some(val) => println!("fib({}) = {}", n, val),
-        None => println!("fib({}) overflows u128 (max is fib(186))", n),
     }
+    if carry > 0 {
+        out.push(carry as u32);
+    }
+}
+
+fn big_to_string(limbs: &[u32]) -> String {
+    if limbs.is_empty() {
+        return String::from("0");
+    }
+    let mut s = String::with_capacity(limbs.len() * 9);
+    let last = limbs.len() - 1;
+    let _ = write!(s, "{}", limbs[last]);
+    for &limb in limbs[..last].iter().rev() {
+        let _ = write!(s, "{:09}", limb);
+    }
+    s
+}
+
+fn crunch_fib(n: u32) {
+    if n <= 186 {
+        let t0 = rdtsc();
+        let val = if n == 0 {
+            0u128
+        } else {
+            let mut a: u128 = 0;
+            let mut b: u128 = 1;
+            for _ in 1..n {
+                let next = a + b;
+                a = b;
+                b = next;
+            }
+            b
+        };
+        let cycles = rdtsc().wrapping_sub(t0);
+        println!("fib({}) = {}", n, val);
+        vga_buffer::set_color(Color::DarkGray, Color::Black);
+        println!("({} cycles, u128)", cycles);
+        vga_buffer::clear_color();
+        return;
+    }
+
+    let t0 = rdtsc();
+    let mut a: Vec<u32> = vec![0];
+    let mut b: Vec<u32> = vec![1];
+    let mut next: Vec<u32> = Vec::with_capacity((n as usize) / 40 + 4);
+
+    for _ in 1..n {
+        big_add_into(&a, &b, &mut next);
+        core::mem::swap(&mut a, &mut b);
+        core::mem::swap(&mut b, &mut next);
+    }
+    let cycles = rdtsc().wrapping_sub(t0);
+    let digits = big_to_string(&b);
+    let len = digits.len();
+
+    if len <= 600 {
+        println!("fib({}) = {}", n, digits);
+    } else {
+        let preview = format!("{}...{}", &digits[..40], &digits[len - 40..]);
+        println!("fib({}) = {} ({} digits)", n, preview, len);
+        crate::ramfs::write("fib.txt", digits.as_bytes());
+        vga_buffer::set_color(Color::LightCyan, Color::Black);
+        println!("Full result saved to 'fib.txt' (use 'cat fib.txt' or 'edit fib.txt')");
+    }
+
     vga_buffer::set_color(Color::DarkGray, Color::Black);
-    println!("({} cycles)", cycles);
+    println!("({} cycles, {} limbs in RAM)", cycles, b.len());
     vga_buffer::clear_color();
 }
 

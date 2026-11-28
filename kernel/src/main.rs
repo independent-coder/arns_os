@@ -13,6 +13,7 @@ mod mouse;
 mod ramfs;
 mod rtc;
 mod sand;
+mod wm;
 mod shell;
 mod vga_buffer;
 mod matrix;
@@ -172,8 +173,9 @@ pub fn hlt_loop() -> ! {
             let grapher_on = grapher::is_active();
             let editor_on = editor::is_active();
             let sand_on = sand::is_active();
+            let wm_on = wm::is_active();
 
-            if matrix_on || fire_on || snake_on || piano_on || gfx_on || raycast_on || grapher_on || editor_on || sand_on {
+            if matrix_on || fire_on || snake_on || piano_on || gfx_on || raycast_on || grapher_on || editor_on || sand_on || wm_on {
                 was_active = true;
                 if matrix_on {
                     matrix::update();
@@ -193,6 +195,8 @@ pub fn hlt_loop() -> ! {
                     editor::update();
                 } else if sand_on {
                     sand::update();
+                } else if wm_on {
+                    wm::update();
                 }
             } else if was_active {
                 was_active = false;
