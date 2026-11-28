@@ -186,12 +186,23 @@ impl IoRead for TcpStream {
             return Ok(0);
         }
         let start = interrupts::ticks();
+        let mut idle_spins = 0u32;
         while self.rx_buf.is_empty() && !self.closed {
-            if !self.poll_rx_once() {
+            if self.poll_rx_once() {
+                idle_spins = 0;
+                // Drain queued packets immediately to maximize throughput & avoid RX ring overflow
+                while self.rx_buf.len() < 32768 && self.poll_rx_once() {}
+            } else {
                 if interrupts::ticks().wrapping_sub(start) >= 300 {
                     break;
                 }
-                x86_64::instructions::hlt();
+                idle_spins += 1;
+                if idle_spins < 20_000 {
+                    core::hint::spin_loop();
+                } else {
+                    idle_spins = 0;
+                    x86_64::instructions::hlt();
+                }
             }
         }
         let mut n = 0;
