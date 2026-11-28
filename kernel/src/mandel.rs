@@ -602,11 +602,13 @@ pub fn handle_key(key: DecodedKey) {
             s.dirty = true;
         }
         DecodedKey::Unicode('i') | DecodedKey::Unicode('I') => {
-            s.max_iter = (s.max_iter + 32).min(1024);
+            let step = (s.max_iter / 2).max(32);
+            s.max_iter = (s.max_iter + step).min(16_384);
             s.dirty = true;
         }
         DecodedKey::Unicode('o') | DecodedKey::Unicode('O') => {
-            s.max_iter = s.max_iter.saturating_sub(32).max(32);
+            let step = (s.max_iter / 3).max(32);
+            s.max_iter = s.max_iter.saturating_sub(step).max(32);
             s.dirty = true;
         }
         DecodedKey::Unicode('r') | DecodedKey::Unicode('R') => {
