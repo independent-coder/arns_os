@@ -213,15 +213,31 @@ fn crunch_primes(limit: usize) {
 
 fn crunch_fib(n: u32) {
     let t0 = rdtsc();
-    let mut a: u128 = 0;
-    let mut b: u128 = 1;
-    for _ in 0..n {
-        let next = a + b;
-        a = b;
-        b = next;
-    }
+    let res = if n == 0 {
+        Some(0u128)
+    } else {
+        let mut a: u128 = 0;
+        let mut b: u128 = 1;
+        let mut overflow = false;
+        for _ in 1..n {
+            match a.checked_add(b) {
+                Some(next) => {
+                    a = b;
+                    b = next;
+                }
+                None => {
+                    overflow = true;
+                    break;
+                }
+            }
+        }
+        if overflow { None } else { Some(b) }
+    };
     let cycles = rdtsc().wrapping_sub(t0);
-    println!("fib({}) = {}", n, a);
+    match res {
+        Some(val) => println!("fib({}) = {}", n, val),
+        None => println!("fib({}) overflows u128 (max is fib(186))", n),
+    }
     vga_buffer::set_color(Color::DarkGray, Color::Black);
     println!("({} cycles)", cycles);
     vga_buffer::clear_color();
