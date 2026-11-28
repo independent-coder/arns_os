@@ -214,7 +214,7 @@ fn decode_jpeg(data: &[u8]) -> Result<DecodedImage, &'static str> {
     }
     let needed = w * h * 3;
     let (_, free, _) = crate::allocator::stats();
-    if needed + 2 * 1024 * 1024 > free {
+    if needed + 24 * 1024 * 1024 > free {
         return Err("JPEG too large for free kernel heap");
     }
     let mut pixels = decoder.decode().map_err(|_| "JPEG decode failed")?;
@@ -258,13 +258,55 @@ fn decode_auto(data: &[u8]) -> Result<DecodedImage, &'static str> {
     }
 }
 
-/// Decode an image into `(width, height, format_name, rgb888_bytes)` for embedded previews (e.g. ArnsWM 2.0).
-pub fn decode_rgb(data: &[u8]) -> Option<(usize, usize, &'static str, Vec<u8>)> {
+/// Decode an image into a compact anti-aliased thumbnail `(orig_w, orig_h, thumb_w, thumb_h, format_name, rgb888)`
+/// so ArnsWM 2.0's preview window uses < 600 KiB instead of keeping 70 MiB full-res buffers on the heap.
+pub fn decode_thumbnail(
+    data: &[u8],
+    max_dim: usize,
+) -> Option<(usize, usize, usize, usize, &'static str, Vec<u8>)> {
     let img = decode_auto(data).ok()?;
-    Some((img.width, img.height, img.format, img.rgb))
+    let iw = img.width;
+    let ih = img.height;
+    if iw <= max_dim && ih <= max_dim {
+        return Some((iw, ih, iw, ih, img.format, img.rgb));
+    }
+    let (tw, th) = if iw >= ih {
+        (max_dim, (ih * max_dim / iw).max(1))
+    } else {
+        ((iw * max_dim / ih).max(1), max_dim)
+    };
+    let mut thumb = vec![0u8; tw * th * 3];
+    for dy in 0..th {
+        let sy0 = (dy * ih) / th;
+        let sy1 = (((dy + 1) * ih) / th).max(sy0 + 1).min(ih);
+        for dx in 0..tw {
+            let sx0 = (dx * iw) / tw;
+            let sx1 = (((dx + 1) * iw) / tw).max(sx0 + 1).min(iw);
+            let mut r_sum = 0u32;
+            let mut g_sum = 0u32;
+            let mut b_sum = 0u32;
+            let count = ((sy1 - sy0) * (sx1 - sx0)) as u32;
+            for sy in sy0..sy1 {
+                let row_off = sy * iw * 3;
+                for sx in sx0..sx1 {
+                    let p = row_off + sx * 3;
+                    r_sum += img.rgb[p] as u32;
+                    g_sum += img.rgb[p + 1] as u32;
+                    b_sum += img.rgb[p + 2] as u32;
+                }
+            }
+            let d = (dy * tw + dx) * 3;
+            thumb[d] = (r_sum / count) as u8;
+            thumb[d + 1] = (g_sum / count) as u8;
+            thumb[d + 2] = (b_sum / count) as u8;
+        }
+    }
+    Some((iw, ih, tw, th, img.format, thumb))
 }
 
 pub fn start_from_bytes(label: &str, data: &[u8]) {
+    // Free any previously open image buffer BEFORE allocating the new decoded image
+    *STATE.lock() = None;
     let img = match decode_auto(data) {
         Ok(i) => i,
         Err(e) => {

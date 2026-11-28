@@ -45,6 +45,8 @@ struct Window {
 
 struct CachedImage {
     name: String,
+    orig_w: usize,
+    orig_h: usize,
     width: usize,
     height: usize,
     format: &'static str,
@@ -222,24 +224,28 @@ impl WmState {
 
     fn load_preview(&mut self, name: &str) {
         self.preview_file = name.to_string();
-        if let Some( c) = self.cached_img.as_ref() {
+        if let Some(c) = self.cached_img.as_ref() {
             if c.name == name {
                 return;
             }
         }
+        // Drop previous cached image BEFORE decoding the new one
+        self.cached_img = None;
         if let Some(data) = ramfs::read(name) {
-            if let Some((w, h, fmt, rgb)) = crate::viewer::decode_rgb(&data) {
+            if let Some((orig_w, orig_h, w, h, fmt, rgb)) =
+                crate::viewer::decode_thumbnail(&data, 360)
+            {
                 self.cached_img = Some(CachedImage {
                     name: name.to_string(),
+                    orig_w,
+                    orig_h,
                     width: w,
                     height: h,
                     format: fmt,
                     rgb,
                 });
-                return;
             }
         }
-        self.cached_img = None;
     }
 
     fn cycle_preview(&mut self, step: isize) {
@@ -870,7 +876,10 @@ impl WmState {
                     let avail_w = w.saturating_sub(16);
                     let avail_h = h.saturating_sub(TITLE_H + 54);
                     if let Some(img) = self.cached_img.as_ref() {
-                        let info = format!("{} [{} {}x{}]", img.name, img.format, img.width, img.height);
+                        let info = format!(
+                            "{} [{} {}x{}]",
+                            img.name, img.format, img.orig_w, img.orig_h
+                        );
                         f.draw_str_8x8(cx, y + h - 16, &info, 175, 210, 245, 1);
 
                         if avail_w > 16 && avail_h > 16 && img.width > 0 && img.height > 0 {
