@@ -1,65 +1,29 @@
-use core::fmt::{self, Write};
+use alloc::format;
+use alloc::vec;
+use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, Ordering};
 use pc_keyboard::{DecodedKey, KeyCode};
 use spin::Mutex;
 use x86_64::instructions::interrupts as cpu_interrupts;
 
+use crate::fb::{self, Framebuffer};
 use crate::interrupts;
-use crate::vga_gfx::{self, HEIGHT, WIDTH};
 
-const HUD_H: isize = 16;
-const FIRE_TOP: isize = HUD_H;
-const FIRE_BOT: isize = HEIGHT as isize;
-const FIRE_H: usize = (FIRE_BOT - FIRE_TOP) as usize; // 184 px
+const HUD_H: usize = 24;
+const CELL: usize = 4;
 const MAX_HEAT: u8 = 63;
 
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 
-// Palette indices for Fire Mode 13h:
-// 0 = black background
-// 1..=63 = heat ramp (updated dynamically when switching palette)
-// 64 = HUD background
-// 65 = HUD text
-// 66 = HUD accent
-const COL_BG: u8 = 0;
-const COL_HUD_BG: u8 = 64;
-const COL_TEXT: u8 = 65;
-const COL_ACCENT: u8 = 66;
-
-struct StrBuf {
-    buf: [u8; 48],
-    len: usize,
-}
-
-impl StrBuf {
-    fn new() -> Self {
-        Self { buf: [0; 48], len: 0 }
-    }
-    fn as_str(&self) -> &str {
-        core::str::from_utf8(&self.buf[..self.len]).unwrap_or("")
-    }
-}
-
-impl Write for StrBuf {
-    fn write_str(&mut self, s: &str) -> fmt::Result {
-        for &b in s.as_bytes() {
-            if self.len < self.buf.len() {
-                self.buf[self.len] = b;
-                self.len += 1;
-            }
-        }
-        Ok(())
-    }
-}
-
 struct FireState {
-    heat: [u8; WIDTH * FIRE_H],
+    gw: usize,
+    gh: usize,
+    heat: Vec<u8>,
     rng: u64,
     intensity: u8, // 0..=63
     wind: i32,     // -2..=2
     max_decay: u8, // 1..=6
     palette_idx: usize,
-    palette_dirty: bool,
 }
 
 impl FireState {
@@ -76,8 +40,11 @@ impl FireState {
     }
 
     fn apply_fuel(&mut self) {
-        let bottom_row = (FIRE_H - 1) * WIDTH;
-        self.heat[bottom_row..bottom_row + WIDTH].fill(self.intensity);
+        if self.gw == 0 || self.gh == 0 {
+            return;
+        }
+        let bottom_row = (self.gh - 1) * self.gw;
+        self.heat[bottom_row..bottom_row + self.gw].fill(self.intensity);
     }
 
     fn palette_name(&self) -> &'static str {
@@ -87,27 +54,13 @@ impl FireState {
             _ => "FIRE",
         }
     }
-}
 
-static STATE: Mutex<FireState> = Mutex::new(FireState {
-    heat: [0; WIDTH * FIRE_H],
-    rng: 1,
-    intensity: MAX_HEAT,
-    wind: 0,
-    max_decay: 3,
-    palette_idx: 0,
-    palette_dirty: true,
-});
-
-fn load_fire_palette(palette_idx: usize) {
-    vga_gfx::set_palette_color(COL_BG, 0, 0, 0);
-    vga_gfx::set_palette_color(COL_HUD_BG, 8, 12, 24);
-    vga_gfx::set_palette_color(COL_TEXT, 63, 63, 63);
-    vga_gfx::set_palette_color(COL_ACCENT, 63, 52, 16);
-
-    for i in 1..=63u8 {
-        let (r, g, b) = match palette_idx {
-            // 1: Electric Blue -> Cyan -> White
+    #[inline]
+    fn heat_rgb(&self, i: u8) -> (u8, u8, u8) {
+        if i == 0 {
+            return (0, 0, 0);
+        }
+        let (r6, g6, b6) = match self.palette_idx {
             1 => {
                 if i < 21 {
                     (0, 0, i * 3)
@@ -117,7 +70,6 @@ fn load_fire_palette(palette_idx: usize) {
                     ((i - 42) * 3, 63, 63)
                 }
             }
-            // 2: Toxic Green -> Yellow -> White
             2 => {
                 if i < 21 {
                     (0, i * 3, 0)
@@ -127,7 +79,6 @@ fn load_fire_palette(palette_idx: usize) {
                     (63, 63, (i - 42) * 3)
                 }
             }
-            // 0: Classic DOOM Fire (Black -> Red -> Yellow -> White)
             _ => {
                 if i < 21 {
                     (i * 3, 0, 0)
@@ -138,27 +89,45 @@ fn load_fire_palette(palette_idx: usize) {
                 }
             }
         };
-        vga_gfx::set_palette_color(i, r.min(63), g.min(63), b.min(63));
+        (
+            r6.min(63) << 2,
+            g6.min(63) << 2,
+            b6.min(63) << 2,
+        )
     }
 }
+
+static STATE: Mutex<FireState> = Mutex::new(FireState {
+    gw: 0,
+    gh: 0,
+    heat: Vec::new(),
+    rng: 1,
+    intensity: MAX_HEAT,
+    wind: 0,
+    max_decay: 3,
+    palette_idx: 0,
+});
 
 pub fn is_active() -> bool {
     ACTIVE.load(Ordering::Relaxed)
 }
 
 pub fn start() {
-    vga_gfx::enter_mode_13h();
+    let (fb_w, fb_h) = fb::dimensions();
+    let gw = (fb_w / CELL).max(1);
+    let gh = (fb_h.saturating_sub(HUD_H) / CELL).max(1);
 
     cpu_interrupts::without_interrupts(|| {
         let mut state = STATE.lock();
+        state.gw = gw;
+        state.gh = gh;
+        state.heat = vec![0; gw * gh];
         state.rng = interrupts::ticks().wrapping_mul(6364136223846793005) ^ 0xDEAD_BEEF;
         state.intensity = MAX_HEAT;
         state.wind = 0;
         state.max_decay = 3;
         state.palette_idx = 0;
-        state.heat.fill(0);
         state.apply_fuel();
-        state.palette_dirty = true;
     });
 
     ACTIVE.store(true, Ordering::Relaxed);
@@ -166,6 +135,7 @@ pub fn start() {
 
 pub fn stop() {
     ACTIVE.store(false, Ordering::Relaxed);
+    STATE.lock().heat = Vec::new();
 }
 
 pub fn handle_key(key: DecodedKey) {
@@ -199,7 +169,6 @@ pub fn handle_key(key: DecodedKey) {
             }
             DecodedKey::Unicode('c' | 'C') => {
                 state.palette_idx = (state.palette_idx + 1) % 3;
-                state.palette_dirty = true;
             }
             _ => {}
         }
@@ -211,28 +180,25 @@ pub fn handle_key(key: DecodedKey) {
 }
 
 pub fn update() {
-    let mut load_pal: Option<usize> = None;
-
+    let (fb_w, _) = fb::dimensions();
     cpu_interrupts::without_interrupts(|| {
         let mut guard = STATE.lock();
         let state = &mut *guard;
-
-        if state.palette_dirty {
-            state.palette_dirty = false;
-            load_pal = Some(state.palette_idx);
+        let gw = state.gw;
+        let gh = state.gh;
+        if gw == 0 || gh == 0 {
+            return;
         }
 
-        // Keep bottom row fueled
         state.apply_fuel();
 
-        // 1. Propagate heat upward across rows 1..FIRE_H
         let decay_mod = (state.max_decay as u64 + 1).max(2);
         let wind = state.wind;
 
-        for y in 1..FIRE_H {
-            let src_row = y * WIDTH;
-            let dst_row = (y - 1) * WIDTH;
-            for x in 0..WIDTH {
+        for y in 1..gh {
+            let src_row = y * gw;
+            let dst_row = (y - 1) * gw;
+            for x in 0..gw {
                 let h = state.heat[src_row + x];
                 if h == 0 {
                     state.heat[dst_row + x] = 0;
@@ -240,43 +206,36 @@ pub fn update() {
                     let r = state.next_rand();
                     let decay = (r % decay_mod) as u8;
                     let shift = wind - (decay as i32) + 1;
-                    let nx = (x as isize + shift as isize).clamp(0, (WIDTH - 1) as isize) as usize;
+                    let nx = (x as isize + shift as isize).clamp(0, (gw - 1) as isize) as usize;
                     state.heat[dst_row + nx] = h.saturating_sub(decay);
                 }
             }
         }
 
-        // 2. Render to shared backbuffer
-        let pal_name = state.palette_name();
-        let intensity = state.intensity;
-        let max_decay = state.max_decay;
-        let heat_slice = &state.heat;
-
-        vga_gfx::with_backbuffer(|buf| {
-            // Fire area
-            for y in 0..FIRE_H {
-                let fb_off = (FIRE_TOP as usize + y) * WIDTH;
-                let h_off = y * WIDTH;
-                for x in 0..WIDTH {
-                    buf[fb_off + x] = heat_slice[h_off + x];
-                }
-            }
-
-            // Top HUD bar
-            vga_gfx::fill_rect(buf, 0, 0, WIDTH as isize, HUD_H, COL_HUD_BG);
-            let mut hud = StrBuf::new();
-            let _ = write!(
-                hud,
-                "{} H:{:2} W:{:+2} D:{} Q:EXIT",
-                pal_name, intensity, wind, max_decay
-            );
-            vga_gfx::draw_str_8x8(buf, 8, 4, hud.as_str(), COL_TEXT);
-        });
+        fb::with_fb(|f| render(state, f, fb_w));
     });
+}
 
-    if let Some(p_idx) = load_pal {
-        load_fire_palette(p_idx);
+fn render(state: &FireState, f: &mut Framebuffer, fb_w: usize) {
+    f.fill_rect(0, 0, fb_w, HUD_H, 20, 28, 46);
+    f.fill_rect(0, HUD_H - 1, fb_w, 1, 255, 140, 40);
+    let hud = format!(
+        "DOOM FIRE [{}] | Heat:{:2} (W/S) | Wind:{:+2} (A/D) | Decay:{} (Z/X) | C:Palette | Q:Exit",
+        state.palette_name(),
+        state.intensity,
+        state.wind,
+        state.max_decay
+    );
+    f.draw_str_8x8(8, 8, &hud, 235, 240, 250, 1);
+
+    for y in 0..state.gh {
+        let py = HUD_H + y * CELL;
+        let row = y * state.gw;
+        for x in 0..state.gw {
+            let (r, g, b) = state.heat_rgb(state.heat[row + x]);
+            f.fill_rect(x * CELL, py, CELL, CELL, r, g, b);
+        }
     }
 
-    vga_gfx::present();
+    fb::tick_and_draw_fps(f);
 }
