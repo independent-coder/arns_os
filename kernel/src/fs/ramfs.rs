@@ -94,51 +94,101 @@ fn load_from_disk(fs: &mut BTreeMap<String, Vec<u8>>) -> bool {
         return true;
     }
 
-    let sectors = (total_len + 511) / 512;
-    let mut raw = vec![0u8; sectors * 512];
-    raw[..512].copy_from_slice(&sec0);
-    let mut s = 1usize;
-    while s < sectors {
-        match backend {
-            DiskBackend::Ahci(idx) => {
-                let chunk = (sectors - s).min(8);
-                if !ahci::read_sectors(idx, s as u64, chunk, &mut raw[s * 512..(s + chunk) * 512]) {
-                    return false;
-                }
-                s += chunk;
+    // Stream directly from AHCI/ATA through a fixed 4 KiB stack buffer (0 giant `raw` Vec!)
+    struct DiskReader {
+        backend: DiskBackend,
+        total_sectors: usize,
+        next_lba: usize,
+        buf: [u8; 4096],
+        pos: usize,
+        len: usize,
+        bytes_read: usize,
+        total_len: usize,
+    }
+
+    impl DiskReader {
+        fn read_exact(&mut self, mut dst: &mut [u8]) -> bool {
+            if self.bytes_read + dst.len() > self.total_len {
+                return false;
             }
-            _ => {
-                let mut buf = [0u8; 512];
-                if !read_sec(backend, s as u32, &mut buf) {
-                    return false;
+            while !dst.is_empty() {
+                if self.pos == self.len {
+                    if self.next_lba >= self.total_sectors {
+                        return false;
+                    }
+                    let rem = self.total_sectors - self.next_lba;
+                    match self.backend {
+                        DiskBackend::Ahci(idx) => {
+                            let chunk = rem.min(8);
+                            if !ahci::read_sectors(
+                                idx,
+                                self.next_lba as u64,
+                                chunk,
+                                &mut self.buf[..chunk * 512],
+                            ) {
+                                return false;
+                            }
+                            self.next_lba += chunk;
+                            self.pos = 0;
+                            self.len = chunk * 512;
+                        }
+                        _ => {
+                            let mut sec = [0u8; 512];
+                            if !read_sec(self.backend, self.next_lba as u32, &mut sec) {
+                                return false;
+                            }
+                            self.buf[..512].copy_from_slice(&sec);
+                            self.next_lba += 1;
+                            self.pos = 0;
+                            self.len = 512;
+                        }
+                    }
                 }
-                raw[s * 512..(s + 1) * 512].copy_from_slice(&buf);
-                s += 1;
+                let avail = self.len - self.pos;
+                let take = dst.len().min(avail);
+                dst[..take].copy_from_slice(&self.buf[self.pos..self.pos + take]);
+                self.pos += take;
+                self.bytes_read += take;
+                dst = &mut dst[take..];
             }
+            true
         }
     }
 
-    let mut pos = 16usize;
+    let total_sectors = (total_len + 511) / 512;
+    let mut reader = DiskReader {
+        backend,
+        total_sectors,
+        next_lba: 1,
+        buf: [0u8; 4096],
+        pos: 16,
+        len: 512,
+        bytes_read: 16,
+        total_len,
+    };
+    reader.buf[..512].copy_from_slice(&sec0);
+
     for _ in 0..file_count {
-        if pos + 2 > total_len {
+        let mut nlen_b = [0u8; 2];
+        if !reader.read_exact(&mut nlen_b) {
             break;
         }
-        let name_len = u16::from_le_bytes([raw[pos], raw[pos + 1]]) as usize;
-        pos += 2;
-        if pos + name_len + 4 > total_len {
+        let name_len = u16::from_le_bytes(nlen_b) as usize;
+        let mut name_buf = vec![0u8; name_len];
+        if !reader.read_exact(&mut name_buf) {
             break;
         }
-        let name = core::str::from_utf8(&raw[pos..pos + name_len])
-            .unwrap_or("")
-            .to_string();
-        pos += name_len;
-        let data_len = u32::from_le_bytes([raw[pos], raw[pos + 1], raw[pos + 2], raw[pos + 3]]) as usize;
-        pos += 4;
-        if pos + data_len > total_len {
+        let name = core::str::from_utf8(&name_buf).unwrap_or("").to_string();
+
+        let mut dlen_b = [0u8; 4];
+        if !reader.read_exact(&mut dlen_b) {
             break;
         }
-        let data = raw[pos..pos + data_len].to_vec();
-        pos += data_len;
+        let data_len = u32::from_le_bytes(dlen_b) as usize;
+        let mut data = vec![0u8; data_len];
+        if !reader.read_exact(&mut data) {
+            break;
+        }
         if !name.is_empty() {
             fs.insert(name, data);
         }
