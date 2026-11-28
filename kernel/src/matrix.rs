@@ -6,8 +6,7 @@ use x86_64::instructions::interrupts as cpu_interrupts;
 use crate::interrupts;
 use crate::vga_buffer::{self, Color};
 
-const WIDTH: usize = 80;
-const HEIGHT: i16 = 25;
+const MAX_WIDTH: usize = 160;
 
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 
@@ -30,7 +29,7 @@ struct Column {
 }
 
 struct MatrixState {
-    cols: [Column; WIDTH],
+    cols: [Column; MAX_WIDTH],
     rng: u64,
     palette_idx: usize,
 }
@@ -74,7 +73,7 @@ static STATE: Mutex<MatrixState> = Mutex::new(MatrixState {
         len: 8,
         speed: 1,
         counter: 0,
-    }; WIDTH],
+    }; MAX_WIDTH],
     rng: 1,
     palette_idx: 0,
 });
@@ -91,7 +90,9 @@ pub fn start() {
         let mut state = STATE.lock();
         state.rng = interrupts::ticks().wrapping_mul(6364136223846793005) ^ 0xCAFE_BABE;
         state.palette_idx = 0;
-        for i in 0..WIDTH {
+        let (w, _) = vga_buffer::dims();
+        let w = w.min(MAX_WIDTH);
+        for i in 0..w {
             state.reset_col(i, true);
         }
     });
@@ -132,7 +133,11 @@ pub fn update() {
         let mut state = STATE.lock();
         let (head_col, bright_col, dark_col) = PALETTES[state.palette_idx];
 
-        for x in 0..WIDTH {
+        let (w, h) = vga_buffer::dims();
+        let w = w.min(MAX_WIDTH);
+        let h = h as i16;
+
+        for x in 0..w {
             state.cols[x].counter += 1;
             if state.cols[x].counter < state.cols[x].speed {
                 continue;
@@ -143,33 +148,33 @@ pub fn update() {
             let len = state.cols[x].len;
 
             // 1. Bright leading character
-            if y >= 0 && y < HEIGHT {
+            if y >= 0 && y < h {
                 let ch = state.rand_char();
                 vga_buffer::write_char_at(y as usize, x, ch, head_col, Color::Black);
             }
 
             // 2. Bright trail just behind the head
             let body1 = y - 1;
-            if body1 >= 0 && body1 < HEIGHT {
+            if body1 >= 0 && body1 < h {
                 let ch = state.rand_char();
                 vga_buffer::write_char_at(body1 as usize, x, ch, bright_col, Color::Black);
             }
 
             // 3. Darker fading trail
             let body2 = y - 4;
-            if body2 >= 0 && body2 < HEIGHT {
+            if body2 >= 0 && body2 < h {
                 let ch = state.rand_char();
                 vga_buffer::write_char_at(body2 as usize, x, ch, dark_col, Color::Black);
             }
 
             // 4. Erase the tail
             let tail = y - len;
-            if tail >= 0 && tail < HEIGHT {
+            if tail >= 0 && tail < h {
                 vga_buffer::write_char_at(tail as usize, x, b' ', Color::Black, Color::Black);
             }
 
             state.cols[x].y += 1;
-            if state.cols[x].y - len > HEIGHT {
+            if state.cols[x].y - len > h {
                 state.reset_col(x, false);
             }
         }

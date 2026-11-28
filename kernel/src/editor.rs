@@ -7,8 +7,12 @@ use spin::Mutex;
 
 use crate::vga_buffer::{self, Color};
 
-const SCREEN_W: usize = 80;
-const VIEW_ROWS: usize = 23; // Row 0 = header, Rows 1..=23 = text, Row 24 = status bar
+#[inline]
+fn screen_dims() -> (usize, usize, usize) {
+    let (cols, rows) = vga_buffer::dims();
+    let view_rows = rows.saturating_sub(2).max(1);
+    (cols, rows, view_rows)
+}
 
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 
@@ -62,52 +66,55 @@ impl EditorState {
     }
 
     fn adjust_scroll(&mut self) {
+        let (cols, _, view_rows) = screen_dims();
         if self.cy < self.scroll_y {
             self.scroll_y = self.cy;
-        } else if self.cy >= self.scroll_y + VIEW_ROWS {
-            self.scroll_y = self.cy - VIEW_ROWS + 1;
+        } else if self.cy >= self.scroll_y + view_rows {
+            self.scroll_y = self.cy - view_rows + 1;
         }
 
         if self.cx < self.scroll_x {
             self.scroll_x = self.cx;
-        } else if self.cx >= self.scroll_x + SCREEN_W {
-            self.scroll_x = self.cx - SCREEN_W + 1;
+        } else if self.cx >= self.scroll_x + cols {
+            self.scroll_x = self.cx - cols + 1;
         }
     }
 
     fn render(&mut self) {
         self.adjust_scroll();
+        let (cols, rows, view_rows) = screen_dims();
 
         // Row 0: Header bar
         let mod_tag = if self.modified { " [MODIFIED]" } else { "" };
         let header_left = format!(" ArnsEdit | {}{}", self.filename, mod_tag);
         let header_right = format!("Ln {}, Col {} ", self.cy + 1, self.cx + 1);
-        draw_bar(0, &header_left, &header_right, Color::White, Color::Blue);
+        draw_bar(0, cols, &header_left, &header_right, Color::White, Color::Blue);
 
-        // Rows 1..=23: Document lines
-        for row in 0..VIEW_ROWS {
+        // Document lines
+        for row in 0..view_rows {
             let line_idx = self.scroll_y + row;
             let screen_row = row + 1;
             if line_idx < self.lines.len() {
                 let bytes = self.lines[line_idx].as_bytes();
-                for col in 0..SCREEN_W {
+                for col in 0..cols {
                     let ch = bytes.get(self.scroll_x + col).copied().unwrap_or(b' ');
                     vga_buffer::write_char_at(screen_row, col, ch, Color::White, Color::Black);
                 }
             } else {
                 vga_buffer::write_char_at(screen_row, 0, b'~', Color::DarkGray, Color::Black);
-                for col in 1..SCREEN_W {
+                for col in 1..cols {
                     vga_buffer::write_char_at(screen_row, col, b' ', Color::DarkGray, Color::Black);
                 }
             }
         }
 
-        // Row 24: Status bar
+        // Bottom status bar
+        let status_row = rows.saturating_sub(1);
         let default_help = " F2: Save | Esc: Quit | Arrows/Home/End/PgUp/PgDn";
         let status_left = self.status_msg.as_deref().unwrap_or(default_help);
         let dt = crate::rtc::read_datetime();
         let status_right = format!("{:02}:{:02}:{:02} ", dt.hour, dt.minute, dt.second);
-        draw_bar(24, status_left, &status_right, Color::Black, Color::LightGray);
+        draw_bar(status_row, cols, status_left, &status_right, Color::Black, Color::LightGray);
 
         // Hardware cursor
         let screen_y = 1 + (self.cy - self.scroll_y);
@@ -117,12 +124,12 @@ impl EditorState {
     }
 }
 
-fn draw_bar(row: usize, left: &str, right: &str, fg: Color, bg: Color) {
+fn draw_bar(row: usize, cols: usize, left: &str, right: &str, fg: Color, bg: Color) {
     let left_bytes = left.as_bytes();
     let right_bytes = right.as_bytes();
-    let right_start = SCREEN_W.saturating_sub(right_bytes.len());
+    let right_start = cols.saturating_sub(right_bytes.len());
 
-    for col in 0..SCREEN_W {
+    for col in 0..cols {
         let ch = if col >= right_start {
             right_bytes[col - right_start]
         } else if col < left_bytes.len() {
@@ -166,12 +173,14 @@ pub fn update() {
         state.render();
     } else {
         // Keep the clock in the bottom-right status bar ticking
+        let (cols, rows, _) = screen_dims();
+        let status_row = rows.saturating_sub(1);
         let dt = crate::rtc::read_datetime();
         let time_str = format!("{:02}:{:02}:{:02} ", dt.hour, dt.minute, dt.second);
         let bytes = time_str.as_bytes();
-        let start = SCREEN_W - bytes.len();
+        let start = cols.saturating_sub(bytes.len());
         for (i, &b) in bytes.iter().enumerate() {
-            vga_buffer::write_char_at(24, start + i, b, Color::Black, Color::LightGray);
+            vga_buffer::write_char_at(status_row, start + i, b, Color::Black, Color::LightGray);
         }
     }
 }
@@ -238,13 +247,15 @@ pub fn handle_key(key: DecodedKey) {
             state.dirty = true;
         }
         DecodedKey::RawKey(KeyCode::PageUp) => {
-            state.cy = state.cy.saturating_sub(VIEW_ROWS);
+            let (_, _, view_rows) = screen_dims();
+            state.cy = state.cy.saturating_sub(view_rows);
             let line_len = state.lines[state.cy].len();
             state.cx = state.cx.min(line_len);
             state.dirty = true;
         }
         DecodedKey::RawKey(KeyCode::PageDown) => {
-            state.cy = (state.cy + VIEW_ROWS).min(state.lines.len().saturating_sub(1));
+            let (_, _, view_rows) = screen_dims();
+            state.cy = (state.cy + view_rows).min(state.lines.len().saturating_sub(1));
             let line_len = state.lines[state.cy].len();
             state.cx = state.cx.min(line_len);
             state.dirty = true;

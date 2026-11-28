@@ -9,8 +9,8 @@ use crate::interrupts;
 use crate::vga_buffer::{self, Color};
 use crate::{print, println};
 
-const PROMPT_LEN: usize = 6;   // "arns> "
-const BUFFER_SIZE: usize = 73; // 6 + 73 = 79 (reste toujours sur 1 ligne VGA)
+const PROMPT_LEN: usize = 6;    // "arns> "
+const BUFFER_SIZE: usize = 150; // Fits HD console width comfortably
 
 const COMMANDS: &[&str] = &[
     "about", "append", "beep", "bench", "calc", "cat", "clear", "color", "cpuid", "crunch",
