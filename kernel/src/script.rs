@@ -542,6 +542,21 @@ fn exec_block(lines: &[&str], env: &mut Env) -> Result<(), String> {
             env.vars.insert(var.to_string(), Value::Str(body));
             pc += 1;
         } else if let Some(rest) = raw.strip_prefix("download ") {
+            let trimmed = rest.trim();
+            if let Some(url_part) = trimmed
+                .strip_suffix("> view")
+                .or_else(|| trimmed.strip_suffix(">view"))
+            {
+                let url = eval_str(url_part.trim().trim_end_matches(',').trim(), env)?.as_str();
+                if let Some(bytes) = crate::http::fetch_body(&url) {
+                    let short = url.rsplit('/').next().filter(|s| !s.is_empty()).unwrap_or("RAM");
+                    crate::viewer::start_from_bytes(short, &bytes);
+                } else {
+                    println!("Download failed for '{}'.", url);
+                }
+                pc += 1;
+                continue;
+            }
             let toks = tokenize(rest)?;
             let mut p = Parser { toks: &toks, pos: 0 };
             let url = p.eval_expr(env)?.as_str();
@@ -551,29 +566,13 @@ fn exec_block(lines: &[&str], env: &mut Env) -> Result<(), String> {
             if p.pos >= p.toks.len() {
                 return Err("Usage: download <url> <filename | > view>".to_string());
             }
-            // Check for `download <url> > view` (RAM-only direct pipe to ArnsView!)
-            let pipe_view = if p.peek() == Some(&Tok::Gt) {
-                p.next();
-                matches!(p.next(), Some(Tok::Ident(id)) if id.eq_ignore_ascii_case("view"))
+            let fname = p.eval_expr(env)?.as_str();
+            if let Some(bytes) = crate::http::fetch_body(&url) {
+                let len = bytes.len();
+                crate::ramfs::write(&fname, &bytes);
+                println!("Downloaded '{}' ({} B).", fname, len);
             } else {
-                false
-            };
-            if pipe_view {
-                if let Some(bytes) = crate::http::fetch_body(&url) {
-                    let short = url.rsplit('/').next().filter(|s| !s.is_empty()).unwrap_or("RAM");
-                    crate::viewer::start_from_bytes(short, &bytes);
-                } else {
-                    println!("Download failed for '{}'.", url);
-                }
-            } else {
-                let fname = p.eval_expr(env)?.as_str();
-                if let Some(bytes) = crate::http::fetch_body(&url) {
-                    let len = bytes.len();
-                    crate::ramfs::write(&fname, &bytes);
-                    println!("Downloaded '{}' ({} B).", fname, len);
-                } else {
-                    println!("Download failed for '{}'.", url);
-                }
+                println!("Download failed for '{}'.", url);
             }
             pc += 1;
         } else if let Some(rest) = raw.strip_prefix("read ") {
