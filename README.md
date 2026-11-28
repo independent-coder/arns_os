@@ -16,14 +16,16 @@ A freestanding 64-bit (`x86_64`) operating system written **100% in Rust**, boot
   - Tested on real bare-metal hardware (HP Pavilion dv6, AMD Phenom II N870)
 
 - **Shell, Filesystem & ArnsScript IDE**
-  - Native HD console with **`scale <1|1.5|2>`** (`160×60`, `106×40`, `80×30` in 720p)
+  - Native HD console with **`scale <1|1.5|2>`** (defaults to `1.5`: `106×40` in 720p)
   - Dynamic command history (`ArrowUp`/`ArrowDown`, `history`), `Tab` auto-completion, `$VAR` environment variables (`set`, `unset`, `env`), and **`fetch`** (Neofetch-style system info)
-  - **In-memory filesystem (`ramfs`)**: `ls`, `cat`, `touch`, `write`, `append`, `rm`, `mkfile <f> <kb>`
+  - **Persistent ATA PIO Disk (`ArnsFS`)**: auto-synced 2 MiB `arns_disk.img` under QEMU (`ls`, `cat`, `touch`, `write`, `append`, `rm`, `mkfile`, `sync`) + Windows host CLI **`arnsfs`** (`cargo run --bin arnsfs -- ls|cat|put|get|rm`, extracts to `exports/`)
+  - **ArnsZip (`.az`)**: custom LZ77+RLE lossless compression with CRC32 verification (`zip` / `unzip`)
   - **ArnsScript (`run <file.as>`)**: built-in interpreted programming language with `f64` decimals & strings, `\n`/`\t` escapes, `input`, `rand(min, max)`, `if/else`, `for`, `while`, `fn/call`, `beep`, `sleep` — see [ARNSSCRIPT.md](ARNSSCRIPT.md)
   - **ArnsEdit (`edit <file>`)**: full-screen HD text editor with `.as` syntax highlighting, **`F5` Save & Run** mini-IDE workflow, live RTC clock, and unsaved-changes confirmation on `Esc`
 
 - **Window Manager, Games & HD Apps (All Native HD 32-bit)**
   - **`wm`** (`ArnsWM`): native HD window manager with draggable/focusable windows (Launcher, System Monitor, Notes), live RTC/RAM bar, and HD mouse cursor
+  - **`paint [file]`** (`ArnsPaint`): HD pixel-art editor with 16 colors, **`.iaz` (Image ArnsZip)** lossless save (`F2`) and **Windows 24-bit `.bmp`** export (`F3`)
   - **`mandel`**: interactive HD Mandelbrot fractal explorer with **128-bit Q4.60** fast mode (`2^50×`) and **Extreme 256-bit Q8.248** mode (`E`, up to `2^230×` zoom, up to `16,384` iterations), 3 RGB palettes, and XOR crosshair cursor
   - **`sand`**: HD Falling Sand physics sandbox (Sand, Water, Stone, Wood, Fire, Steam) with PS/2 mouse controls
   - **`breakout`**: HD Breakout game with PS/2 mouse / keyboard controls, levels, lives, and PC Speaker SFX
@@ -64,6 +66,6 @@ Flash the appropriate `.img` to a USB drive using **Rufus** (DD Image mode) or *
 | :--- | :--- |
 | **System** | `about`, `fetch`, `cpuid`, `bench`, `mem`, `uptime`, `date`, `time`, `beep`, `sound`, `mute`, `clear`, `splash`, `panic`, `reboot` |
 | **Shell & Math** | `help [cat]`, `echo`, `set`, `unset`, `env`, `history`, `color`, `scale <1\|1.5\|2>`, `calc`, `crunch`, `graph` |
-| **Files & Scripts** | `ls`, `cat`, `touch`, `write`, `append`, `rm`, `mkfile`, `edit`, `run` |
-| **GFX & WM** | `wm`, `mandel`, `matrix`, `fire`, `gfx`, `fps` |
+| **Files & Scripts** | `ls`, `cat`, `touch`, `write`, `append`, `rm`, `mkfile`, `sync`, `zip`, `unzip`, `edit`, `run` |
+| **GFX & WM** | `wm`, `paint`, `mandel`, `matrix`, `fire`, `gfx`, `fps` |
 | **Games** | `sand`, `breakout`, `raycast`, `snake`, `piano` |

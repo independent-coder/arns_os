@@ -499,7 +499,7 @@ fn execute(line: &str) {
         }
         "about" => {
             let (fb_w, fb_h) = crate::fb::dimensions();
-            println!("ArnsOS v0.3 - 64-bit freestanding Rust kernel");
+            println!("ArnsOS v0.4 - 64-bit freestanding Rust kernel");
             println!(
                 "Arch: x86_64 | Video: HD {}x{} 32bpp | Input: PS/2 KB+Mouse",
                 fb_w, fb_h
