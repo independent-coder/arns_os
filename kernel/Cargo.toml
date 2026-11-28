@@ -15,9 +15,11 @@ linked_list_allocator = "0.10"
 [profile.dev]
 panic = "abort"
 opt-level = 2
+strip = "debuginfo"
 
 [profile.release]
 panic = "abort"
 opt-level = 3
 lto = true
 codegen-units = 1
+strip = "debuginfo"
