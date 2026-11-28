@@ -72,3 +72,24 @@ Flash the appropriate `.img` to a USB drive using **Rufus** (DD Image mode) or *
 | **Files & Scripts** | `ls`, `cat`, `touch`, `write`, `append`, `rm`, `mkfile`, `sync`, `zip`, `unzip`, `edit`, `run` |
 | **GFX & WM** | `wm`, `paint`, `view`, `mandel`, `matrix`, `fire`, `gfx`, `fps` |
 | **Games** | `sand`, `breakout`, `raycast`, `snake`, `piano` |
+
+---
+
+## Contributing a Network Driver
+
+Want to add support for your own Ethernet NIC (e.g. VirtIO-net, Intel I219, Realtek RTL8139, Broadcom)?
+
+1. Create `kernel/src/drivers/<your_nic>.rs` and implement the [`NetDevice`](kernel/src/drivers/mod.rs) trait (see `e1000.rs` or `rtl8168.rs` as reference):
+   ```rust
+   pub trait NetDevice: Send {
+       fn name(&self) -> &'static str;
+       fn mac_address(&self) -> [u8; 6];
+       fn link_up(&self) -> bool;
+       fn send_frame(&mut self, frame: &[u8]) -> bool;
+       fn recv_frame(&mut self, out: &mut [u8]) -> Option<usize>;
+   }
+   ```
+2. Export your module in `kernel/src/drivers/mod.rs`.
+3. Register its `probe()` call inside `net::init()` in `kernel/src/net/mod.rs`.
+
+Your driver immediately gets **ARP, IPv4, DHCP, DNS (`nslookup`), ICMP (`ping`), TCP, and HTTPS / TLS 1.3 (`curl`)** for free!

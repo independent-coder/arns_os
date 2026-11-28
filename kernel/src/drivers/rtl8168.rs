@@ -339,3 +339,35 @@ pub fn recv_frame(out: &mut [u8]) -> Option<usize> {
         Some(payload_len)
     }
 }
+
+pub struct Rtl8168Driver;
+
+pub fn probe() -> Option<Rtl8168Driver> {
+    if init() {
+        Some(Rtl8168Driver)
+    } else {
+        None
+    }
+}
+
+impl crate::drivers::NetDevice for Rtl8168Driver {
+    fn name(&self) -> &'static str {
+        "Realtek RTL8168/8111 Gigabit Ethernet"
+    }
+
+    fn mac_address(&self) -> [u8; 6] {
+        mac_address().unwrap_or([0; 6])
+    }
+
+    fn link_up(&self) -> bool {
+        link_up()
+    }
+
+    fn send_frame(&mut self, frame: &[u8]) -> bool {
+        send_frame(frame)
+    }
+
+    fn recv_frame(&mut self, out: &mut [u8]) -> Option<usize> {
+        recv_frame(out)
+    }
+}

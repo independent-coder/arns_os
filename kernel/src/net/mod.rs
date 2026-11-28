@@ -1,10 +1,12 @@
 pub mod http;
 
+use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::vec::Vec;
 use spin::Mutex;
 
+use crate::drivers::NetDevice;
 use crate::vga_buffer::{self, Color};
 use crate::{e1000, interrupts, println, ramfs, rtl8168};
 
@@ -15,13 +17,6 @@ const IP_PROTO_ICMP: u8 = 1;
 pub(crate) const IP_PROTO_TCP: u8 = 6;
 const IP_PROTO_UDP: u8 = 17;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum NicKind {
-    None,
-    E1000,
-    Rtl8168,
-}
-
 pub struct NetConfig {
     pub ip: [u8; 4],
     pub mask: [u8; 4],
@@ -30,14 +25,14 @@ pub struct NetConfig {
 }
 
 struct NetState {
-    nic: NicKind,
     cfg: NetConfig,
     arp_cache: BTreeMap<[u8; 4], [u8; 6]>,
     ip_id: u16,
 }
 
+static NIC_DEV: Mutex<Option<Box<dyn NetDevice>>> = Mutex::new(None);
+
 static NET: Mutex<NetState> = Mutex::new(NetState {
-    nic: NicKind::None,
     cfg: NetConfig {
         ip: [10, 0, 2, 15],
         mask: [255, 255, 255, 0],
@@ -48,60 +43,47 @@ static NET: Mutex<NetState> = Mutex::new(NetState {
     ip_id: 1,
 });
 
+/// Probe all registered Ethernet NIC drivers and bind the first detected device.
+/// To add a new NIC driver, implement `drivers::NetDevice` and add a probe line here!
 pub fn init() {
-    if e1000::init() {
-        NET.lock().nic = NicKind::E1000;
-    } else if rtl8168::init() {
-        NET.lock().nic = NicKind::Rtl8168;
+    let mut nic = NIC_DEV.lock();
+    if let Some(dev) = e1000::probe() {
+        *nic = Some(Box::new(dev));
+    } else if let Some(dev) = rtl8168::probe() {
+        *nic = Some(Box::new(dev));
     }
-}
-
-fn nic_kind() -> NicKind {
-    NET.lock().nic
 }
 
 pub(crate) fn nic_is_present() -> bool {
-    nic_kind() != NicKind::None
+    NIC_DEV.lock().is_some()
 }
 
 fn nic_name() -> &'static str {
-    match nic_kind() {
-        NicKind::E1000 => "Intel e1000 Gigabit Ethernet",
-        NicKind::Rtl8168 => "Realtek RTL8168/8111 Gigabit Ethernet",
-        NicKind::None => "None",
-    }
+    NIC_DEV
+        .lock()
+        .as_ref()
+        .map(|d| d.name())
+        .unwrap_or("None")
 }
 
 fn nic_mac() -> Option<[u8; 6]> {
-    match nic_kind() {
-        NicKind::E1000 => e1000::mac_address(),
-        NicKind::Rtl8168 => rtl8168::mac_address(),
-        NicKind::None => None,
-    }
+    NIC_DEV.lock().as_ref().map(|d| d.mac_address())
 }
 
 fn nic_link_up() -> bool {
-    match nic_kind() {
-        NicKind::E1000 => e1000::link_up(),
-        NicKind::Rtl8168 => rtl8168::link_up(),
-        NicKind::None => false,
-    }
+    NIC_DEV.lock().as_ref().map(|d| d.link_up()).unwrap_or(false)
 }
 
 fn nic_send(frame: &[u8]) -> bool {
-    match nic_kind() {
-        NicKind::E1000 => e1000::send_frame(frame),
-        NicKind::Rtl8168 => rtl8168::send_frame(frame),
-        NicKind::None => false,
-    }
+    NIC_DEV
+        .lock()
+        .as_mut()
+        .map(|d| d.send_frame(frame))
+        .unwrap_or(false)
 }
 
 pub(crate) fn nic_recv(out: &mut [u8]) -> Option<usize> {
-    match nic_kind() {
-        NicKind::E1000 => e1000::recv_frame(out),
-        NicKind::Rtl8168 => rtl8168::recv_frame(out),
-        NicKind::None => None,
-    }
+    NIC_DEV.lock().as_mut()?.recv_frame(out)
 }
 
 pub fn parse_ipv4(s: &str) -> Option<[u8; 4]> {
