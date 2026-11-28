@@ -410,6 +410,7 @@ fn execute(line: &str) {
                 println!("  edit <f>        - Full-screen editor (F2 save, Esc quit)");
                 println!("  mkfile <f> <kb> - Create a <kb> KiB file in RAMFS");
                 println!("  run <file.as>   - Run an ArnsScript program (see script_doc.txt)");
+                println!("  zip / unzip <f> - ArnsZip (.az) LZ77 compression + CRC32");
             }
             "gfx" => {
                 vga_buffer::set_color(Color::Yellow, Color::Black);
@@ -447,7 +448,7 @@ fn execute(line: &str) {
                 vga_buffer::set_color(Color::Yellow, Color::Black);
                 print!("  files : ");
                 vga_buffer::clear_color();
-                println!("ls cat touch write append rm edit mkfile run sync");
+                println!("ls cat touch write append rm edit mkfile run sync zip unzip");
                 vga_buffer::set_color(Color::Yellow, Color::Black);
                 print!("  gfx   : ");
                 vga_buffer::clear_color();
@@ -552,6 +553,52 @@ fn execute(line: &str) {
                 println!("Synced filesystem to ATA disk (arns_disk.img).");
             } else {
                 println!("Disk sync failed.");
+            }
+        }
+        "zip" => {
+            if arg.is_empty() {
+                println!("Usage: zip <filename>");
+            } else if let Some(data) = crate::ramfs::read(arg) {
+                let t0 = unsafe { core::arch::x86_64::_rdtsc() };
+                let compressed = crate::arnszip::compress(&data);
+                let cycles = unsafe { core::arch::x86_64::_rdtsc() }.wrapping_sub(t0);
+                let out_name = alloc::format!("{}.az", arg);
+                let orig = data.len();
+                let comp = compressed.len();
+                crate::ramfs::write(&out_name, &compressed);
+                let saved_pct = if orig > 0 && comp < orig {
+                    ((orig - comp) * 100) / orig
+                } else {
+                    0
+                };
+                println!(
+                    "ArnsZip: '{}' -> '{}' ({} B -> {} B, {}% saved, {} cycles)",
+                    arg, out_name, orig, comp, saved_pct, cycles
+                );
+            } else {
+                println!("File not found: '{}'", arg);
+            }
+        }
+        "unzip" => {
+            if arg.is_empty() {
+                println!("Usage: unzip <file.az>");
+            } else if let Some(data) = crate::ramfs::read(arg) {
+                let t0 = unsafe { core::arch::x86_64::_rdtsc() };
+                match crate::arnszip::decompress(&data) {
+                    Ok(raw) => {
+                        let cycles = unsafe { core::arch::x86_64::_rdtsc() }.wrapping_sub(t0);
+                        let out_name = arg.strip_suffix(".az").unwrap_or("unzipped.bin");
+                        let len = raw.len();
+                        crate::ramfs::write(out_name, &raw);
+                        println!(
+                            "ArnsZip: '{}' -> '{}' ({} B, CRC32 OK, {} cycles)",
+                            arg, out_name, len, cycles
+                        );
+                    }
+                    Err(e) => println!("ArnsZip error: {}", e),
+                }
+            } else {
+                println!("File not found: '{}'", arg);
             }
         }
         "mkfile" => {
