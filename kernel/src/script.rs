@@ -372,6 +372,25 @@ fn exec_block(lines: &[&str], env: &mut Env) -> Result<(), String> {
         } else if raw == "print" {
             println!();
             pc += 1;
+        } else if let Some(rest) = raw.strip_prefix("input ") {
+            let mut parts = rest.trim().splitn(2, char::is_whitespace);
+            let var = parts
+                .next()
+                .ok_or_else(|| format!("Usage: input <var> [\"prompt\"]"))?
+                .trim();
+            if let Some(prompt_expr) = parts.next() {
+                let p = eval_str(prompt_expr.trim(), env)?;
+                print!("{}", p.as_str());
+            }
+            let entered = interrupts::read_line_blocking();
+            let trimmed = entered.trim();
+            let val = if let Ok(n) = trimmed.parse::<i64>() {
+                Value::Int(n)
+            } else {
+                Value::Str(trimmed.to_string())
+            };
+            env.vars.insert(var.to_string(), val);
+            pc += 1;
         } else if let Some(rest) = raw.strip_prefix("beep ") {
             let toks = tokenize(rest)?;
             let mut p = Parser { toks: &toks, pos: 0 };

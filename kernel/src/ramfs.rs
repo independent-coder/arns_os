@@ -39,9 +39,10 @@ pub fn init() {
        let x = x - 1\n\
    end\n\n\
 5. Builtins:\n\
-   beep <hz> <ms>   - Play PC speaker tone\n\
-   sleep <ticks>    - Pause (60 ticks = 1 sec)\n\
-   clear            - Clear screen\n".to_vec(),
+   input x \"Prompt: \" - Read user input (int or string)\n\
+   beep <hz> <ms>     - Play PC speaker tone\n\
+   sleep <ticks>      - Pause (60 ticks = 1 sec)\n\
+   clear              - Clear screen\n".to_vec(),
     );
 }
 

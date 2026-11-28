@@ -1,3 +1,4 @@
+use alloc::string::String;
 use core::sync::atomic::{AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use pc_keyboard::{HandleControl, Keyboard, ScancodeSet1, layouts};
 use pic8259::ChainedPics;
@@ -115,6 +116,47 @@ fn pop_scancode() -> Option<u8> {
     let scancode = SCANCODE_BUF[tail].load(Ordering::Relaxed);
     SCANCODE_TAIL.store((tail + 1) & (SCANCODE_QUEUE_SIZE - 1), Ordering::Release);
     Some(scancode)
+}
+
+pub fn read_line_blocking() -> String {
+    let mut kb = Keyboard::new(
+        ScancodeSet1::new(),
+        layouts::Us104Key,
+        HandleControl::Ignore,
+    );
+    let mut line = String::new();
+    let mut last_tick = ticks();
+    loop {
+        x86_64::instructions::hlt();
+        let now = ticks();
+        if now != last_tick {
+            last_tick = now;
+            crate::sound::tick();
+        }
+        while let Some(scancode) = pop_scancode() {
+            if let Ok(Some(ev)) = kb.add_byte(scancode) {
+                if let Some(pc_keyboard::DecodedKey::Unicode(c)) = kb.process_keyevent(ev) {
+                    match c {
+                        '\n' => {
+                            println!();
+                            return line;
+                        }
+                        '\x08' => {
+                            if !line.is_empty() {
+                                line.pop();
+                                crate::print!("\x08");
+                            }
+                        }
+                        ch if ch.is_ascii() && !ch.is_ascii_control() => {
+                            line.push(ch);
+                            crate::print!("{}", ch);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
 }
 
 pub fn process_keyboard_events() {
