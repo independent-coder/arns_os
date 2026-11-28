@@ -364,6 +364,40 @@ pub fn start(filename: &str) {
     update();
 }
 
+fn is_image_file(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.ends_with(".jpg")
+        || lower.ends_with(".jpeg")
+        || lower.ends_with(".png")
+        || lower.ends_with(".bmp")
+        || lower.ends_with(".iaz")
+        || lower.ends_with(".ppm")
+}
+
+fn cycle_image(step: isize) {
+    let cur_name = match STATE.lock().as_ref() {
+        Some(st) => st.filename.clone(),
+        None => return,
+    };
+    let imgs: Vec<String> = ramfs::list()
+        .into_iter()
+        .map(|(n, _)| n)
+        .filter(|n| is_image_file(n))
+        .collect();
+    if imgs.len() <= 1 {
+        return;
+    }
+    let idx = imgs
+        .iter()
+        .position(|n| n == &cur_name)
+        .unwrap_or(0) as isize;
+    let next_idx = (idx + step).rem_euclid(imgs.len() as isize) as usize;
+    let next_name = imgs[next_idx].clone();
+    if let Some(data) = ramfs::read(&next_name) {
+        start_from_bytes(&next_name, &data);
+    }
+}
+
 pub fn handle_key(key: DecodedKey) {
     match key {
         DecodedKey::RawKey(KeyCode::Escape)
@@ -412,21 +446,49 @@ pub fn handle_key(key: DecodedKey) {
                 st.dirty = true;
             }
         }
-        DecodedKey::RawKey(KeyCode::ArrowLeft)
-        | DecodedKey::Unicode('a')
-        | DecodedKey::Unicode('A') => {
+        DecodedKey::RawKey(KeyCode::ArrowLeft) => {
+            let should_cycle = STATE
+                .lock()
+                .as_ref()
+                .map(|st| st.fit_mode && st.zoom_pct <= 100)
+                .unwrap_or(false);
+            if should_cycle {
+                cycle_image(-1);
+            } else if let Some(st) = STATE.lock().as_mut() {
+                st.pan_x -= 64;
+                st.dirty = true;
+            }
+        }
+        DecodedKey::Unicode('a') | DecodedKey::Unicode('A') => {
             if let Some(st) = STATE.lock().as_mut() {
                 st.pan_x -= 64;
                 st.dirty = true;
             }
         }
-        DecodedKey::RawKey(KeyCode::ArrowRight)
-        | DecodedKey::Unicode('d')
-        | DecodedKey::Unicode('D') => {
+        DecodedKey::RawKey(KeyCode::ArrowRight) => {
+            let should_cycle = STATE
+                .lock()
+                .as_ref()
+                .map(|st| st.fit_mode && st.zoom_pct <= 100)
+                .unwrap_or(false);
+            if should_cycle {
+                cycle_image(1);
+            } else if let Some(st) = STATE.lock().as_mut() {
+                st.pan_x += 64;
+                st.dirty = true;
+            }
+        }
+        DecodedKey::Unicode('d') | DecodedKey::Unicode('D') => {
             if let Some(st) = STATE.lock().as_mut() {
                 st.pan_x += 64;
                 st.dirty = true;
             }
+        }
+        DecodedKey::Unicode('p') | DecodedKey::Unicode('P') => {
+            cycle_image(-1);
+        }
+        DecodedKey::Unicode('n') | DecodedKey::Unicode('N') => {
+            cycle_image(1);
         }
         DecodedKey::RawKey(KeyCode::ArrowUp)
         | DecodedKey::Unicode('w')
@@ -493,7 +555,7 @@ fn render(f: &mut Framebuffer, st: &mut ViewerState, fb_w: usize, fb_h: usize) {
 
     let mode_str = if st.fit_mode { "FIT" } else { "1:1" };
     let title = format!(
-        "ArnsView | {} [{} {}x{}] [{} {}%]  +/-:Zoom  Arrows/WASD:Pan  0:Reset  F:Fit/1:1  Esc:Quit",
+        "ArnsView | {} [{} {}x{}] [{} {}%]  <-/->:Prev/Next  +/-:Zoom  WASD:Pan  F:Fit/1:1  Esc:Quit",
         st.filename, st.img.format, st.img.width, st.img.height, mode_str, st.zoom_pct
     );
     f.draw_str_8x8(10, 10, &title, 235, 240, 250, 1);
