@@ -242,7 +242,18 @@ fn panic(info: &PanicInfo) -> ! {
         }
     }
 
-    let msg = alloc::format!("{}", info);
+    let loc = match info.location() {
+        Some(l) => {
+            let file = l.file();
+            let short = file
+                .rsplit(|c| c == '\\' || c == '/')
+                .next()
+                .unwrap_or(file);
+            alloc::format!("{}:{}:{}", short, l.line(), l.column())
+        }
+        None => alloc::string::String::from("unknown"),
+    };
+    let msg = alloc::format!("Location: {}  |  {}", loc, info.message());
     let secs = interrupts::ticks() / interrupts::TIMER_HZ;
     let (used, _, total) = allocator::stats();
     let stats = alloc::format!(
@@ -304,7 +315,7 @@ fn panic(info: &PanicInfo) -> ! {
             f.draw_str_8x8(
                 ox + 140,
                 oy + 68,
-                "REALITY.EXE HAS STOPPED RESPONDING",
+                "A fatal kernel error occurred.",
                 255,
                 220,
                 80,
@@ -336,12 +347,21 @@ fn panic(info: &PanicInfo) -> ! {
             f.draw_str_8x8(
                 box_x,
                 oy + ch.saturating_sub(32),
-                "SYSTEM HALTED - Press Reset or close QEMU to reboot.",
+                "SYSTEM HALTED - Press 'R' to reboot or power off.",
                 255,
                 120,
                 240,
                 1,
             );
         });
+
+        // Poll keyboard controller: pressing 'R' (scancode 0x13) triggers hardware reboot
+        unsafe {
+            let mut status = x86_64::instructions::port::Port::<u8>::new(0x64);
+            let mut data = x86_64::instructions::port::Port::<u8>::new(0x60);
+            if (status.read() & 0x01) != 0 && data.read() == 0x13 {
+                status.write(0xFE);
+            }
+        }
     }
 }
