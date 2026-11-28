@@ -39,6 +39,21 @@ A freestanding 64-bit (`x86_64`) operating system written **100% in Rust**, boot
 
 ---
 
+## Minimum Requirements
+
+| Component | Minimum | Recommended |
+| :--- | :--- | :--- |
+| **CPU** | 64-bit `x86_64` with x87 FPU & SSE2 | Any modern `x86_64` CPU (Intel / AMD) |
+| **RAM** | **64 MiB** (32 MiB kernel heap + framebuffer + DMA) | **256 MiB** or more |
+| **Firmware** | Legacy BIOS (MBR) or 64-bit UEFI (Secure Boot off) | Legacy BIOS or UEFI |
+| **Display** | 32-bit VBE / GOP linear framebuffer (`800×600`) | `1280×720` or higher |
+| **Input** | PS/2 keyboard & mouse (or USB with BIOS Legacy Emulation) | PS/2 KB + Mouse |
+| **Storage** | *Optional* — runs fully in RAM | AHCI SATA or ATA PIO disk (`ARNSFS01`) |
+| **Network** | *Optional* | Intel `e1000` (`8086:100e`) or Realtek `RTL8168/8111` (`10ec:8168`) |
+| **Audio** | *Optional* | Legacy PC Speaker (`0x61` / PIT Ch. 2) |
+
+---
+
 ## Building & Running
 
 ### Prerequisites
