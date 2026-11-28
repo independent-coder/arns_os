@@ -990,6 +990,7 @@ pub fn update() {
     }
 
     let (raw_x, raw_y, buttons) = mouse::state();
+    let scroll = mouse::take_scroll();
     let mx = (raw_x * fb_w as i32) / 320;
     let my = (raw_y * fb_h as i32) / 200;
     let left = (buttons & 0x01) != 0;
@@ -1001,6 +1002,15 @@ pub fn update() {
         let Some(st) = guard.as_mut() else {
             return;
         };
+        if scroll != 0 {
+            let view_h = fb_h.saturating_sub(CHROME_H + STATUS_H);
+            let max_s = st.total_h.saturating_sub(view_h);
+            let next_s = (st.scroll_y as isize + (scroll as isize) * 48).clamp(0, max_s as isize) as usize;
+            if next_s != st.scroll_y {
+                st.scroll_y = next_s;
+                st.dirty = true;
+            }
+        }
         if mx != st.prev_mx || my != st.prev_my || left != st.prev_left {
             st.prev_mx = mx;
             st.prev_my = my;

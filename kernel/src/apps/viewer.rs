@@ -461,6 +461,20 @@ pub fn update() {
     let Some(st) = guard.as_mut() else {
         return;
     };
+    let scroll = crate::mouse::take_scroll();
+    if scroll != 0 {
+        let next = if scroll < 0 {
+            (st.zoom_pct * 5 / 4).max(st.zoom_pct + 25).min(1600)
+        } else {
+            (st.zoom_pct * 4 / 5).min(st.zoom_pct.saturating_sub(20)).max(25)
+        };
+        if next != st.zoom_pct {
+            st.pan_x = (st.pan_x * next as isize) / (st.zoom_pct as isize);
+            st.pan_y = (st.pan_y * next as isize) / (st.zoom_pct as isize);
+            st.zoom_pct = next;
+            st.dirty = true;
+        }
+    }
     if !st.dirty {
         return;
     }
