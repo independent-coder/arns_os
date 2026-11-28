@@ -25,6 +25,9 @@ struct ViewerState {
     filename: String,
     img: DecodedImage,
     fit_mode: bool,
+    zoom_pct: usize,
+    pan_x: isize,
+    pan_y: isize,
     dirty: bool,
 }
 
@@ -273,6 +276,9 @@ pub fn start(filename: &str) {
         filename: filename.to_string(),
         img,
         fit_mode: true,
+        zoom_pct: 100,
+        pan_x: 0,
+        pan_y: 0,
         dirty: true,
     });
     ACTIVE.store(true, Ordering::Relaxed);
@@ -291,6 +297,71 @@ pub fn handle_key(key: DecodedKey) {
         DecodedKey::Unicode('f') | DecodedKey::Unicode('F') => {
             if let Some(st) = STATE.lock().as_mut() {
                 st.fit_mode = !st.fit_mode;
+                st.zoom_pct = 100;
+                st.pan_x = 0;
+                st.pan_y = 0;
+                st.dirty = true;
+            }
+        }
+        DecodedKey::Unicode('+') | DecodedKey::Unicode('=') => {
+            if let Some(st) = STATE.lock().as_mut() {
+                let next = (st.zoom_pct * 5 / 4).max(st.zoom_pct + 25).min(1600);
+                if next != st.zoom_pct {
+                    st.pan_x = (st.pan_x * next as isize) / (st.zoom_pct as isize);
+                    st.pan_y = (st.pan_y * next as isize) / (st.zoom_pct as isize);
+                    st.zoom_pct = next;
+                    st.dirty = true;
+                }
+            }
+        }
+        DecodedKey::Unicode('-') | DecodedKey::Unicode('_') => {
+            if let Some(st) = STATE.lock().as_mut() {
+                let next = (st.zoom_pct * 4 / 5).min(st.zoom_pct.saturating_sub(20)).max(25);
+                if next != st.zoom_pct {
+                    st.pan_x = (st.pan_x * next as isize) / (st.zoom_pct as isize);
+                    st.pan_y = (st.pan_y * next as isize) / (st.zoom_pct as isize);
+                    st.zoom_pct = next;
+                    st.dirty = true;
+                }
+            }
+        }
+        DecodedKey::Unicode('0') | DecodedKey::Unicode('r') | DecodedKey::Unicode('R') => {
+            if let Some(st) = STATE.lock().as_mut() {
+                st.zoom_pct = 100;
+                st.pan_x = 0;
+                st.pan_y = 0;
+                st.dirty = true;
+            }
+        }
+        DecodedKey::RawKey(KeyCode::ArrowLeft)
+        | DecodedKey::Unicode('a')
+        | DecodedKey::Unicode('A') => {
+            if let Some(st) = STATE.lock().as_mut() {
+                st.pan_x -= 64;
+                st.dirty = true;
+            }
+        }
+        DecodedKey::RawKey(KeyCode::ArrowRight)
+        | DecodedKey::Unicode('d')
+        | DecodedKey::Unicode('D') => {
+            if let Some(st) = STATE.lock().as_mut() {
+                st.pan_x += 64;
+                st.dirty = true;
+            }
+        }
+        DecodedKey::RawKey(KeyCode::ArrowUp)
+        | DecodedKey::Unicode('w')
+        | DecodedKey::Unicode('W') => {
+            if let Some(st) = STATE.lock().as_mut() {
+                st.pan_y -= 64;
+                st.dirty = true;
+            }
+        }
+        DecodedKey::RawKey(KeyCode::ArrowDown)
+        | DecodedKey::Unicode('s')
+        | DecodedKey::Unicode('S') => {
+            if let Some(st) = STATE.lock().as_mut() {
+                st.pan_y += 64;
                 st.dirty = true;
             }
         }
@@ -319,7 +390,7 @@ pub fn update() {
     fb::with_fb(|f| render(f, st, fb_w, fb_h));
 }
 
-fn render(f: &mut Framebuffer, st: &ViewerState, fb_w: usize, fb_h: usize) {
+fn render(f: &mut Framebuffer, st: &mut ViewerState, fb_w: usize, fb_h: usize) {
     // Background
     f.clear(18, 20, 26);
 
@@ -329,8 +400,8 @@ fn render(f: &mut Framebuffer, st: &ViewerState, fb_w: usize, fb_h: usize) {
 
     let mode_str = if st.fit_mode { "FIT" } else { "1:1" };
     let title = format!(
-        "ArnsView | {} [{} {}x{}] [{}]   F: Fit/1:1 | Esc/Q: Quit",
-        st.filename, st.img.format, st.img.width, st.img.height, mode_str
+        "ArnsView | {} [{} {}x{}] [{} {}%]  +/-:Zoom  Arrows/WASD:Pan  0:Reset  F:Fit/1:1  Esc:Quit",
+        st.filename, st.img.format, st.img.width, st.img.height, mode_str, st.zoom_pct
     );
     f.draw_str_8x8(10, 10, &title, 235, 240, 250, 1);
 
@@ -339,8 +410,7 @@ fn render(f: &mut Framebuffer, st: &ViewerState, fb_w: usize, fb_h: usize) {
     let iw = st.img.width;
     let ih = st.img.height;
 
-    let (dst_w, dst_h) = if st.fit_mode {
-        // Aspect-ratio preserving fit into (view_w, view_h)
+    let (base_w, base_h) = if st.fit_mode {
         if iw * view_h >= ih * view_w {
             let dw = view_w;
             let dh = (ih * view_w / iw).max(1).min(view_h);
@@ -351,22 +421,40 @@ fn render(f: &mut Framebuffer, st: &ViewerState, fb_w: usize, fb_h: usize) {
             (dw, dh)
         }
     } else {
-        (iw.min(view_w), ih.min(view_h))
+        (iw, ih)
     };
 
-    let ox = (view_w - dst_w) / 2;
-    let oy = HUD_H + (view_h - dst_h) / 2;
-    let downscale = st.fit_mode && (iw > dst_w || ih > dst_h);
+    let virt_w = ((base_w * st.zoom_pct) / 100).max(1);
+    let virt_h = ((base_h * st.zoom_pct) / 100).max(1);
+
+    // Clamp pan so image never scrolls off-screen
+    let max_pan_x = (virt_w as isize - view_w as isize).max(0) / 2;
+    let max_pan_y = (virt_h as isize - view_h as isize).max(0) / 2;
+    st.pan_x = st.pan_x.clamp(-max_pan_x, max_pan_x);
+    st.pan_y = st.pan_y.clamp(-max_pan_y, max_pan_y);
+
+    let draw_w = virt_w.min(view_w);
+    let draw_h = virt_h.min(view_h);
+    let ox = (view_w - draw_w) / 2;
+    let oy = HUD_H + (view_h - draw_h) / 2;
+
+    // Top-left offset inside the virtual zoomed canvas (0..virt_w, 0..virt_h)
+    let vx0 = ((virt_w as isize - draw_w as isize) / 2 + st.pan_x).max(0) as usize;
+    let vy0 = ((virt_h as isize - draw_h as isize) / 2 + st.pan_y).max(0) as usize;
+
+    let downscale = iw > virt_w || ih > virt_h;
+    let rgb = &st.img.rgb;
 
     if downscale {
-        // Area-averaging box filter for smooth, anti-aliased photo downscaling
-        let rgb = &st.img.rgb;
-        for dy in 0..dst_h {
-            let sy0 = (dy * ih) / dst_h;
-            let sy1 = (((dy + 1) * ih) / dst_h).max(sy0 + 1).min(ih);
-            for dx in 0..dst_w {
-                let sx0 = (dx * iw) / dst_w;
-                let sx1 = (((dx + 1) * iw) / dst_w).max(sx0 + 1).min(iw);
+        // Area-averaging box filter for smooth, anti-aliased photo downscaling at any zoom level
+        for dy in 0..draw_h {
+            let vy = vy0 + dy;
+            let sy0 = ((vy * ih) / virt_h).min(ih - 1);
+            let sy1 = (((vy + 1) * ih) / virt_h).max(sy0 + 1).min(ih);
+            for dx in 0..draw_w {
+                let vx = vx0 + dx;
+                let sx0 = ((vx * iw) / virt_w).min(iw - 1);
+                let sx1 = (((vx + 1) * iw) / virt_w).max(sx0 + 1).min(iw);
                 let mut r_sum = 0u32;
                 let mut g_sum = 0u32;
                 let mut b_sum = 0u32;
@@ -390,20 +478,16 @@ fn render(f: &mut Framebuffer, st: &ViewerState, fb_w: usize, fb_h: usize) {
             }
         }
     } else {
-        // Crisp nearest-neighbor for 1:1 mode and pixel-art upscaling
-        for dy in 0..dst_h {
-            let sy = if st.fit_mode { (dy * ih) / dst_h } else { dy };
+        // Nearest-neighbor when zoomed in past 1:1 native pixel resolution
+        for dy in 0..draw_h {
+            let vy = vy0 + dy;
+            let sy = ((vy * ih) / virt_h).min(ih - 1);
             let row_off = sy * iw * 3;
-            for dx in 0..dst_w {
-                let sx = if st.fit_mode { (dx * iw) / dst_w } else { dx };
+            for dx in 0..draw_w {
+                let vx = vx0 + dx;
+                let sx = ((vx * iw) / virt_w).min(iw - 1);
                 let p = row_off + sx * 3;
-                f.put_pixel(
-                    ox + dx,
-                    oy + dy,
-                    st.img.rgb[p],
-                    st.img.rgb[p + 1],
-                    st.img.rgb[p + 2],
-                );
+                f.put_pixel(ox + dx, oy + dy, rgb[p], rgb[p + 1], rgb[p + 2]);
             }
         }
     }
