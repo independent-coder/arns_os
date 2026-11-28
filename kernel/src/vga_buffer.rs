@@ -5,8 +5,10 @@ use x86_64::instructions::interrupts;
 
 use crate::fb;
 
-const BUFFER_HEIGHT: usize = 25;
-const BUFFER_WIDTH: usize = 80;
+const MAX_ROWS: usize = 64;
+const MAX_COLS: usize = 160;
+const CELL_W: usize = 8;
+const CELL_H: usize = 12;
 
 #[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,44 +71,40 @@ impl ScreenChar {
     }
 }
 
-fn render_cell(row: usize, col: usize, ch: ScreenChar, underline_cursor: bool) {
+#[inline]
+fn grid_dims() -> (usize, usize) {
     let (fb_w, fb_h) = fb::dimensions();
     if fb_w == 0 || fb_h == 0 {
-        return;
+        return (80, 25);
     }
-    let scale_x = (fb_w / (BUFFER_WIDTH * 8)).max(1);
-    let scale_y = (fb_h / (BUFFER_HEIGHT * 12)).max(1);
-    let scale = scale_x.min(scale_y);
-    let cell_w = 8 * scale;
-    let cell_h = 12 * scale;
-    let ox = (fb_w.saturating_sub(BUFFER_WIDTH * cell_w)) / 2;
-    let oy = 8;
+    let cols = (fb_w / CELL_W).clamp(40, MAX_COLS);
+    let rows = (fb_h / CELL_H).clamp(20, MAX_ROWS);
+    (cols, rows)
+}
 
-    let px = ox + col * cell_w;
-    let py = oy + row * cell_h;
+fn render_cell(row: usize, col: usize, ch: ScreenChar, underline_cursor: bool) {
+    let px = col * CELL_W;
+    let py = row * CELL_H;
     let (fr, fg, fb_c) = color_to_rgb(ch.fg);
     let (br, bg, bb) = color_to_rgb(ch.bg);
     let glyph = BASIC_FONTS.get(ch.ascii_character as char).unwrap_or([0; 8]);
 
     fb::with_fb(|f| {
-        // Fill cell background
-        f.fill_rect(px, py, cell_w, cell_h, br, bg, bb);
-        // Draw 8x8 glyph with 1:1 square pixels, vertically centered in cell
+        f.fill_rect(px, py, CELL_W, CELL_H, br, bg, bb);
         for gy in 0..8usize {
             let bits = glyph[gy];
             if bits == 0 {
                 continue;
             }
-            let y0 = py + (gy + 2) * scale;
+            let y0 = py + gy + 2;
             for gx in 0..8usize {
                 if (bits & (1 << gx)) != 0 {
-                    f.fill_rect(px + gx * scale, y0, scale, scale, fr, fg, fb_c);
+                    f.put_pixel(px + gx, y0, fr, fg, fb_c);
                 }
             }
         }
         if underline_cursor {
-            let ch_h = scale.max(2).min(cell_h);
-            f.fill_rect(px, py + cell_h - ch_h, cell_w, ch_h, 255, 255, 255);
+            f.fill_rect(px, py + CELL_H - 2, CELL_W, 2, 255, 255, 255);
         }
     });
 }
@@ -119,7 +117,7 @@ pub struct Writer {
     cursor_visible: bool,
     cursor_row: usize,
     cursor_col: usize,
-    cells: [[ScreenChar; BUFFER_WIDTH]; BUFFER_HEIGHT],
+    cells: [[ScreenChar; MAX_COLS]; MAX_ROWS],
 }
 
 impl Writer {
@@ -130,13 +128,14 @@ impl Writer {
 
     pub fn clear_screen(&mut self) {
         fb::clear(0, 0, 0);
+        let (cols, rows) = grid_dims();
         let blank = ScreenChar {
             ascii_character: b' ',
             fg: self.fg,
             bg: self.bg,
         };
-        for r in 0..BUFFER_HEIGHT {
-            for c in 0..BUFFER_WIDTH {
+        for r in 0..rows {
+            for c in 0..cols {
                 self.cells[r][c] = blank;
             }
         }
@@ -150,17 +149,19 @@ impl Writer {
 
     fn erase_old_cursor(&mut self) {
         if self.cursor_visible {
-            let r = self.cursor_row.min(BUFFER_HEIGHT - 1);
-            let c = self.cursor_col.min(BUFFER_WIDTH - 1);
+            let (cols, rows) = grid_dims();
+            let r = self.cursor_row.min(rows - 1);
+            let c = self.cursor_col.min(cols - 1);
             render_cell(r, c, self.cells[r][c], false);
         }
     }
 
     fn update_cursor(&mut self) {
+        let (cols, rows) = grid_dims();
         self.erase_old_cursor();
         self.cursor_visible = true;
-        self.cursor_row = self.row.min(BUFFER_HEIGHT - 1);
-        self.cursor_col = self.col.min(BUFFER_WIDTH - 1);
+        self.cursor_row = self.row.min(rows - 1);
+        self.cursor_col = self.col.min(cols - 1);
         render_cell(
             self.cursor_row,
             self.cursor_col,
@@ -176,11 +177,12 @@ impl Writer {
     }
 
     fn write_byte_no_cursor(&mut self, byte: u8) {
+        let (cols, _) = grid_dims();
         match byte {
             b'\n' => self.new_line_no_cursor(),
             0x08 => self.backspace_no_cursor(),
             byte => {
-                if self.col >= BUFFER_WIDTH {
+                if self.col >= cols {
                     self.new_line_no_cursor();
                 }
                 let ch = ScreenChar {
@@ -207,11 +209,12 @@ impl Writer {
     }
 
     fn new_line_no_cursor(&mut self) {
+        let (cols, rows) = grid_dims();
         self.col = 0;
-        if self.row < BUFFER_HEIGHT - 1 {
+        if self.row < rows - 1 {
             self.row += 1;
         } else {
-            for r in 1..BUFFER_HEIGHT {
+            for r in 1..rows {
                 self.cells[r - 1] = self.cells[r];
             }
             let blank = ScreenChar {
@@ -219,10 +222,9 @@ impl Writer {
                 fg: self.fg,
                 bg: self.bg,
             };
-            self.cells[BUFFER_HEIGHT - 1] = [blank; BUFFER_WIDTH];
-            // Redraw all cells after scroll
-            for r in 0..BUFFER_HEIGHT {
-                for c in 0..BUFFER_WIDTH {
+            self.cells[rows - 1] = [blank; MAX_COLS];
+            for r in 0..rows {
+                for c in 0..cols {
                     render_cell(r, c, self.cells[r][c], false);
                 }
             }
@@ -258,7 +260,7 @@ pub static WRITER: Mutex<Writer> = Mutex::new(Writer {
     cursor_visible: false,
     cursor_row: 0,
     cursor_col: 0,
-    cells: [[ScreenChar::blank(); BUFFER_WIDTH]; BUFFER_HEIGHT],
+    cells: [[ScreenChar::blank(); MAX_COLS]; MAX_ROWS],
 });
 
 pub fn clear_screen() {
@@ -280,7 +282,8 @@ pub fn clear_color() {
 }
 
 pub fn write_char_at(row: usize, col: usize, byte: u8, fg: Color, bg: Color) {
-    if row >= BUFFER_HEIGHT || col >= BUFFER_WIDTH {
+    let (cols, rows) = grid_dims();
+    if row >= rows || col >= cols {
         return;
     }
     interrupts::without_interrupts(|| {
@@ -305,12 +308,13 @@ pub fn hide_cursor() {
 }
 
 pub fn set_cursor(row: usize, col: usize) {
+    let (cols, rows) = grid_dims();
     interrupts::without_interrupts(|| {
         let mut w = WRITER.lock();
         w.erase_old_cursor();
         w.cursor_visible = true;
-        w.cursor_row = row.min(BUFFER_HEIGHT - 1);
-        w.cursor_col = col.min(BUFFER_WIDTH - 1);
+        w.cursor_row = row.min(rows - 1);
+        w.cursor_col = col.min(cols - 1);
         render_cell(
             w.cursor_row,
             w.cursor_col,
@@ -321,6 +325,7 @@ pub fn set_cursor(row: usize, col: usize) {
 }
 
 pub fn redraw_input(start_col: usize, text: &[u8], cursor: usize, prev_len: usize) {
+    let (cols, _) = grid_dims();
     interrupts::without_interrupts(|| {
         let mut w = WRITER.lock();
         w.erase_old_cursor();
@@ -329,7 +334,7 @@ pub fn redraw_input(start_col: usize, text: &[u8], cursor: usize, prev_len: usiz
         let bg = w.bg;
 
         for (i, &b) in text.iter().enumerate() {
-            if start_col + i < BUFFER_WIDTH {
+            if start_col + i < cols {
                 let ch = ScreenChar {
                     ascii_character: b,
                     fg,
@@ -341,7 +346,7 @@ pub fn redraw_input(start_col: usize, text: &[u8], cursor: usize, prev_len: usiz
         }
 
         for i in text.len()..prev_len {
-            if start_col + i < BUFFER_WIDTH {
+            if start_col + i < cols {
                 let blank = ScreenChar {
                     ascii_character: b' ',
                     fg,
@@ -352,7 +357,7 @@ pub fn redraw_input(start_col: usize, text: &[u8], cursor: usize, prev_len: usiz
             }
         }
 
-        w.col = (start_col + cursor).min(BUFFER_WIDTH - 1);
+        w.col = (start_col + cursor).min(cols - 1);
         w.update_cursor();
     });
 }
