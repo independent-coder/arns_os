@@ -392,7 +392,7 @@ fn execute(line: &str) {
                 println!("  set K=V / env   - Set or list env vars (unset K)");
                 println!("  history         - Show command history (Tab completes)");
                 println!("  color <name>    - white, cyan, green, yellow, red, pink");
-                println!("  scale <1|2>     - Set console text scale (1=fine HD, 2=large)");
+                println!("  scale <1|1.5|2> - Set console text scale");
                 println!("  calc <expr>     - Evaluate math (e.g. calc 2^10 + 42)");
                 println!("  crunch <mode>   - pi, factor, primes, fib, collatz");
                 println!("  graph <expr>    - Plot f(x) in Mode 13h");
@@ -539,20 +539,25 @@ fn execute(line: &str) {
         }
         "scale" => match arg {
             "1" => {
-                vga_buffer::set_scale(1);
+                vga_buffer::set_scale_half(2);
                 let (c, r) = vga_buffer::dims();
                 println!("Console scale set to 1 ({}x{}).", c, r);
             }
+            "1.5" => {
+                vga_buffer::set_scale_half(3);
+                let (c, r) = vga_buffer::dims();
+                println!("Console scale set to 1.5 ({}x{}).", c, r);
+            }
             "2" => {
-                vga_buffer::set_scale(2);
+                vga_buffer::set_scale_half(4);
                 let (c, r) = vga_buffer::dims();
                 println!("Console scale set to 2 ({}x{}).", c, r);
             }
             _ => {
                 let (c, r) = vga_buffer::dims();
                 println!(
-                    "Current scale: {} ({}x{}). Usage: scale <1|2>",
-                    vga_buffer::get_scale(),
+                    "Current scale: {} ({}x{}). Usage: scale <1|1.5|2>",
+                    vga_buffer::get_scale_str(),
                     c,
                     r
                 );
@@ -794,10 +799,10 @@ fn execute(line: &str) {
 
 fn read_cpu_brand() -> String {
     let mut bytes = [0u8; 48];
-    let max_ext = unsafe { core::arch::x86_64::__cpuid(0x8000_0000).eax };
+    let max_ext = core::arch::x86_64::__cpuid(0x8000_0000).eax;
     if max_ext >= 0x8000_0004 {
         for (i, leaf) in [0x8000_0002u32, 0x8000_0003, 0x8000_0004].iter().enumerate() {
-            let r = unsafe { core::arch::x86_64::__cpuid(*leaf) };
+            let r = core::arch::x86_64::__cpuid(*leaf);
             let off = i * 16;
             bytes[off..off + 4].copy_from_slice(&r.eax.to_le_bytes());
             bytes[off + 4..off + 8].copy_from_slice(&r.ebx.to_le_bytes());

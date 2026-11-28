@@ -11,15 +11,20 @@ const MAX_COLS: usize = 160;
 const BASE_CELL_W: usize = 8;
 const BASE_CELL_H: usize = 12;
 
-static TEXT_SCALE: AtomicUsize = AtomicUsize::new(1);
+// Stored in half-units: 2 = 1.0x (8x12), 3 = 1.5x (12x18), 4 = 2.0x (16x24)
+static TEXT_SCALE_HALF: AtomicUsize = AtomicUsize::new(2);
 
-pub fn get_scale() -> usize {
-    TEXT_SCALE.load(Ordering::Relaxed)
+pub fn get_scale_str() -> &'static str {
+    match TEXT_SCALE_HALF.load(Ordering::Relaxed) {
+        3 => "1.5",
+        4 => "2",
+        _ => "1",
+    }
 }
 
-pub fn set_scale(scale: usize) {
-    let s = scale.clamp(1, 2);
-    TEXT_SCALE.store(s, Ordering::Relaxed);
+pub fn set_scale_half(half_units: usize) {
+    let s = half_units.clamp(2, 4);
+    TEXT_SCALE_HALF.store(s, Ordering::Relaxed);
     clear_screen();
 }
 
@@ -95,16 +100,18 @@ fn grid_dims() -> (usize, usize) {
     if fb_w == 0 || fb_h == 0 {
         return (80, 25);
     }
-    let s = TEXT_SCALE.load(Ordering::Relaxed);
-    let cols = (fb_w / (BASE_CELL_W * s)).clamp(40, MAX_COLS);
-    let rows = (fb_h / (BASE_CELL_H * s)).clamp(20, MAX_ROWS);
+    let sh = TEXT_SCALE_HALF.load(Ordering::Relaxed);
+    let cell_w = (BASE_CELL_W * sh) / 2;
+    let cell_h = (BASE_CELL_H * sh) / 2;
+    let cols = (fb_w / cell_w).clamp(40, MAX_COLS);
+    let rows = (fb_h / cell_h).clamp(20, MAX_ROWS);
     (cols, rows)
 }
 
 fn render_cell(row: usize, col: usize, ch: ScreenChar, underline_cursor: bool) {
-    let s = TEXT_SCALE.load(Ordering::Relaxed);
-    let cell_w = BASE_CELL_W * s;
-    let cell_h = BASE_CELL_H * s;
+    let sh = TEXT_SCALE_HALF.load(Ordering::Relaxed);
+    let cell_w = (BASE_CELL_W * sh) / 2;
+    let cell_h = (BASE_CELL_H * sh) / 2;
     let px = col * cell_w;
     let py = row * cell_h;
     let (fr, fg, fb_c) = color_to_rgb(ch.fg);
@@ -118,24 +125,29 @@ fn render_cell(row: usize, col: usize, ch: ScreenChar, underline_cursor: bool) {
             if bits == 0 {
                 continue;
             }
-            let y0 = py + (gy + 2) * s;
+            let y0 = py + ((gy + 2) * sh) / 2;
+            let y1 = py + ((gy + 3) * sh) / 2;
+            let gh = (y1 - y0).max(1);
             for gx in 0..8usize {
                 if (bits & (1 << gx)) != 0 {
-                    if s == 1 {
-                        f.put_pixel(px + gx, y0, fr, fg, fb_c);
+                    let x0 = px + (gx * sh) / 2;
+                    let x1 = px + ((gx + 1) * sh) / 2;
+                    let gw = (x1 - x0).max(1);
+                    if gw == 1 && gh == 1 {
+                        f.put_pixel(x0, y0, fr, fg, fb_c);
                     } else {
-                        f.fill_rect(px + gx * s, y0, s, s, fr, fg, fb_c);
+                        f.fill_rect(x0, y0, gw, gh, fr, fg, fb_c);
                     }
                 }
             }
         }
         if underline_cursor {
-            f.fill_rect(px, py + cell_h - 2 * s, cell_w, 2 * s, 255, 255, 255);
+            let ch_h = sh.max(2);
+            f.fill_rect(px, py + cell_h - ch_h, cell_w, ch_h, 255, 255, 255);
         }
         f.present_rect(px, py, cell_w, cell_h);
     });
 }
-
 pub struct Writer {
     row: usize,
     col: usize,
