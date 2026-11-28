@@ -24,6 +24,7 @@ struct EditorState {
     scroll_x: usize,
     scroll_y: usize,
     modified: bool,
+    confirm_quit: bool,
     status_msg: Option<String>,
     dirty: bool,
 }
@@ -46,6 +47,7 @@ impl EditorState {
         self.scroll_x = 0;
         self.scroll_y = 0;
         self.modified = false;
+        self.confirm_quit = false;
         self.status_msg = None;
         self.dirty = true;
     }
@@ -61,6 +63,7 @@ impl EditorState {
         let bytes = out.as_bytes();
         crate::ramfs::write(&self.filename, bytes);
         self.modified = false;
+        self.confirm_quit = false;
         self.status_msg = Some(format!("Saved '{}' ({} bytes)", self.filename, bytes.len()));
         self.dirty = true;
     }
@@ -165,6 +168,7 @@ static STATE: Mutex<EditorState> = Mutex::new(EditorState {
     scroll_x: 0,
     scroll_y: 0,
     modified: false,
+    confirm_quit: false,
     status_msg: None,
     dirty: false,
 });
@@ -210,9 +214,24 @@ pub fn handle_key(key: DecodedKey) {
 
     match key {
         DecodedKey::Unicode('\x1b') | DecodedKey::RawKey(KeyCode::Escape) => {
+            if state.modified && !state.confirm_quit {
+                state.confirm_quit = true;
+                state.status_msg = Some(String::from(
+                    "Unsaved changes! F2: Save | Esc again: Discard & Quit",
+                ));
+                state.render();
+                return;
+            }
             ACTIVE.store(false, Ordering::Relaxed);
             return;
         }
+        _ => {
+            state.confirm_quit = false;
+        }
+    }
+
+    match key {
+        DecodedKey::Unicode('\x1b') | DecodedKey::RawKey(KeyCode::Escape) => return,
         DecodedKey::RawKey(KeyCode::F2) => {
             state.save();
             return;
