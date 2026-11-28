@@ -222,10 +222,88 @@ pub fn hlt_loop() -> ! {
 
 #[panic_handler]
 fn panic(info: &PanicInfo) -> ! {
-    if vga_gfx::is_mode_13h() {
-        vga_gfx::exit_mode_13h();
+    x86_64::instructions::interrupts::disable();
+
+    // Dramatic PC speaker flatline beep
+    sound::start_tone(220);
+
+    let (fb_w, fb_h) = fb::dimensions();
+    if fb_w > 0 && fb_h > 0 {
+        let msg = alloc::format!("{}", info);
+        let secs = interrupts::ticks() / interrupts::TIMER_HZ;
+        let (used, _, total) = allocator::stats();
+
+        fb::with_fb(|f| {
+            // Classic HD BSOD royal blue background
+            f.clear(12, 62, 152);
+            f.fill_rect(0, 0, fb_w, 6, 255, 80, 90);
+            f.fill_rect(0, fb_h.saturating_sub(6), fb_w, 6, 255, 80, 90);
+
+            let ox = 48usize;
+            f.draw_str_8x8(ox, 44, ":(", 255, 255, 255, 6);
+            f.draw_str_8x8(ox, 112, "ARNS_OS RAN INTO A KERNEL PANIC", 255, 255, 255, 2);
+            f.draw_str_8x8(
+                ox,
+                142,
+                "A fatal error occurred and the kernel has been halted to protect your system.",
+                200,
+                225,
+                255,
+                1,
+            );
+
+            // Error box
+            let box_w = fb_w.saturating_sub(ox * 2);
+            let box_y = 172usize;
+            let box_h = 120usize;
+            f.fill_rect(ox, box_y, box_w, box_h, 8, 40, 104);
+            f.draw_rect_outline(ox, box_y, box_w, box_h, 120, 190, 255);
+
+            // Wrap panic message across lines inside the box
+            let max_chars = (box_w.saturating_sub(24)) / 8;
+            let mut row = 0usize;
+            let bytes = msg.as_bytes();
+            let mut pos = 0usize;
+            while pos < bytes.len() && row < 6 {
+                let end = (pos + max_chars).min(bytes.len());
+                if let Ok(slice) = core::str::from_utf8(&bytes[pos..end]) {
+                    f.draw_str_8x8(ox + 12, box_y + 14 + row * 16, slice, 255, 230, 120, 1);
+                }
+                pos = end;
+                row += 1;
+            }
+
+            let stats = alloc::format!(
+                "Uptime: {}s  |  Heap: {} / {} KiB  |  Resolution: {}x{} 32bpp",
+                secs,
+                used / 1024,
+                total / 1024,
+                fb_w,
+                fb_h
+            );
+            f.draw_str_8x8(ox, box_y + box_h + 24, &stats, 180, 220, 255, 1);
+            f.draw_str_8x8(
+                ox,
+                fb_h.saturating_sub(40),
+                "SYSTEM HALTED - Press Reset or close QEMU to reboot.",
+                255,
+                255,
+                255,
+                1,
+            );
+        });
+    } else {
+        vga_buffer::set_color(Color::LightRed, Color::Black);
+        println!("\nKERNEL PANIC: {}", info);
     }
-    vga_buffer::set_color(Color::LightRed, Color::Black);
-    println!("\nKERNEL PANIC: {}", info);
-    hlt_loop();
+
+    // Brief delay then silence speaker so it doesn't buzz forever
+    for _ in 0..40_000_000u32 {
+        core::hint::spin_loop();
+    }
+    sound::stop_tone();
+
+    loop {
+        x86_64::instructions::hlt();
+    }
 }

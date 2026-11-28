@@ -408,6 +408,7 @@ fn execute(line: &str) {
                 println!("  append <f> <t>  - Append text to file");
                 println!("  rm <f>          - Delete a file");
                 println!("  edit <f>        - Full-screen editor (F2 save, Esc quit)");
+                println!("  mkfile <f> <kb> - Create a <kb> KiB file in RAMFS");
             }
             "gfx" => {
                 vga_buffer::set_color(Color::Yellow, Color::Black);
@@ -445,7 +446,7 @@ fn execute(line: &str) {
                 vga_buffer::set_color(Color::Yellow, Color::Black);
                 print!("  files : ");
                 vga_buffer::clear_color();
-                println!("ls cat touch write append rm edit");
+                println!("ls cat touch write append rm edit mkfile");
                 vga_buffer::set_color(Color::Yellow, Color::Black);
                 print!("  gfx   : ");
                 vga_buffer::clear_color();
@@ -532,6 +533,22 @@ fn execute(line: &str) {
         }
         "fetch" => {
             print_fetch();
+        }
+        "panic" => {
+            panic!("Manual kernel panic triggered by user!");
+        }
+        "mkfile" => {
+            let mut parts = arg.split_whitespace();
+            let name = parts.next().unwrap_or("");
+            let kb = parts.next().and_then(|s| s.parse::<usize>().ok());
+            match (name.is_empty(), kb) {
+                (false, Some(k)) => {
+                    let data = alloc::vec![b'A'; k * 1024];
+                    crate::ramfs::write(name, &data);
+                    println!("Created '{}' ({} KiB) in RAMFS.", name, k);
+                }
+                _ => println!("Usage: mkfile <filename> <size_in_kb>"),
+            }
         }
         "fps" => {
             let on = crate::vga_gfx::toggle_fps();
