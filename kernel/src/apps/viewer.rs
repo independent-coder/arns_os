@@ -356,28 +356,55 @@ fn render(f: &mut Framebuffer, st: &ViewerState, fb_w: usize, fb_h: usize) {
 
     let ox = (view_w - dst_w) / 2;
     let oy = HUD_H + (view_h - dst_h) / 2;
+    let downscale = st.fit_mode && (iw > dst_w || ih > dst_h);
 
-    for dy in 0..dst_h {
-        let sy = if st.fit_mode {
-            (dy * ih) / dst_h
-        } else {
-            dy
-        };
-        let row_off = sy * iw * 3;
-        for dx in 0..dst_w {
-            let sx = if st.fit_mode {
-                (dx * iw) / dst_w
-            } else {
-                dx
-            };
-            let p = row_off + sx * 3;
-            f.put_pixel(
-                ox + dx,
-                oy + dy,
-                st.img.rgb[p],
-                st.img.rgb[p + 1],
-                st.img.rgb[p + 2],
-            );
+    if downscale {
+        // Area-averaging box filter for smooth, anti-aliased photo downscaling
+        let rgb = &st.img.rgb;
+        for dy in 0..dst_h {
+            let sy0 = (dy * ih) / dst_h;
+            let sy1 = (((dy + 1) * ih) / dst_h).max(sy0 + 1).min(ih);
+            for dx in 0..dst_w {
+                let sx0 = (dx * iw) / dst_w;
+                let sx1 = (((dx + 1) * iw) / dst_w).max(sx0 + 1).min(iw);
+                let mut r_sum = 0u32;
+                let mut g_sum = 0u32;
+                let mut b_sum = 0u32;
+                let count = ((sy1 - sy0) * (sx1 - sx0)) as u32;
+                for sy in sy0..sy1 {
+                    let row_off = sy * iw * 3;
+                    for sx in sx0..sx1 {
+                        let p = row_off + sx * 3;
+                        r_sum += rgb[p] as u32;
+                        g_sum += rgb[p + 1] as u32;
+                        b_sum += rgb[p + 2] as u32;
+                    }
+                }
+                f.put_pixel(
+                    ox + dx,
+                    oy + dy,
+                    (r_sum / count) as u8,
+                    (g_sum / count) as u8,
+                    (b_sum / count) as u8,
+                );
+            }
+        }
+    } else {
+        // Crisp nearest-neighbor for 1:1 mode and pixel-art upscaling
+        for dy in 0..dst_h {
+            let sy = if st.fit_mode { (dy * ih) / dst_h } else { dy };
+            let row_off = sy * iw * 3;
+            for dx in 0..dst_w {
+                let sx = if st.fit_mode { (dx * iw) / dst_w } else { dx };
+                let p = row_off + sx * 3;
+                f.put_pixel(
+                    ox + dx,
+                    oy + dy,
+                    st.img.rgb[p],
+                    st.img.rgb[p + 1],
+                    st.img.rgb[p + 2],
+                );
+            }
         }
     }
 
