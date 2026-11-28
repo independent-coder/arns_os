@@ -14,9 +14,9 @@ const BUFFER_SIZE: usize = 150; // Fits HD console width comfortably
 
 const COMMANDS: &[&str] = &[
     "about", "append", "beep", "bench", "breakout", "calc", "cat", "clear", "color", "cpuid", "crunch",
-    "date", "echo", "edit", "env", "fetch", "fire", "fps", "gfx", "graph", "help", "history", "ls", "lsblk", "lspci", "mandel",
-    "matrix", "mem", "mkfile", "mute", "paint", "panic", "piano", "raycast", "reboot", "rm", "run", "sand", "scale", "set", "snake", "sound",
-    "splash", "sync", "time", "touch", "unset", "unzip", "uptime", "wm", "write", "zip",
+    "date", "dhcp", "echo", "edit", "env", "fetch", "fire", "fps", "gfx", "graph", "help", "history", "httpget", "ls", "lsblk", "lspci", "mandel",
+    "matrix", "mem", "mkfile", "mute", "net", "nslookup", "paint", "panic", "piano", "ping", "raycast", "reboot", "rm", "run", "sand", "scale", "set", "snake", "sound",
+    "splash", "sync", "time", "touch", "unset", "unzip", "uptime", "view", "wm", "write", "zip",
 ];
 
 use core::sync::atomic::{AtomicBool, Ordering};
@@ -378,6 +378,11 @@ fn execute(line: &str) {
                 println!("  cpuid           - Show CPU vendor, brand & features");
                 println!("  lspci           - Scan and list PCI devices");
                 println!("  lsblk           - List AHCI SATA & ATA storage devices");
+                println!("  net             - Show Ethernet NIC, IP, Gateway, DNS & ARP cache");
+                println!("  ping <ip|host>  - Send ICMP Echo Requests (ARP + DNS + IPv4)");
+                println!("  nslookup <host> - Resolve domain name via UDP DNS (port 53)");
+                println!("  dhcp            - Request IP/GW/DNS from router via DHCP");
+                println!("  httpget <h> [p] - Fetch HTTP/1.0 page via TCP (opt: save file)");
                 println!("  bench           - Run CPU & RAM cycle benchmarks");
                 println!("  mem             - Show kernel heap usage");
                 println!("  uptime          - Show time since boot");
@@ -427,6 +432,7 @@ fn execute(line: &str) {
                 println!("  mandel          - Interactive HD 32-bit Mandelbrot fractal");
                 println!("  fps             - Toggle FPS counter overlay in GFX apps");
                 println!("  paint [file]    - ArnsPaint HD (.iaz ArnsZip + .bmp export)");
+                println!("  view <file>     - ArnsView HD image viewer (PNG/JPEG/BMP/IAZ/PPM)");
             }
             "games" => {
                 vga_buffer::set_color(Color::Yellow, Color::Black);
@@ -444,7 +450,7 @@ fn execute(line: &str) {
                 vga_buffer::set_color(Color::Yellow, Color::Black);
                 print!("  sys   : ");
                 vga_buffer::clear_color();
-                println!("about fetch cpuid lspci lsblk bench mem uptime date time beep sound mute clear splash reboot");
+                println!("about fetch cpuid lspci lsblk net dhcp ping nslookup httpget bench mem uptime date time beep sound mute clear splash reboot");
                 vga_buffer::set_color(Color::Yellow, Color::Black);
                 print!("  shell : ");
                 vga_buffer::clear_color();
@@ -456,7 +462,7 @@ fn execute(line: &str) {
                 vga_buffer::set_color(Color::Yellow, Color::Black);
                 print!("  gfx   : ");
                 vga_buffer::clear_color();
-                println!("matrix fire gfx graph wm mandel paint fps");
+                println!("matrix fire gfx graph wm mandel paint view fps");
                 vga_buffer::set_color(Color::Yellow, Color::Black);
                 print!("  games : ");
                 vga_buffer::clear_color();
@@ -501,7 +507,7 @@ fn execute(line: &str) {
         }
         "about" => {
             let (fb_w, fb_h) = crate::fb::dimensions();
-            println!("ArnsOS v0.4 - 64-bit freestanding Rust kernel");
+            println!("ArnsOS v0.5 - 64-bit freestanding Rust kernel");
             println!(
                 "Arch: x86_64 | Video: HD {}x{} 32bpp | Input: PS/2 KB+Mouse",
                 fb_w, fb_h
@@ -530,6 +536,13 @@ fn execute(line: &str) {
         }
         "wm" => {
             crate::wm::start();
+        }
+        "view" => {
+            if arg.is_empty() {
+                println!("Usage: view <file> (supports PNG, JPEG, BMP, IAZ, PPM)");
+            } else {
+                crate::viewer::start(arg);
+            }
         }
         "mandel" => {
             crate::mandel::start();
@@ -725,6 +738,41 @@ fn execute(line: &str) {
             }
             if crate::ata::probe_slave() {
                 println!("  ata0  (slave  )  PIO    legacy ATA slave present");
+            }
+        }
+        "net" | "ifconfig" => {
+            crate::net::print_info();
+        }
+        "dhcp" => {
+            crate::net::dhcp();
+        }
+        "httpget" => {
+            let mut parts = arg.split_whitespace();
+            let host = parts.next().unwrap_or("");
+            let path = parts.next().unwrap_or("/");
+            let save = parts.next();
+            if host.is_empty() {
+                println!("Usage: httpget <host> [path] [save_file]");
+                println!("  e.g. httpget example.com / page.html");
+            } else {
+                crate::net::http_get(host, path, save);
+            }
+        }
+        "ping" => {
+            if arg.is_empty() {
+                println!("Usage: ping <ip|hostname> (e.g. ping 10.0.2.2 or ping google.com)");
+            } else {
+                crate::net::ping(arg);
+            }
+        }
+        "nslookup" => {
+            if arg.is_empty() {
+                println!("Usage: nslookup <domain> (e.g. nslookup google.com)");
+            } else {
+                match crate::net::dns_resolve(arg) {
+                    Some(ip) => println!("{} -> {}.{}.{}.{}", arg, ip[0], ip[1], ip[2], ip[3]),
+                    None => println!("DNS lookup failed for '{}'.", arg),
+                }
             }
         }
         "bench" => {
@@ -975,7 +1023,7 @@ fn print_fetch() {
     let files = crate::ramfs::list().len();
 
     let info: [(&str, String); 6] = [
-        ("OS     ", alloc::format!("ArnsOS v0.4 (x86_64 Rust)")),
+        ("OS     ", alloc::format!("ArnsOS v0.5 (x86_64 Rust)")),
         ("CPU    ", cpu),
         ("Video  ", alloc::format!("HD {}x{} 32bpp (Double-Buffered)", fb_w, fb_h)),
         ("Memory ", alloc::format!("{} / {} KiB Heap", used / 1024, total / 1024)),

@@ -225,6 +225,8 @@ pub fn process_keyboard_events() {
                     crate::breakout::handle_key(key);
                 } else if crate::paint::is_active() {
                     crate::paint::handle_key(key);
+                } else if crate::viewer::is_active() {
+                    crate::viewer::handle_key(key);
                 } else {
                     crate::shell::handle_key(key);
                 }

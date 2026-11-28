@@ -33,6 +33,7 @@ fn main() {
         .arg("-drive")
         .arg(format!("id=arnsdisk,file={},format=raw,if=none", DISK_IMG))
         .args([
+            "-m", "256M",
             "-device", "ide-hd,drive=arnsdisk,bus=ahci.0",
             "-audiodev", "sdl,id=snd0",
             "-machine", "pcspk-audiodev=snd0",

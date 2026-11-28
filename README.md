@@ -1,4 +1,4 @@
-# ArnsOS v0.4
+# ArnsOS v0.5
 
 A freestanding 64-bit (`x86_64`) operating system written **100% in Rust**, booting on both **QEMU** and **real bare-metal hardware** via `bootloader 0.11` with a **100% native 32-bit HD double-buffered framebuffer**.
 
@@ -9,8 +9,9 @@ A freestanding 64-bit (`x86_64`) operating system written **100% in Rust**, boot
 - **Kernel & Hardware**
   - Freestanding `#![no_std]` `x86_64` Rust kernel (`bootloader_api 0.11`) with PII-free builds (`strip = "debuginfo"` + dynamic `--remap-path-prefix`)
   - **100% native 32-bit RGB/BGR HD linear framebuffer** (`kernel/src/fb.rs`) with full **RAM double-buffering** (zero flicker) and automatic max-resolution detection
-  - **8 MiB kernel heap** (`linked_list_allocator`) + **4-level Paging MMIO mapper & physical DMA frame allocator** (`kernel/src/memory.rs`)
-  - **PCI Bus Scanner** (`kernel/src/pci.rs`, `lspci`) + **100% Rust AHCI SATA DMA driver** (`kernel/src/ahci.rs`, `lsblk`) with `IDENTIFY DEVICE` & LBA48 `READ/WRITE_DMA_EXT`
+  - **32 MiB kernel heap** (`linked_list_allocator`) + **4-level Paging MMIO mapper & physical DMA frame allocator** (`kernel/src/memory.rs`)
+  - **PCI Bus Scanner** (`kernel/src/pci.rs`, `lspci`) + **100% Rust AHCI SATA DMA driver** (`kernel/src/ahci.rs`, `lsblk`) with `IDENTIFY DEVICE` & 4 KiB burst LBA48 `READ/WRITE_DMA_EXT`
+  - **Custom Networking Stack** (`kernel/src/e1000.rs`, `kernel/src/rtl8168.rs`, `kernel/src/net.rs`): Intel e1000 & Realtek RTL8168/8111 Gigabit DMA drivers, Ethernet II, ARP, IPv4, ICMP (`ping`), UDP/DNS (`nslookup`), **DHCP** (`dhcp`), and **TCP + HTTP/1.0** (`httpget`)
   - **8259 PIC + PIT (60 Hz)** with hardware IRQ masking & lock-free PS/2 keyboard scancode ring-buffer
   - **PS/2 Mouse driver (IRQ 12)** + **CMOS Real-Time Clock (RTC)** + **PC Speaker audio**
   - **Psychedelic animated Kernel Panic BSOD** with glitch/plasma animation, 5-note synth alarm, clean filename reporting, and `R` to reboot
@@ -27,6 +28,7 @@ A freestanding 64-bit (`x86_64`) operating system written **100% in Rust**, boot
 - **Window Manager, Games & HD Apps (All Native HD 32-bit)**
   - **`wm`** (`ArnsWM`): native HD window manager with draggable/focusable windows (Launcher, System Monitor, Notes), live RTC/RAM bar, and HD mouse cursor
   - **`paint [file]`** (`ArnsPaint`): HD pixel-art editor with 16 colors, **`.iaz` (Image ArnsZip)** lossless save (`F2`) and **Windows 24-bit `.bmp`** export (`F3`)
+  - **`view <file>`** (`ArnsView`): HD 32-bit image viewer supporting **PNG**, **JPEG**, **BMP**, **IAZ**, and **PPM** (auto-detected via magic bytes, Fit / 1:1 toggle)
   - **`mandel`**: interactive HD Mandelbrot fractal explorer with **128-bit Q4.60** fast mode (`2^50×`) and **Extreme 256-bit Q8.248** mode (`E`, up to `2^230×` zoom, up to `16,384` iterations), 3 RGB palettes, and XOR crosshair cursor
   - **`sand`**: HD Falling Sand physics sandbox (Sand, Water, Stone, Wood, Fire, Steam) with PS/2 mouse controls
   - **`breakout`**: HD Breakout game with PS/2 mouse / keyboard controls, levels, lives, and PC Speaker SFX
@@ -65,8 +67,8 @@ Flash the appropriate `.img` to a USB drive using **Rufus** (DD Image mode) or *
 
 | Category | Commands |
 | :--- | :--- |
-| **System** | `about`, `fetch`, `cpuid`, `lspci`, `lsblk`, `bench`, `mem`, `uptime`, `date`, `time`, `beep`, `sound`, `mute`, `clear`, `splash`, `panic`, `reboot` |
+| **System** | `about`, `fetch`, `cpuid`, `lspci`, `lsblk`, `net`, `dhcp`, `ping`, `nslookup`, `httpget`, `bench`, `mem`, `uptime`, `date`, `time`, `beep`, `sound`, `mute`, `clear`, `splash`, `panic`, `reboot` |
 | **Shell & Math** | `help [cat]`, `echo`, `set`, `unset`, `env`, `history`, `color`, `scale <1\|1.5\|2>`, `calc`, `crunch`, `graph` |
 | **Files & Scripts** | `ls`, `cat`, `touch`, `write`, `append`, `rm`, `mkfile`, `sync`, `zip`, `unzip`, `edit`, `run` |
-| **GFX & WM** | `wm`, `paint`, `mandel`, `matrix`, `fire`, `gfx`, `fps` |
+| **GFX & WM** | `wm`, `paint`, `view`, `mandel`, `matrix`, `fire`, `gfx`, `fps` |
 | **Games** | `sand`, `breakout`, `raycast`, `snake`, `piano` |

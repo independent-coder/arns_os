@@ -4,15 +4,17 @@ version = 4
 
 [[package]]
 name = "arns_os"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "bootloader_api",
  "font8x8",
  "linked_list_allocator",
+ "minipng",
  "pc-keyboard",
  "pic8259",
  "spin",
  "x86_64",
+ "zune-jpeg",
 ]
 
 [[package]]
@@ -62,6 +64,12 @@ checksum = "224399e74b87b5f3557511d98dff8b14089b3dadafcab6bb93eab67d3aace965"
 dependencies = [
  "scopeguard",
 ]
+
+[[package]]
+name = "minipng"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "44aaf824f3dbcc8a4ab8fd66964fed5200a632d5794775a2426e77e3833776a8"
 
 [[package]]
 name = "pc-keyboard"
@@ -125,4 +133,19 @@ dependencies = [
  "const_fn",
  "rustversion",
  "volatile",
+]
+
+[[package]]
+name = "zune-core"
+version = "0.4.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3f423a2c17029964870cfaabb1f13dfab7d092a62a29a89264f4d36990ca414a"
+
+[[package]]
+name = "zune-jpeg"
+version = "0.4.21"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "29ce2c8a9384ad323cf564b67da86e21d3cfdff87908bc1223ed5c99bc792713"
+dependencies = [
+ "zune-core",
 ]

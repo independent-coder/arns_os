@@ -1,6 +1,6 @@
 [package]
 name = "arns_os"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2024"
 license = "Apache-2.0"
 
@@ -12,6 +12,8 @@ pic8259 = "0.11"
 pc-keyboard = "0.7"
 font8x8 = { version = "0.3", default-features = false, features = ["unicode"] }
 linked_list_allocator = "0.10"
+minipng = "0.1"
+zune-jpeg = { version = "0.4", default-features = false }
 
 [profile.dev]
 panic = "abort"

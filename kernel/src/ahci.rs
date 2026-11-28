@@ -379,8 +379,11 @@ pub fn list_drives() -> Vec<AhciDriveInfo> {
         .collect()
 }
 
-/// Read a single 512-byte sector from AHCI drive `drive_idx` at LBA48 `lba`.
-pub fn read_sector(drive_idx: usize, lba: u64, buf: &mut [u8; 512]) -> bool {
+/// Read up to 8 contiguous 512-byte sectors (max 4 KiB) from AHCI drive `drive_idx` in one DMA command.
+pub fn read_sectors(drive_idx: usize, lba: u64, count: usize, buf: &mut [u8]) -> bool {
+    if count == 0 || count > 8 || buf.len() < count * 512 {
+        return false;
+    }
     let mut state = AHCI.lock();
     let Some(drive) = state.drives.get_mut(drive_idx) else {
         return false;
@@ -388,17 +391,20 @@ pub fn read_sector(drive_idx: usize, lba: u64, buf: &mut [u8; 512]) -> bool {
     if drive.is_atapi || drive.ctrl_virt == 0 {
         return false;
     }
-    if !drive.issue_cmd(ATA_CMD_READ_DMA_EXT, lba, 1, false) {
+    if !drive.issue_cmd(ATA_CMD_READ_DMA_EXT, lba, count as u16, false) {
         return false;
     }
     unsafe {
-        core::ptr::copy_nonoverlapping(drive.data_virt as *const u8, buf.as_mut_ptr(), 512);
+        core::ptr::copy_nonoverlapping(drive.data_virt as *const u8, buf.as_mut_ptr(), count * 512);
     }
     true
 }
 
-/// Write a single 512-byte sector to AHCI drive `drive_idx` at LBA48 `lba`.
-pub fn write_sector(drive_idx: usize, lba: u64, buf: &[u8; 512]) -> bool {
+/// Write up to 8 contiguous 512-byte sectors (max 4 KiB) to AHCI drive `drive_idx` in one DMA command.
+pub fn write_sectors(drive_idx: usize, lba: u64, count: usize, buf: &[u8]) -> bool {
+    if count == 0 || count > 8 || buf.len() < count * 512 {
+        return false;
+    }
     let mut state = AHCI.lock();
     let Some(drive) = state.drives.get_mut(drive_idx) else {
         return false;
@@ -407,7 +413,18 @@ pub fn write_sector(drive_idx: usize, lba: u64, buf: &[u8; 512]) -> bool {
         return false;
     }
     unsafe {
-        core::ptr::copy_nonoverlapping(buf.as_ptr(), drive.data_virt as *mut u8, 512);
+        core::ptr::copy_nonoverlapping(buf.as_ptr(), drive.data_virt as *mut u8, count * 512);
     }
-    drive.issue_cmd(ATA_CMD_WRITE_DMA_EXT, lba, 1, true)
+    drive.issue_cmd(ATA_CMD_WRITE_DMA_EXT, lba, count as u16, true)
+}
+
+/// Read a single 512-byte sector from AHCI drive `drive_idx` at LBA48 `lba`.
+pub fn read_sector(drive_idx: usize, lba: u64, buf: &mut [u8; 512]) -> bool {
+    read_sectors(drive_idx, lba, 1, buf)
+}
+
+/// Write a single 512-byte sector to AHCI drive `drive_idx` at LBA48 `lba`.
+#[allow(dead_code)]
+pub fn write_sector(drive_idx: usize, lba: u64, buf: &[u8; 512]) -> bool {
+    write_sectors(drive_idx, lba, 1, buf)
 }

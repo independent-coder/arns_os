@@ -97,12 +97,25 @@ fn load_from_disk(fs: &mut BTreeMap<String, Vec<u8>>) -> bool {
     let sectors = (total_len + 511) / 512;
     let mut raw = vec![0u8; sectors * 512];
     raw[..512].copy_from_slice(&sec0);
-    for s in 1..sectors {
-        let mut buf = [0u8; 512];
-        if !read_sec(backend, s as u32, &mut buf) {
-            return false;
+    let mut s = 1usize;
+    while s < sectors {
+        match backend {
+            DiskBackend::Ahci(idx) => {
+                let chunk = (sectors - s).min(8);
+                if !ahci::read_sectors(idx, s as u64, chunk, &mut raw[s * 512..(s + chunk) * 512]) {
+                    return false;
+                }
+                s += chunk;
+            }
+            _ => {
+                let mut buf = [0u8; 512];
+                if !read_sec(backend, s as u32, &mut buf) {
+                    return false;
+                }
+                raw[s * 512..(s + 1) * 512].copy_from_slice(&buf);
+                s += 1;
+            }
         }
-        raw[s * 512..(s + 1) * 512].copy_from_slice(&buf);
     }
 
     let mut pos = 16usize;
@@ -166,11 +179,24 @@ fn save_to_disk_locked(fs: &BTreeMap<String, Vec<u8>>) -> bool {
     let sectors = (raw.len() + 511) / 512;
     raw.resize(sectors * 512, 0);
 
-    for s in 0..sectors {
-        let mut sec = [0u8; 512];
-        sec.copy_from_slice(&raw[s * 512..(s + 1) * 512]);
-        if !write_sec(backend, s as u32, &sec) {
-            return false;
+    let mut s = 0usize;
+    while s < sectors {
+        match backend {
+            DiskBackend::Ahci(idx) => {
+                let chunk = (sectors - s).min(8);
+                if !ahci::write_sectors(idx, s as u64, chunk, &raw[s * 512..(s + chunk) * 512]) {
+                    return false;
+                }
+                s += chunk;
+            }
+            _ => {
+                let mut sec = [0u8; 512];
+                sec.copy_from_slice(&raw[s * 512..(s + 1) * 512]);
+                if !write_sec(backend, s as u32, &sec) {
+                    return false;
+                }
+                s += 1;
+            }
         }
     }
     true
