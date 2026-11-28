@@ -16,6 +16,19 @@ pub fn init() {
         b"# ArnsScript Demo!\nlet name = \"ArnsOS\"\nprint \"Hello from \" name \"!\"\n\nlet sum = 0\nfor i = 1 to 10\n    let sum = sum + i\nend\nprint \"Sum 1..10 = \" sum\n\nif sum == 55\n    print \"Math works! Playing chime...\"\n    beep 523 80\n    sleep 6\n    beep 659 80\n    sleep 6\n    beep 784 120\nend\n".to_vec(),
     );
     fs.insert(
+        "tax.as".to_string(),
+        b"input qty \"Qty: \"\n\
+input price \"Price: \"\n\n\
+let sousTotal = qty * price\n\
+print \"Sous-Total est: \" sousTotal \"!\"\n\
+sleep 60\n\n\
+input taux \"Taux de Taxes (Decimal): \"\n\n\
+let total = sousTotal + (sousTotal * taux)\n\
+print \"Total est de: \" total \"!\"\n\n\
+print \"Math Check 1: \" qty \"*\" price \" = \" sousTotal\n\
+print \"Math Check 2: \" sousTotal \"+\" \"(\" sousTotal \"*\" taux \")\" \" = \" total \"!\"\n".to_vec(),
+    );
+    fs.insert(
         "script_doc.txt".to_string(),
         b"=== ArnsScript Reference (run <file.as>) ===\n\n\
 # Comments start with #\n\n\
