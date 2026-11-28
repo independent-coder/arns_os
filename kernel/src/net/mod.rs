@@ -86,6 +86,14 @@ pub(crate) fn nic_recv(out: &mut [u8]) -> Option<usize> {
     NIC_DEV.lock().as_mut()?.recv_frame(out)
 }
 
+pub fn summary() -> (&'static str, bool, [u8; 6], [u8; 4], [u8; 4], [u8; 4]) {
+    let name = nic_name();
+    let up = nic_link_up();
+    let mac = nic_mac().unwrap_or([0; 6]);
+    let st = NET.lock();
+    (name, up, mac, st.cfg.ip, st.cfg.gateway, st.cfg.dns)
+}
+
 pub fn parse_ipv4(s: &str) -> Option<[u8; 4]> {
     let mut parts = s.trim().split('.');
     let a = parts.next()?.parse::<u8>().ok()?;

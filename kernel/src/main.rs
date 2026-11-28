@@ -220,12 +220,17 @@ pub fn hlt_loop() -> ! {
                 }
             } else if was_active {
                 was_active = false;
-                if vga_gfx::is_mode_13h() {
-                    vga_gfx::exit_mode_13h();
+                if wm::take_return_to_wm() {
+                    wm::resume();
+                    was_active = true;
                 } else {
-                    vga_buffer::redraw_all();
+                    if vga_gfx::is_mode_13h() {
+                        vga_gfx::exit_mode_13h();
+                    } else {
+                        vga_buffer::redraw_all();
+                    }
+                    shell::print_prompt();
                 }
-                shell::print_prompt();
             }
         }
     }

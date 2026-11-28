@@ -258,6 +258,12 @@ fn decode_auto(data: &[u8]) -> Result<DecodedImage, &'static str> {
     }
 }
 
+/// Decode an image into `(width, height, format_name, rgb888_bytes)` for embedded previews (e.g. ArnsWM 2.0).
+pub fn decode_rgb(data: &[u8]) -> Option<(usize, usize, &'static str, Vec<u8>)> {
+    let img = decode_auto(data).ok()?;
+    Some((img.width, img.height, img.format, img.rgb))
+}
+
 pub fn start_from_bytes(label: &str, data: &[u8]) {
     let img = match decode_auto(data) {
         Ok(i) => i,
