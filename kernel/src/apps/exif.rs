@@ -1,0 +1,798 @@
+use alloc::format;
+use alloc::string::{String, ToString};
+use alloc::vec::Vec;
+
+use crate::vga_buffer::{self, Color};
+use crate::{println, ramfs};
+
+#[derive(Clone, Copy)]
+enum Endian {
+    Little,
+    Big,
+}
+
+impl Endian {
+    fn u16(self, b: &[u8], off: usize) -> Option<u16> {
+        if off + 2 > b.len() {
+            return None;
+        }
+        Some(match self {
+            Endian::Little => u16::from_le_bytes([b[off], b[off + 1]]),
+            Endian::Big => u16::from_be_bytes([b[off], b[off + 1]]),
+        })
+    }
+
+    fn i16(self, b: &[u8], off: usize) -> Option<i16> {
+        self.u16(b, off).map(|v| v as i16)
+    }
+
+    fn u32(self, b: &[u8], off: usize) -> Option<u32> {
+        if off + 4 > b.len() {
+            return None;
+        }
+        Some(match self {
+            Endian::Little => u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]]),
+            Endian::Big => u32::from_be_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]]),
+        })
+    }
+
+    fn i32(self, b: &[u8], off: usize) -> Option<i32> {
+        self.u32(b, off).map(|v| v as i32)
+    }
+}
+
+fn gcd(mut a: u32, mut b: u32) -> u32 {
+    while b != 0 {
+        let t = b;
+        b = a % b;
+        a = t;
+    }
+    a.max(1)
+}
+
+fn fmt_fixed_2(num: i64, den: i64) -> String {
+    if den == 0 {
+        return "0".to_string();
+    }
+    let neg = (num < 0) ^ (den < 0);
+    let n = num.unsigned_abs();
+    let d = den.unsigned_abs();
+    let scaled = (n * 100 + d / 2) / d;
+    let int_p = scaled / 100;
+    let frac = scaled % 100;
+    let sign = if neg && (int_p > 0 || frac > 0) { "-" } else { "" };
+    if frac == 0 {
+        format!("{}{}", sign, int_p)
+    } else if frac % 10 == 0 {
+        format!("{}{}.{}", sign, int_p, frac / 10)
+    } else {
+        format!("{}{}.{:02}", sign, int_p, frac)
+    }
+}
+
+fn tag_name(ifd_kind: &str, tag: u16) -> Option<&'static str> {
+    if ifd_kind == "GPS" {
+        return match tag {
+            0x0000 => Some("GPSVersionID"),
+            0x0001 => Some("GPSLatitudeRef"),
+            0x0002 => Some("GPSLatitude"),
+            0x0003 => Some("GPSLongitudeRef"),
+            0x0004 => Some("GPSLongitude"),
+            0x0005 => Some("GPSAltitudeRef"),
+            0x0006 => Some("GPSAltitude"),
+            0x0007 => Some("GPSTimeStamp"),
+            0x0008 => Some("GPSSatellites"),
+            0x0009 => Some("GPSStatus"),
+            0x000A => Some("GPSMeasureMode"),
+            0x000B => Some("GPSDOP"),
+            0x000C => Some("GPSSpeedRef"),
+            0x000D => Some("GPSSpeed"),
+            0x0010 => Some("GPSImgDirectionRef"),
+            0x0011 => Some("GPSImgDirection"),
+            0x0012 => Some("GPSMapDatum"),
+            0x001D => Some("GPSDateStamp"),
+            _ => None,
+        };
+    }
+
+    match tag {
+        0x0100 => Some("ImageWidth"),
+        0x0101 => Some("ImageLength"),
+        0x0102 => Some("BitsPerSample"),
+        0x0103 => Some("Compression"),
+        0x0106 => Some("PhotometricInterpretation"),
+        0x010E => Some("ImageDescription"),
+        0x010F => Some("Make"),
+        0x0110 => Some("Model"),
+        0x0112 => Some("Orientation"),
+        0x0115 => Some("SamplesPerPixel"),
+        0x011A => Some("XResolution"),
+        0x011B => Some("YResolution"),
+        0x011C => Some("PlanarConfiguration"),
+        0x0128 => Some("ResolutionUnit"),
+        0x0131 => Some("Software"),
+        0x0132 => Some("DateTime"),
+        0x013B => Some("Artist"),
+        0x013E => Some("WhitePoint"),
+        0x013F => Some("PrimaryChromaticities"),
+        0x0201 => Some("JPEGInterchangeFormat"),
+        0x0202 => Some("JPEGInterchangeFormatLength"),
+        0x0213 => Some("YCbCrPositioning"),
+        0x8298 => Some("Copyright"),
+        0x829A => Some("ExposureTime"),
+        0x829D => Some("FNumber"),
+        0x8769 => Some("ExifIFDPointer"),
+        0x8822 => Some("ExposureProgram"),
+        0x8825 => Some("GPSInfoIFDPointer"),
+        0x8827 => Some("ISOSpeedRatings"),
+        0x8830 => Some("SensitivityType"),
+        0x8832 => Some("RecommendedExposureIndex"),
+        0x9000 => Some("ExifVersion"),
+        0x9003 => Some("DateTimeOriginal"),
+        0x9004 => Some("DateTimeDigitized"),
+        0x9010 => Some("OffsetTime"),
+        0x9011 => Some("OffsetTimeOriginal"),
+        0x9012 => Some("OffsetTimeDigitized"),
+        0x9101 => Some("ComponentsConfiguration"),
+        0x9102 => Some("CompressedBitsPerPixel"),
+        0x9201 => Some("ShutterSpeedValue"),
+        0x9202 => Some("ApertureValue"),
+        0x9203 => Some("BrightnessValue"),
+        0x9204 => Some("ExposureBiasValue"),
+        0x9205 => Some("MaxApertureValue"),
+        0x9206 => Some("SubjectDistance"),
+        0x9207 => Some("MeteringMode"),
+        0x9208 => Some("LightSource"),
+        0x9209 => Some("Flash"),
+        0x920A => Some("FocalLength"),
+        0x927C => Some("MakerNote"),
+        0x9286 => Some("UserComment"),
+        0x9290 => Some("SubSecTime"),
+        0x9291 => Some("SubSecTimeOriginal"),
+        0x9292 => Some("SubSecTimeDigitized"),
+        0xA000 => Some("FlashpixVersion"),
+        0xA001 => Some("ColorSpace"),
+        0xA002 => Some("PixelXDimension"),
+        0xA003 => Some("PixelYDimension"),
+        0xA005 => Some("InteroperabilityIFDPointer"),
+        0xA20E => Some("FocalPlaneXResolution"),
+        0xA20F => Some("FocalPlaneYResolution"),
+        0xA210 => Some("FocalPlaneResolutionUnit"),
+        0xA217 => Some("SensingMethod"),
+        0xA300 => Some("FileSource"),
+        0xA301 => Some("SceneType"),
+        0xA401 => Some("CustomRendered"),
+        0xA402 => Some("ExposureMode"),
+        0xA403 => Some("WhiteBalance"),
+        0xA404 => Some("DigitalZoomRatio"),
+        0xA405 => Some("FocalLengthIn35mmFilm"),
+        0xA406 => Some("SceneCaptureType"),
+        0xA407 => Some("GainControl"),
+        0xA408 => Some("Contrast"),
+        0xA409 => Some("Saturation"),
+        0xA40A => Some("Sharpness"),
+        0xA40C => Some("SubjectDistanceRange"),
+        0xA420 => Some("ImageUniqueID"),
+        0xA430 => Some("CameraOwnerName"),
+        0xA431 => Some("BodySerialNumber"),
+        0xA432 => Some("LensSpecification"),
+        0xA433 => Some("LensMake"),
+        0xA434 => Some("LensModel"),
+        0xA435 => Some("LensSerialNumber"),
+        _ => None,
+    }
+}
+
+fn explain_enum(tag: u16, val: u32) -> Option<&'static str> {
+    match tag {
+        0x0112 => Some(match val {
+            1 => "Horizontal (normal)",
+            2 => "Mirror horizontal",
+            3 => "Rotate 180",
+            4 => "Mirror vertical",
+            5 => "Mirror horizontal & rotate 270 CW",
+            6 => "Rotate 90 CW",
+            7 => "Mirror horizontal & rotate 90 CW",
+            8 => "Rotate 270 CW",
+            _ => "Unknown",
+        }),
+        0x0128 | 0xA210 => Some(match val {
+            2 => "inches",
+            3 => "cm",
+            _ => "none",
+        }),
+        0x8822 => Some(match val {
+            0 => "Not Defined",
+            1 => "Manual",
+            2 => "Program AE (Normal)",
+            3 => "Aperture-priority AE",
+            4 => "Shutter speed priority AE",
+            5 => "Creative (Slow speed)",
+            6 => "Action (High speed)",
+            7 => "Portrait",
+            8 => "Landscape",
+            _ => "Other",
+        }),
+        0x9207 => Some(match val {
+            1 => "Average",
+            2 => "Center-weighted average",
+            3 => "Spot",
+            4 => "Multi-spot",
+            5 => "Multi-segment (Matrix/Pattern)",
+            6 => "Partial",
+            _ => "Unknown",
+        }),
+        0x9209 => Some(if (val & 1) != 0 {
+            "Flash Fired"
+        } else {
+            "Flash Did Not Fire"
+        }),
+        0xA001 => Some(match val {
+            1 => "sRGB",
+            2 => "Adobe RGB",
+            0xFFFF => "Uncalibrated",
+            _ => "Other",
+        }),
+        0xA402 => Some(match val {
+            0 => "Auto exposure",
+            1 => "Manual exposure",
+            2 => "Auto bracket",
+            _ => "Other",
+        }),
+        0xA403 => Some(match val {
+            0 => "Auto white balance",
+            1 => "Manual white balance",
+            _ => "Other",
+        }),
+        0xA406 => Some(match val {
+            0 => "Standard",
+            1 => "Landscape",
+            2 => "Portrait",
+            3 => "Night scene",
+            _ => "Other",
+        }),
+        _ => None,
+    }
+}
+
+fn format_tiff_value(
+    tiff: &[u8],
+    endian: Endian,
+    ifd_kind: &str,
+    tag: u16,
+    dtype: u16,
+    count: u32,
+    val_off_field: usize,
+) -> String {
+    let unit_bytes: usize = match dtype {
+        1 | 2 | 6 | 7 => 1,
+        3 | 8 => 2,
+        4 | 9 | 11 => 4,
+        5 | 10 => 8,
+        12 => 8,
+        _ => return format!("<type={} count={}>", dtype, count),
+    };
+    let total_bytes = (count as usize).saturating_mul(unit_bytes);
+    let data_pos = if total_bytes <= 4 {
+        val_off_field
+    } else {
+        match endian.u32(tiff, val_off_field) {
+            Some(off) => off as usize,
+            None => return "<bad offset>".to_string(),
+        }
+    };
+    if data_pos + total_bytes > tiff.len() {
+        return "<out of bounds>".to_string();
+    }
+    let slice = &tiff[data_pos..data_pos + total_bytes];
+
+    match dtype {
+        // ASCII
+        2 => {
+            let s = core::str::from_utf8(slice).unwrap_or("");
+            let clean = s.trim_matches('\0').trim();
+            format!("\"{}\"", clean)
+        }
+        // BYTE / UNDEFINED
+        1 | 7 => {
+            if (tag == 0x9000 || tag == 0xA000) && slice.len() == 4 {
+                if let Ok(s) = core::str::from_utf8(slice) {
+                    return format!("\"{}\"", s);
+                }
+            }
+            if tag == 0x9286 && slice.len() > 8 {
+                let text = core::str::from_utf8(&slice[8..]).unwrap_or("").trim_matches('\0').trim();
+                if !text.is_empty() {
+                    return format!("\"{}\"", text);
+                }
+            }
+            if slice.len() <= 16 {
+                let mut out = String::new();
+                for (i, &b) in slice.iter().enumerate() {
+                    if i > 0 {
+                        out.push(' ');
+                    }
+                    out.push_str(&format!("{:02x}", b));
+                }
+                out
+            } else {
+                format!("<{} bytes binary>", slice.len())
+            }
+        }
+        // SHORT (u16)
+        3 => {
+            let mut vals = Vec::new();
+            for i in 0..(count.min(8) as usize) {
+                if let Some(v) = endian.u16(slice, i * 2) {
+                    vals.push(v as u32);
+                }
+            }
+            if vals.len() == 1 {
+                let v = vals[0];
+                if let Some(desc) = explain_enum(tag, v) {
+                    format!("{} ({})", v, desc)
+                } else {
+                    format!("{}", v)
+                }
+            } else {
+                let mut s = String::new();
+                for (i, v) in vals.iter().enumerate() {
+                    if i > 0 {
+                        s.push_str(", ");
+                    }
+                    s.push_str(&format!("{}", v));
+                }
+                s
+            }
+        }
+        // LONG (u32)
+        4 => {
+            if let Some(v) = endian.u32(slice, 0) {
+                if let Some(desc) = explain_enum(tag, v) {
+                    format!("{} ({})", v, desc)
+                } else {
+                    format!("{}", v)
+                }
+            } else {
+                String::new()
+            }
+        }
+        // RATIONAL (u32 / u32)
+        5 => {
+            if ifd_kind == "GPS" && (tag == 0x0002 || tag == 0x0004) && count == 3 {
+                let d_n = endian.u32(slice, 0).unwrap_or(0) as i64;
+                let d_d = endian.u32(slice, 4).unwrap_or(1) as i64;
+                let m_n = endian.u32(slice, 8).unwrap_or(0) as i64;
+                let m_d = endian.u32(slice, 12).unwrap_or(1) as i64;
+                let s_n = endian.u32(slice, 16).unwrap_or(0) as i64;
+                let s_d = endian.u32(slice, 20).unwrap_or(1) as i64;
+                return format!(
+                    "{} deg {}' {}\"",
+                    fmt_fixed_2(d_n, d_d),
+                    fmt_fixed_2(m_n, m_d),
+                    fmt_fixed_2(s_n, s_d)
+                );
+            }
+            let mut parts = Vec::new();
+            for i in 0..(count.min(4) as usize) {
+                let num = endian.u32(slice, i * 8).unwrap_or(0);
+                let den = endian.u32(slice, i * 8 + 4).unwrap_or(1);
+                if den == 0 {
+                    parts.push("0".to_string());
+                    continue;
+                }
+                let g = gcd(num, den);
+                let rn = num / g;
+                let rd = den / g;
+                let dec = fmt_fixed_2(num as i64, den as i64);
+                let formatted = match tag {
+                    0x829A => {
+                        if rn == 1 && rd > 1 {
+                            format!("1/{} s ({} s)", rd, dec)
+                        } else {
+                            format!("{} s", dec)
+                        }
+                    }
+                    0x829D => format!("f/{}", dec),
+                    0x920A => format!("{} mm", dec),
+                    _ => {
+                        if rd == 1 {
+                            format!("{}", rn)
+                        } else {
+                            format!("{} ({}/{})", dec, rn, rd)
+                        }
+                    }
+                };
+                parts.push(formatted);
+            }
+            parts.join(", ")
+        }
+        // SSHORT (i16)
+        8 => endian
+            .i16(slice, 0)
+            .map(|v| format!("{}", v))
+            .unwrap_or_default(),
+        // SLONG (i32)
+        9 => endian
+            .i32(slice, 0)
+            .map(|v| format!("{}", v))
+            .unwrap_or_default(),
+        // SRATIONAL (i32 / i32)
+        10 => {
+            let num = endian.i32(slice, 0).unwrap_or(0) as i64;
+            let den = endian.i32(slice, 4).unwrap_or(1) as i64;
+            let dec = fmt_fixed_2(num, den);
+            if tag == 0x9204 {
+                format!("{} EV ({}/{})", dec, num, den)
+            } else {
+                format!("{} ({}/{})", dec, num, den)
+            }
+        }
+        _ => format!("<type={} len={}>", dtype, total_bytes),
+    }
+}
+
+fn parse_ifd(
+    tiff: &[u8],
+    endian: Endian,
+    ifd_off: usize,
+    ifd_label: &str,
+    sub_ifds: &mut Vec<(&'static str, usize)>,
+) {
+    let Some(num_entries) = endian.u16(tiff, ifd_off) else {
+        return;
+    };
+    vga_buffer::set_color(Color::LightCyan, Color::Black);
+    println!("  [{} ({} entries)]", ifd_label, num_entries);
+    vga_buffer::clear_color();
+
+    for i in 0..(num_entries as usize) {
+        let entry_off = ifd_off + 2 + i * 12;
+        if entry_off + 12 > tiff.len() {
+            break;
+        }
+        let tag = endian.u16(tiff, entry_off).unwrap_or(0);
+        let dtype = endian.u16(tiff, entry_off + 2).unwrap_or(0);
+        let count = endian.u32(tiff, entry_off + 4).unwrap_or(0);
+        let val_off_field = entry_off + 8;
+
+        if tag == 0x8769 {
+            if let Some(ptr) = endian.u32(tiff, val_off_field) {
+                sub_ifds.push(("Exif SubIFD", ptr as usize));
+            }
+        } else if tag == 0x8825 {
+            if let Some(ptr) = endian.u32(tiff, val_off_field) {
+                sub_ifds.push(("GPS", ptr as usize));
+            }
+        } else if tag == 0xA005 {
+            if let Some(ptr) = endian.u32(tiff, val_off_field) {
+                sub_ifds.push(("Interop IFD", ptr as usize));
+            }
+        }
+
+        let name = tag_name(ifd_label, tag);
+        let val_str = format_tiff_value(tiff, endian, ifd_label, tag, dtype, count, val_off_field);
+        match name {
+            Some(n) => println!("    0x{:04X} {:<26} : {}", tag, n, val_str),
+            None => println!("    0x{:04X} {:<26} : {}", tag, "Vendor/Custom Tag", val_str),
+        }
+    }
+}
+
+fn parse_tiff_exif(tiff: &[u8]) {
+    if tiff.len() < 8 {
+        return;
+    }
+    let endian = match &tiff[0..2] {
+        b"II" => Endian::Little,
+        b"MM" => Endian::Big,
+        _ => {
+            println!("  Invalid TIFF byte-order header.");
+            return;
+        }
+    };
+    let magic = endian.u16(tiff, 2).unwrap_or(0);
+    let ifd0_off = endian.u32(tiff, 4).unwrap_or(0) as usize;
+    println!(
+        "  TIFF Header : {} ({}-Endian, Magic 0x{:04X}, IFD0 @ +{})",
+        if matches!(endian, Endian::Little) { "II" } else { "MM" },
+        if matches!(endian, Endian::Little) { "Little" } else { "Big" },
+        magic,
+        ifd0_off
+    );
+
+    let mut sub_ifds = Vec::new();
+    if ifd0_off < tiff.len() {
+        parse_ifd(tiff, endian, ifd0_off, "IFD0 (Main Image)", &mut sub_ifds);
+        // Check for IFD1 (Thumbnail IFD) pointer right after IFD0 entries
+        if let Some(n0) = endian.u16(tiff, ifd0_off) {
+            let next_ifd_ptr_off = ifd0_off + 2 + (n0 as usize) * 12;
+            if let Some(ifd1_off) = endian.u32(tiff, next_ifd_ptr_off) {
+                if ifd1_off > 0 && (ifd1_off as usize) < tiff.len() {
+                    sub_ifds.push(("IFD1 (Thumbnail)", ifd1_off as usize));
+                }
+            }
+        }
+    }
+
+    let mut visited = Vec::new();
+    while let Some((label, off)) = sub_ifds.pop() {
+        if off == 0 || off >= tiff.len() || visited.contains(&off) {
+            continue;
+        }
+        visited.push(off);
+        parse_ifd(tiff, endian, off, label, &mut sub_ifds);
+    }
+}
+
+fn inspect_jpeg(data: &[u8]) {
+    let mut pos = 2usize;
+    let mut dqt_tables = 0usize;
+    let mut dht_tables = 0usize;
+    let mut found_exif = false;
+
+    while pos + 4 <= data.len() {
+        if data[pos] != 0xFF {
+            pos += 1;
+            continue;
+        }
+        while pos < data.len() && data[pos] == 0xFF {
+            pos += 1;
+        }
+        if pos >= data.len() {
+            break;
+        }
+        let marker = data[pos];
+        pos += 1;
+
+        // Standalone markers without length
+        if marker == 0xD8 || marker == 0xD9 || (0xD0..=0xD7).contains(&marker) {
+            continue;
+        }
+        // Start of Scan (SOS) -> compressed entropy bitstream follows until EOI
+        if marker == 0xDA {
+            break;
+        }
+        if pos + 2 > data.len() {
+            break;
+        }
+        let seg_len = u16::from_be_bytes([data[pos], data[pos + 1]]) as usize;
+        if seg_len < 2 || pos + seg_len > data.len() {
+            break;
+        }
+        let payload = &data[pos + 2..pos + seg_len];
+        pos += seg_len;
+
+        match marker {
+            // SOF0 / SOF1 / SOF2
+            0xC0 | 0xC1 | 0xC2 if payload.len() >= 6 => {
+                let mode = match marker {
+                    0xC0 => "Baseline DCT (SOF0)",
+                    0xC1 => "Extended Sequential DCT (SOF1)",
+                    _ => "Progressive DCT (SOF2)",
+                };
+                let bits = payload[0];
+                let h = u16::from_be_bytes([payload[1], payload[2]]) as usize;
+                let w = u16::from_be_bytes([payload[3], payload[4]]) as usize;
+                let comps = payload[5];
+                let mp_x100 = (w * h) / 10_000;
+                let g = gcd(w as u32, h as u32) as usize;
+
+                let subsampling = if comps == 3 && payload.len() >= 9 {
+                    let y_samp = payload[7];
+                    match y_samp {
+                        0x22 => "YCbCr 4:2:0 (2x2)",
+                        0x21 => "YCbCr 4:2:2 (2x1)",
+                        0x11 => "YCbCr 4:4:4 (1x1 no subsampling)",
+                        _ => "YCbCr Custom",
+                    }
+                } else if comps == 1 {
+                    "Grayscale (1 component)"
+                } else {
+                    "Multi-component"
+                };
+
+                vga_buffer::set_color(Color::LightCyan, Color::Black);
+                println!("  [JPEG Frame Header]");
+                vga_buffer::clear_color();
+                println!("    Encoding                   : {}", mode);
+                println!(
+                    "    Dimensions                 : {} x {} ({}.{:02} MP, ratio {}:{})",
+                    w,
+                    h,
+                    mp_x100 / 100,
+                    mp_x100 % 100,
+                    w / g,
+                    h / g
+                );
+                println!(
+                    "    Color / Subsampling        : {}-bit/channel, {} components ({})",
+                    bits, comps, subsampling
+                );
+            }
+            // APP0 (JFIF)
+            0xE0 if payload.len() >= 14 && &payload[0..5] == b"JFIF\0" => {
+                let v_maj = payload[5];
+                let v_min = payload[6];
+                let units = match payload[7] {
+                    1 => "DPI (dots/inch)",
+                    2 => "DPCM (dots/cm)",
+                    _ => "Aspect ratio",
+                };
+                let x_den = u16::from_be_bytes([payload[8], payload[9]]);
+                let y_den = u16::from_be_bytes([payload[10], payload[11]]);
+                let tw = payload[12];
+                let th = payload[13];
+                vga_buffer::set_color(Color::LightCyan, Color::Black);
+                println!("  [APP0 JFIF Header]");
+                vga_buffer::clear_color();
+                println!(
+                    "    JFIF Version               : {}.{:02} | Density: {}x{} ({}) | Thumb: {}x{}",
+                    v_maj, v_min, x_den, y_den, units, tw, th
+                );
+            }
+            // APP1 (Exif or XMP)
+            0xE1 => {
+                if payload.len() >= 6 && &payload[0..6] == b"Exif\0\0" {
+                    found_exif = true;
+                    parse_tiff_exif(&payload[6..]);
+                } else if payload.starts_with(b"http://ns.adobe.com/xap/1.0/\0") {
+                    let xmp_len = payload.len().saturating_sub(29);
+                    println!("  [APP1 Adobe XMP Packet]      : {} bytes XML metadata", xmp_len);
+                }
+            }
+            // APP2 (ICC Profile)
+            0xE2 if payload.starts_with(b"ICC_PROFILE\0") => {
+                println!(
+                    "  [APP2 ICC Color Profile]     : {} bytes (chunk {}/{})",
+                    payload.len(),
+                    payload.get(12).copied().unwrap_or(1),
+                    payload.get(13).copied().unwrap_or(1)
+                );
+            }
+            // DQT
+            0xDB => dqt_tables += 1,
+            // DHT
+            0xC4 => dht_tables += 1,
+            // COM (Comment)
+            0xFE => {
+                let c = core::str::from_utf8(payload).unwrap_or("").trim();
+                println!("  [JPEG Comment (COM)]         : \"{}\"", c);
+            }
+            _ => {}
+        }
+    }
+
+    println!(
+        "  Tables     : {} Quantization (DQT) segments, {} Huffman (DHT) segments",
+        dqt_tables, dht_tables
+    );
+    if !found_exif {
+        println!("  Note       : No APP1 Exif IFD block present (stripped or JFIF-only).");
+    }
+}
+
+fn inspect_png(data: &[u8]) {
+    let mut pos = 8usize;
+    vga_buffer::set_color(Color::LightCyan, Color::Black);
+    println!("  [PNG Chunks]");
+    vga_buffer::clear_color();
+
+    while pos + 12 <= data.len() {
+        let len = u32::from_be_bytes([data[pos], data[pos + 1], data[pos + 2], data[pos + 3]]) as usize;
+        let ctype = &data[pos + 4..pos + 8];
+        if pos + 12 + len > data.len() {
+            break;
+        }
+        let payload = &data[pos + 8..pos + 8 + len];
+        let name = core::str::from_utf8(ctype).unwrap_or("????");
+
+        match ctype {
+            b"IHDR" if payload.len() >= 13 => {
+                let w = u32::from_be_bytes([payload[0], payload[1], payload[2], payload[3]]);
+                let h = u32::from_be_bytes([payload[4], payload[5], payload[6], payload[7]]);
+                let bd = payload[8];
+                let ct = match payload[9] {
+                    0 => "Grayscale",
+                    2 => "Truecolor RGB",
+                    3 => "Indexed-color",
+                    4 => "Grayscale + Alpha",
+                    6 => "Truecolor RGBA",
+                    _ => "Unknown",
+                };
+                let interlace = if payload[12] == 1 { "Adam7 Interlaced" } else { "Non-interlaced" };
+                println!(
+                    "    IHDR : {} x {} | {}-bit {} | {}",
+                    w, h, bd, ct, interlace
+                );
+            }
+            b"pHYs" if payload.len() >= 9 => {
+                let px = u32::from_be_bytes([payload[0], payload[1], payload[2], payload[3]]);
+                let py = u32::from_be_bytes([payload[4], payload[5], payload[6], payload[7]]);
+                println!("    pHYs : {} x {} pixels/unit (unit={})", px, py, payload[8]);
+            }
+            b"tEXt" => {
+                if let Some(sep) = payload.iter().position(|&b| b == 0) {
+                    let k = core::str::from_utf8(&payload[..sep]).unwrap_or("");
+                    let v = core::str::from_utf8(&payload[sep + 1..]).unwrap_or("");
+                    println!("    tEXt : {} = \"{}\"", k, v);
+                }
+            }
+            b"eXIf" => {
+                println!("    eXIf : Embedded EXIF TIFF payload ({} B)", len);
+                parse_tiff_exif(payload);
+            }
+            b"IEND" => {
+                println!("    IEND : End of PNG stream");
+                break;
+            }
+            _ => {
+                println!("    {} : {} bytes", name, len);
+            }
+        }
+        pos += 12 + len;
+    }
+}
+
+/// Inspect extensive EXIF, TIFF IFD, JFIF, SOF, PNG, BMP, or IAZ metadata for `filename`.
+pub fn run(filename: &str) {
+    let Some(data) = ramfs::read(filename) else {
+        println!("File not found: '{}'", filename);
+        return;
+    };
+
+    let crc = crate::arnszip::crc32(&data);
+    let fmt = if data.len() >= 8 && &data[0..8] == b"\x89PNG\r\n\x1a\n" {
+        "PNG (Portable Network Graphics)"
+    } else if data.len() >= 2 && data[0] == 0xFF && data[1] == 0xD8 {
+        "JPEG / Exif / JFIF"
+    } else if data.len() >= 4 && &data[0..4] == b"IAZ1" {
+        "IAZ (Image ArnsZip)"
+    } else if data.len() >= 2 && &data[0..2] == b"BM" {
+        "BMP (Windows Bitmap)"
+    } else if data.len() >= 2 && &data[0..2] == b"P6" {
+        "PPM (Netpbm P6)"
+    } else {
+        "Raw / Unknown Binary"
+    };
+
+    vga_buffer::set_color(Color::Yellow, Color::Black);
+    println!("=== ArnsExif Inspector: '{}' ===", filename);
+    vga_buffer::clear_color();
+    println!(
+        "  File Size  : {} B ({} KiB) | CRC32: 0x{:08X}",
+        data.len(),
+        data.len() / 1024,
+        crc
+    );
+    println!("  Container  : {}", fmt);
+
+    if data.len() >= 2 && data[0] == 0xFF && data[1] == 0xD8 {
+        inspect_jpeg(&data);
+    } else if data.len() >= 8 && &data[0..8] == b"\x89PNG\r\n\x1a\n" {
+        inspect_png(&data);
+    } else if data.len() >= 8 && &data[0..4] == b"IAZ1" {
+        let w = u16::from_le_bytes([data[4], data[5]]) as usize;
+        let h = u16::from_le_bytes([data[6], data[7]]) as usize;
+        let raw_size = w * h * 3;
+        println!(
+            "  IAZ Header : {} x {} RGB888 (Uncompressed: {} B -> Compressed: {} B)",
+            w,
+            h,
+            raw_size,
+            data.len() - 8
+        );
+    } else if data.len() >= 54 && &data[0..2] == b"BM" {
+        let w = i32::from_le_bytes([data[18], data[19], data[20], data[21]]);
+        let h = i32::from_le_bytes([data[22], data[23], data[24], data[25]]);
+        let bpp = u16::from_le_bytes([data[28], data[29]]);
+        let off = u32::from_le_bytes([data[10], data[11], data[12], data[13]]);
+        println!(
+            "  BMP Header : {} x {} | {}-bpp | Pixel offset: +{} B",
+            w,
+            h.abs(),
+            bpp,
+            off
+        );
+    }
+}

@@ -671,3 +671,146 @@ pub fn fetch_body(url_str: &str) -> Option<Vec<u8>> {
     }
     None
 }
+
+/// Run an HTTP/HTTPS network speed benchmark measuring DNS, TCP connect, TLS 1.3 handshake, and throughput.
+/// Usage: `speedtest [kb | url]` (defaults to 512 KiB via Cloudflare HTTPS speed endpoint).
+pub fn speedtest(arg: &str) {
+    if !nic_is_present() {
+        println!("No Ethernet NIC detected.");
+        return;
+    }
+
+    let trimmed = arg.trim();
+    let url_string = if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        trimmed.to_string()
+    } else {
+        let kb = trimmed.parse::<usize>().unwrap_or(512).clamp(16, 4096);
+        format!("https://speed.cloudflare.com/__down?bytes={}", kb * 1024)
+    };
+
+    let Some(url) = parse_url(&url_string, None) else {
+        println!("Invalid speedtest URL.");
+        return;
+    };
+
+    vga_buffer::set_color(Color::Yellow, Color::Black);
+    println!("=== ArnsOS Network SpeedTest ({}) ===", if url.https { "HTTPS / TLS 1.3" } else { "HTTP" });
+    vga_buffer::clear_color();
+    println!("  Target     : {}://{}:{}{}", if url.https { "https" } else { "http" }, url.host, url.port, url.path);
+
+    let hz = interrupts::TIMER_HZ;
+
+    // 1. DNS Latency
+    let t_dns0 = interrupts::ticks();
+    let Some(dst_ip) = dns_resolve(&url.host) else {
+        println!("  DNS Lookup : FAILED for '{}'", url.host);
+        return;
+    };
+    let dns_ms = ((interrupts::ticks().wrapping_sub(t_dns0)) * 1000) / hz;
+    println!(
+        "  DNS Lookup : {}.{}.{}.{} ({} ms)",
+        dst_ip[0], dst_ip[1], dst_ip[2], dst_ip[3], dns_ms
+    );
+
+    // 2. TCP Handshake Latency
+    let t_tcp0 = interrupts::ticks();
+    let Some(mut stream) = TcpStream::connect(dst_ip, url.port) else {
+        println!("  TCP Connect: FAILED");
+        return;
+    };
+    let tcp_ms = ((interrupts::ticks().wrapping_sub(t_tcp0)) * 1000) / hz;
+    println!("  TCP Connect: {}:{} ({} ms RTT)", url.host, url.port, tcp_ms);
+
+    let req = format!(
+        "GET {} HTTP/1.0\r\nHost: {}\r\nUser-Agent: ArnsOS/0.5.1\r\nAccept: */*\r\nConnection: close\r\n\r\n",
+        url.path, url.host
+    );
+
+    let mut chunk = [0u8; 2048];
+    let mut total_bytes = 0usize;
+    let max_bytes = 4 * 1024 * 1024;
+    let t_dl0: u64;
+
+    if url.https {
+        let mut rx_record = vec![0u8; 16640];
+        let mut tx_record = vec![0u8; 16640];
+        let config: TlsConfig<Aes128GcmSha256> = TlsConfig::new()
+            .with_server_name(&url.host)
+            .enable_rsa_signatures();
+        let mut rng = TlsRng::new();
+        let mut tls = TlsConnection::new(stream, &mut rx_record, &mut tx_record);
+
+        let t_tls0 = interrupts::ticks();
+        if let Err(e) = tls.open::<_, NoVerify>(TlsContext::new(&config, &mut rng)) {
+            println!("  TLS 1.3    : Handshake FAILED ({:?})", e);
+            return;
+        }
+        let tls_ms = ((interrupts::ticks().wrapping_sub(t_tls0)) * 1000) / hz;
+        println!("  TLS 1.3    : AES-128-GCM-SHA256 Handshake ({} ms)", tls_ms);
+
+        if tls.write_all(req.as_bytes()).is_err() {
+            println!("  Transfer   : Write failed.");
+            return;
+        }
+        let _ = tls.flush();
+
+        t_dl0 = interrupts::ticks();
+        let mut last_ui = t_dl0;
+        while total_bytes < max_bytes {
+            match tls.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(n) => {
+                    total_bytes += n;
+                    let now = interrupts::ticks();
+                    if now.wrapping_sub(last_ui) >= 10 {
+                        last_ui = now;
+                        let elapsed = now.wrapping_sub(t_dl0).max(1) as usize;
+                        let kib_s = (total_bytes * (hz as usize)) / (elapsed * 1024);
+                        print!("\r  Streaming  : {} KiB @ {} KiB/s   ", total_bytes / 1024, kib_s);
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+    } else {
+        if stream.write_all(req.as_bytes()).is_err() {
+            println!("  Transfer   : Write failed.");
+            return;
+        }
+        t_dl0 = interrupts::ticks();
+        let mut last_ui = t_dl0;
+        while total_bytes < max_bytes {
+            match stream.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(n) => {
+                    total_bytes += n;
+                    let now = interrupts::ticks();
+                    if now.wrapping_sub(last_ui) >= 10 {
+                        last_ui = now;
+                        let elapsed = now.wrapping_sub(t_dl0).max(1) as usize;
+                        let kib_s = (total_bytes * (hz as usize)) / (elapsed * 1024);
+                        print!("\r  Streaming  : {} KiB @ {} KiB/s   ", total_bytes / 1024, kib_s);
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+    }
+
+    let dl_ticks = interrupts::ticks().wrapping_sub(t_dl0).max(1);
+    let dl_ms = (dl_ticks * 1000) / hz;
+    let kib_s = ((total_bytes as u64) * hz) / (dl_ticks * 1024);
+    let mbps_x100 = ((total_bytes as u64) * 8 * hz * 100) / (dl_ticks * 1_000_000);
+
+    print!("\r");
+    vga_buffer::set_color(Color::LightGreen, Color::Black);
+    println!(
+        "  Result     : {} KiB in {} ms -> {} KiB/s ({}.{:02} Mbps)      ",
+        total_bytes / 1024,
+        dl_ms,
+        kib_s,
+        mbps_x100 / 100,
+        mbps_x100 % 100
+    );
+    vga_buffer::clear_color();
+}

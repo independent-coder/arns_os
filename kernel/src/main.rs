@@ -18,7 +18,7 @@ mod sysinfo;
 mod vga_buffer;
 
 pub use apps::{
-    breakout, crunch, editor, fire, gfx_demo, grapher, mandel, matrix, paint, piano, raycast, sand,
+    breakout, crunch, editor, exif, fire, gfx_demo, grapher, mandel, matrix, paint, piano, raycast, sand,
     snake, viewer, wm,
 };
 pub use drivers::{ahci, ata, e1000, fb, mouse, pci, rtc, rtl8168, sound, vga_gfx};

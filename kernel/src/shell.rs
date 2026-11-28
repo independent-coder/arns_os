@@ -14,9 +14,9 @@ const BUFFER_SIZE: usize = 150; // Fits HD console width comfortably
 
 const COMMANDS: &[&str] = &[
     "about", "append", "beep", "bench", "breakout", "calc", "cat", "clear", "color", "cpuid", "crunch", "curl",
-    "date", "dhcp", "echo", "edit", "env", "fetch", "fire", "fps", "gfx", "graph", "help", "history", "httpget", "ls", "lsblk", "lspci", "mandel",
+    "date", "dhcp", "echo", "edit", "env", "fetch", "fire", "fps", "getexif", "gfx", "graph", "help", "history", "httpget", "ls", "lsblk", "lspci", "mandel",
     "matrix", "mem", "mkfile", "mute", "net", "nslookup", "paint", "panic", "piano", "ping", "raycast", "reboot", "rm", "run", "sand", "scale", "set", "snake", "sound",
-    "splash", "sync", "time", "touch", "unset", "unzip", "uptime", "view", "wm", "write", "zip",
+    "speedtest", "splash", "sync", "time", "touch", "unset", "unzip", "uptime", "view", "wm", "write", "zip",
 ];
 
 use core::sync::atomic::{AtomicBool, Ordering};
@@ -384,6 +384,7 @@ fn execute(line: &str) {
                 println!("  nslookup <host> - Resolve domain name via UDP DNS (port 53)");
                 println!("  dhcp            - Request IP/GW/DNS from router via DHCP");
                 println!("  curl / httpget  - Fetch HTTP/HTTPS (TLS 1.3) URL (-o file)");
+                println!("  speedtest [kb]  - Run HTTPS TLS 1.3 network latency & throughput test");
                 println!("  bench           - Run CPU & RAM cycle benchmarks");
                 println!("  mem             - Show kernel heap usage");
                 println!("  uptime          - Show time since boot");
@@ -420,6 +421,7 @@ fn execute(line: &str) {
                 println!("  mkfile <f> <kb> - Create a <kb> KiB file in RAMFS");
                 println!("  run <file.as>   - Run an ArnsScript program (see script_doc.txt)");
                 println!("  zip / unzip <f> - ArnsZip (.az) LZ77 compression + CRC32");
+                println!("  getexif <file>  - Extensive EXIF/TIFF/JFIF/PNG/BMP/IAZ metadata inspector");
             }
             "gfx" => {
                 vga_buffer::set_color(Color::Yellow, Color::Black);
@@ -451,7 +453,7 @@ fn execute(line: &str) {
                 vga_buffer::set_color(Color::Yellow, Color::Black);
                 print!("  sys   : ");
                 vga_buffer::clear_color();
-                println!("about fetch cpuid lspci lsblk net dhcp ping nslookup curl httpget bench mem uptime date time beep sound mute clear splash reboot");
+                println!("about fetch cpuid lspci lsblk net dhcp ping nslookup curl speedtest bench mem uptime date time beep sound mute clear splash reboot");
                 vga_buffer::set_color(Color::Yellow, Color::Black);
                 print!("  shell : ");
                 vga_buffer::clear_color();
@@ -459,7 +461,7 @@ fn execute(line: &str) {
                 vga_buffer::set_color(Color::Yellow, Color::Black);
                 print!("  files : ");
                 vga_buffer::clear_color();
-                println!("ls cat touch write append rm edit mkfile run sync zip unzip");
+                println!("ls cat touch write append rm edit mkfile run sync zip unzip getexif");
                 vga_buffer::set_color(Color::Yellow, Color::Black);
                 print!("  gfx   : ");
                 vga_buffer::clear_color();
@@ -749,6 +751,16 @@ fn execute(line: &str) {
         }
         "curl" | "httpget" => {
             crate::http::curl(arg);
+        }
+        "speedtest" => {
+            crate::http::speedtest(arg);
+        }
+        "getexif" | "exif" => {
+            if arg.is_empty() {
+                println!("Usage: getexif <file> (inspects EXIF/TIFF/JFIF/SOF/PNG/BMP/IAZ metadata)");
+            } else {
+                crate::exif::run(arg);
+            }
         }
         "ping" => {
             if arg.is_empty() {

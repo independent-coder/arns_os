@@ -1,6 +1,7 @@
 pub mod breakout;
 pub mod crunch;
 pub mod editor;
+pub mod exif;
 pub mod fire;
 pub mod gfx_demo;
 pub mod grapher;

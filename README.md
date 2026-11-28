@@ -82,9 +82,9 @@ Flash the appropriate `.img` to a USB drive using **Rufus** (DD Image mode) or *
 
 | Category | Commands |
 | :--- | :--- |
-| **System** | `about`, `fetch`, `cpuid`, `lspci`, `lsblk`, `net`, `dhcp`, `ping`, `nslookup`, `curl`, `httpget`, `bench`, `mem`, `uptime`, `date`, `time`, `beep`, `sound`, `mute`, `clear`, `splash`, `panic`, `reboot` |
+| **System** | `about`, `fetch`, `cpuid`, `lspci`, `lsblk`, `net`, `dhcp`, `ping`, `nslookup`, `curl`, `httpget`, `speedtest`, `bench`, `mem`, `uptime`, `date`, `time`, `beep`, `sound`, `mute`, `clear`, `splash`, `panic`, `reboot` |
 | **Shell & Math** | `help [cat]`, `echo`, `set`, `unset`, `env`, `history`, `color`, `scale <1\|1.5\|2>`, `calc`, `crunch`, `graph` |
-| **Files & Scripts** | `ls`, `cat`, `touch`, `write`, `append`, `rm`, `mkfile`, `sync`, `zip`, `unzip`, `edit`, `run` |
+| **Files & Scripts** | `ls`, `cat`, `touch`, `write`, `append`, `rm`, `mkfile`, `sync`, `zip`, `unzip`, `getexif`, `edit`, `run` |
 | **GFX & WM** | `wm`, `paint`, `view`, `mandel`, `matrix`, `fire`, `gfx`, `fps` |
 | **Games** | `sand`, `breakout`, `raycast`, `snake`, `piano` |
 
