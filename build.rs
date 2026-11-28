@@ -1,0 +1,59 @@
+use std::fs;
+use std::path::PathBuf;
+use std::process::Command;
+
+fn main() {
+    println!("cargo:rerun-if-changed=kernel/src");
+    println!("cargo:rerun-if-changed=kernel/Cargo.toml");
+
+    let profile = std::env::var("PROFILE").unwrap_or_else(|_| "debug".to_string());
+    let mut cmd = Command::new("cargo");
+    cmd.arg("build").current_dir("kernel");
+    if profile == "release" {
+        cmd.arg("--release");
+    }
+
+    let status = cmd.status().expect("Failed to invoke cargo build for kernel");
+    assert!(status.success(), "Kernel build failed");
+
+    let kernel = PathBuf::from("kernel")
+        .join("target")
+        .join("x86_64-unknown-none")
+        .join(&profile)
+        .join("arns_os");
+
+    let out_dir = PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+    let bios_path = out_dir.join("bios.img");
+    let uefi_path = out_dir.join("uefi.img");
+
+    bootloader::BiosBoot::new(&kernel)
+        .create_disk_image(&bios_path)
+        .expect("Failed to create BIOS disk image");
+
+    // Patch MBR entry 0 CHS start/end (00 02 00 / FE FF FF) so strict legacy BIOSes
+    // (e.g. HP InsydeH2O) recognize the USB stick as bootable.
+    if let Ok(mut img) = fs::read(&bios_path) {
+        if img.len() >= 512 && img[446] == 0x80 && img[447..450] == [0, 0, 0] {
+            img[447] = 0x00; // Start Head 0
+            img[448] = 0x02; // Start Sector 2 (LBA 1)
+            img[449] = 0x00; // Start Cylinder 0
+            img[451] = 0xFE; // End Head 254
+            img[452] = 0xFF; // End Sector 63 / Cyl high
+            img[453] = 0xFF; // End Cylinder low
+            let _ = fs::write(&bios_path, &img);
+        }
+    }
+
+    bootloader::UefiBoot::new(&kernel)
+        .create_disk_image(&uefi_path)
+        .expect("Failed to create UEFI disk image");
+
+    // Copy both images into ./dist/ for easy USB flashing
+    let dist_dir = PathBuf::from("dist");
+    let _ = fs::create_dir_all(&dist_dir);
+    let _ = fs::copy(&bios_path, dist_dir.join("arns_os_bios.img"));
+    let _ = fs::copy(&uefi_path, dist_dir.join("arns_os_uefi.img"));
+
+    println!("cargo:rustc-env=BIOS_PATH={}", bios_path.display());
+    println!("cargo:rustc-env=UEFI_PATH={}", uefi_path.display());
+}

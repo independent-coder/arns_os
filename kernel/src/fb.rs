@@ -1,0 +1,166 @@
+use bootloader_api::info::{FrameBuffer, PixelFormat};
+use spin::Mutex;
+
+pub struct Framebuffer {
+    ptr: *mut u8,
+    width: usize,
+    height: usize,
+    stride: usize,
+    bpp: usize,
+    format: PixelFormat,
+}
+
+unsafe impl Send for Framebuffer {}
+
+impl Framebuffer {
+    #[inline]
+    fn write_pixel_raw(&mut self, offset: usize, r: u8, g: u8, b: u8) {
+        unsafe {
+            match self.format {
+                PixelFormat::Rgb => {
+                    *self.ptr.add(offset) = r;
+                    *self.ptr.add(offset + 1) = g;
+                    *self.ptr.add(offset + 2) = b;
+                }
+                PixelFormat::Bgr => {
+                    *self.ptr.add(offset) = b;
+                    *self.ptr.add(offset + 1) = g;
+                    *self.ptr.add(offset + 2) = r;
+                }
+                PixelFormat::U8 => {
+                    let gray = ((r as u16 * 77 + g as u16 * 150 + b as u16 * 29) >> 8) as u8;
+                    *self.ptr.add(offset) = gray;
+                }
+                _ => {
+                    *self.ptr.add(offset) = b;
+                    *self.ptr.add(offset + 1) = g;
+                    *self.ptr.add(offset + 2) = r;
+                }
+            }
+        }
+    }
+
+    #[inline]
+    pub fn put_pixel(&mut self, x: usize, y: usize, r: u8, g: u8, b: u8) {
+        if x < self.width && y < self.height {
+            let offset = (y * self.stride + x) * self.bpp;
+            self.write_pixel_raw(offset, r, g, b);
+        }
+    }
+
+    pub fn fill_rect(&mut self, x: usize, y: usize, w: usize, h: usize, r: u8, g: u8, b: u8) {
+        let x1 = (x + w).min(self.width);
+        let y1 = (y + h).min(self.height);
+        for py in y..y1 {
+            let row = py * self.stride;
+            for px in x..x1 {
+                let offset = (row + px) * self.bpp;
+                self.write_pixel_raw(offset, r, g, b);
+            }
+        }
+    }
+
+    pub fn clear(&mut self, r: u8, g: u8, b: u8) {
+        self.fill_rect(0, 0, self.width, self.height, r, g, b);
+    }
+
+    pub fn blit_indexed_scaled(
+        &mut self,
+        src: &[u8; 320 * 200],
+        palette: &[(u8, u8, u8); 256],
+    ) {
+        let scale = (self.width / 320).min(self.height / 200).max(1);
+        let out_w = 320 * scale;
+        let out_h = 200 * scale;
+        let ox = (self.width.saturating_sub(out_w)) / 2;
+        let oy = (self.height.saturating_sub(out_h)) / 2;
+
+        if self.bpp == 4 && matches!(self.format, PixelFormat::Bgr | PixelFormat::Rgb) {
+            let is_bgr = matches!(self.format, PixelFormat::Bgr);
+            let mut pal32 = [0u32; 256];
+            for i in 0..256 {
+                let (r, g, b) = palette[i];
+                pal32[i] = if is_bgr {
+                    (b as u32) | ((g as u32) << 8) | ((r as u32) << 16)
+                } else {
+                    (r as u32) | ((g as u32) << 8) | ((b as u32) << 16)
+                };
+            }
+
+            let dst32 = self.ptr as *mut u32;
+            for sy in 0..200 {
+                let srow = sy * 320;
+                let base_y = oy + sy * scale;
+                for dy in 0..scale {
+                    let drow = (base_y + dy) * self.stride + ox;
+                    for sx in 0..320 {
+                        let px = pal32[src[srow + sx] as usize];
+                        let dcol = drow + sx * scale;
+                        unsafe {
+                            for dx in 0..scale {
+                                *dst32.add(dcol + dx) = px;
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            for sy in 0..200 {
+                let srow = sy * 320;
+                let base_y = oy + sy * scale;
+                for sx in 0..320 {
+                    let (r, g, b) = palette[src[srow + sx] as usize];
+                    let base_x = ox + sx * scale;
+                    for dy in 0..scale {
+                        for dx in 0..scale {
+                            self.put_pixel(base_x + dx, base_y + dy, r, g, b);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+static FB: Mutex<Option<Framebuffer>> = Mutex::new(None);
+
+pub fn init(fb: &'static mut FrameBuffer) {
+    let info = fb.info();
+    let ptr = fb.buffer_mut().as_mut_ptr();
+    let mut guard = FB.lock();
+    *guard = Some(Framebuffer {
+        ptr,
+        width: info.width,
+        height: info.height,
+        stride: info.stride,
+        bpp: info.bytes_per_pixel,
+        format: info.pixel_format,
+    });
+    if let Some(f) = guard.as_mut() {
+        f.clear(0, 0, 0);
+    }
+}
+
+pub fn with_fb<F, R>(f: F) -> Option<R>
+where
+    F: FnOnce(&mut Framebuffer) -> R,
+{
+    let mut guard = FB.lock();
+    guard.as_mut().map(f)
+}
+
+pub fn dimensions() -> (usize, usize) {
+    let guard = FB.lock();
+    match guard.as_ref() {
+        Some(f) => (f.width, f.height),
+        None => (0, 0),
+    }
+}
+
+pub fn clear(r: u8, g: u8, b: u8) {
+    with_fb(|f| f.clear(r, g, b));
+}
+
+pub fn blit_indexed_scaled(src: &[u8; 320 * 200], palette: &[(u8, u8, u8); 256]) {
+    with_fb(|f| f.blit_indexed_scaled(src, palette));
+}

@@ -1,1 +1,18 @@
+# Rust build artifacts
 /target
+/kernel/target
+**/*.rs.bk
+
+# Bootable disk images & distribution outputs
+/dist
+*.img
+*.bin
+*.iso
+
+# OS / Editor junk
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+rufus.*

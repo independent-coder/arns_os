@@ -54,11 +54,19 @@ static IDT: Lazy<InterruptDescriptorTable> = Lazy::new(|| {
     let mut idt = InterruptDescriptorTable::new();
     idt.breakpoint.set_handler_fn(breakpoint_handler);
     idt.double_fault.set_handler_fn(double_fault_handler);
+    // Catch-all for spurious / unexpected PIC IRQs on real hardware (e.g. IRQ 7 / IRQ 15)
+    for vec in PIC_1_OFFSET..(PIC_2_OFFSET + 8) {
+        idt[vec].set_handler_fn(spurious_irq_handler);
+    }
     idt[InterruptIndex::Timer.as_u8()].set_handler_fn(timer_interrupt_handler);
     idt[InterruptIndex::Keyboard.as_u8()].set_handler_fn(keyboard_interrupt_handler);
     idt[InterruptIndex::Mouse.as_u8()].set_handler_fn(mouse_interrupt_handler);
     idt
 });
+
+extern "x86-interrupt" fn spurious_irq_handler(_stack_frame: InterruptStackFrame) {
+    // Ignore spurious / unmasked hardware IRQs safely
+}
 
 pub fn init_idt() {
     IDT.load();
