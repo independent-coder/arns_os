@@ -143,6 +143,7 @@ pub fn handle_key(key: DecodedKey) {
                 && !crate::mandel::is_active()
                 && !crate::breakout::is_active()
                 && !crate::paint::is_active()
+                && !crate::viewer::is_active()
             {
                 print_prompt();
             }

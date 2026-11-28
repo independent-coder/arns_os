@@ -34,6 +34,11 @@ pub fn is_active() -> bool {
     ACTIVE.load(Ordering::Relaxed)
 }
 
+pub fn close_silent() {
+    ACTIVE.store(false, Ordering::Relaxed);
+    *STATE.lock() = None;
+}
+
 fn decode_iaz(data: &[u8]) -> Result<DecodedImage, &'static str> {
     if data.len() < 8 || &data[0..4] != b"IAZ1" {
         return Err("Invalid IAZ header");

@@ -245,10 +245,15 @@ pub fn handle_key(key: DecodedKey) {
             crate::println!("=== Running '{}' ===\n", fname);
             vga_buffer::clear_color();
             crate::script::run_file(&fname);
-            vga_buffer::set_color(Color::Yellow, Color::Black);
-            crate::println!("\n--- Press any key to return to ArnsEdit ---");
-            vga_buffer::clear_color();
-            crate::interrupts::wait_any_key();
+            if crate::viewer::is_active() {
+                crate::interrupts::wait_any_key();
+                crate::viewer::close_silent();
+            } else {
+                vga_buffer::set_color(Color::Yellow, Color::Black);
+                crate::println!("\n--- Press any key to return to ArnsEdit ---");
+                vga_buffer::clear_color();
+                crate::interrupts::wait_any_key();
+            }
             let mut state = STATE.lock();
             state.status_msg = Some(format!("Ran '{}'", fname));
             state.render();
