@@ -138,10 +138,16 @@ fn main() {
                 usage();
                 return;
             };
-            let out = args.get(2).map(|s| s.as_str()).unwrap_or(name.as_str());
+            let out = match args.get(2) {
+                Some(p) => p.clone(),
+                None => {
+                    let _ = fs::create_dir_all("exports");
+                    format!("exports/{}", name)
+                }
+            };
             match files.get(name) {
                 Some(data) => {
-                    fs::write(out, data).expect("Failed to write output file");
+                    fs::write(&out, data).expect("Failed to write output file");
                     println!("Extracted '{}' -> '{}' ({} bytes)", name, out, data.len());
                 }
                 None => eprintln!("File not found: '{}'", name),
