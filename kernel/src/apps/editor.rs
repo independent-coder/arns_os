@@ -222,6 +222,8 @@ pub fn handle_key(key: DecodedKey) {
                 state.render();
                 return;
             }
+            drop(state);
+            vga_buffer::clear_screen();
             ACTIVE.store(false, Ordering::Relaxed);
             return;
         }
