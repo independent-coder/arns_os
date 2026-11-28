@@ -1,15 +1,125 @@
 use alloc::collections::BTreeMap;
 use alloc::string::{String, ToString};
+use alloc::vec;
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicBool, Ordering};
 use spin::Mutex;
 
+use crate::ata;
+
+const MAGIC: &[u8; 8] = b"ARNSFS01";
+const MAX_DISK_BYTES: usize = 2 * 1024 * 1024; // 2 MiB
+
 static FS: Mutex<BTreeMap<String, Vec<u8>>> = Mutex::new(BTreeMap::new());
+static PERSISTENT: AtomicBool = AtomicBool::new(false);
+
+pub fn is_persistent() -> bool {
+    PERSISTENT.load(Ordering::Relaxed)
+}
+
+fn load_from_disk(fs: &mut BTreeMap<String, Vec<u8>>) -> bool {
+    if !ata::probe_slave() {
+        return false;
+    }
+    let mut sec0 = [0u8; 512];
+    if !ata::read_sector(0, &mut sec0) {
+        return false;
+    }
+    if &sec0[0..8] != MAGIC {
+        // Safety: do NOT touch any drive that doesn't carry our ARNSFS01 signature
+        return false;
+    }
+
+    let total_len = u32::from_le_bytes([sec0[8], sec0[9], sec0[10], sec0[11]]) as usize;
+    let file_count = u32::from_le_bytes([sec0[12], sec0[13], sec0[14], sec0[15]]) as usize;
+
+    if file_count == 0 || total_len < 16 || total_len > MAX_DISK_BYTES {
+        // Valid empty ArnsFS disk -> keep starter defaults and mark persistent
+        return true;
+    }
+
+    let sectors = (total_len + 511) / 512;
+    let mut raw = vec![0u8; sectors * 512];
+    raw[..512].copy_from_slice(&sec0);
+    for s in 1..sectors {
+        let mut buf = [0u8; 512];
+        if !ata::read_sector(s as u32, &mut buf) {
+            return false;
+        }
+        raw[s * 512..(s + 1) * 512].copy_from_slice(&buf);
+    }
+
+    let mut pos = 16usize;
+    for _ in 0..file_count {
+        if pos + 2 > total_len {
+            break;
+        }
+        let name_len = u16::from_le_bytes([raw[pos], raw[pos + 1]]) as usize;
+        pos += 2;
+        if pos + name_len + 4 > total_len {
+            break;
+        }
+        let name = core::str::from_utf8(&raw[pos..pos + name_len])
+            .unwrap_or("")
+            .to_string();
+        pos += name_len;
+        let data_len = u32::from_le_bytes([raw[pos], raw[pos + 1], raw[pos + 2], raw[pos + 3]]) as usize;
+        pos += 4;
+        if pos + data_len > total_len {
+            break;
+        }
+        let data = raw[pos..pos + data_len].to_vec();
+        pos += data_len;
+        if !name.is_empty() {
+            fs.insert(name, data);
+        }
+    }
+
+    true
+}
+
+fn save_to_disk_locked(fs: &BTreeMap<String, Vec<u8>>) -> bool {
+    if !is_persistent() {
+        return false;
+    }
+    let mut raw = Vec::new();
+    raw.extend_from_slice(MAGIC);
+    raw.extend_from_slice(&0u32.to_le_bytes()); // placeholder for total_len
+    raw.extend_from_slice(&(fs.len() as u32).to_le_bytes());
+
+    for (name, data) in fs.iter() {
+        let nb = name.as_bytes();
+        let nlen = nb.len().min(u16::MAX as usize);
+        if raw.len() + 2 + nlen + 4 + data.len() > MAX_DISK_BYTES {
+            break;
+        }
+        raw.extend_from_slice(&(nlen as u16).to_le_bytes());
+        raw.extend_from_slice(&nb[..nlen]);
+        raw.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        raw.extend_from_slice(data);
+    }
+
+    let total_len = raw.len() as u32;
+    raw[8..12].copy_from_slice(&total_len.to_le_bytes());
+
+    let sectors = (raw.len() + 511) / 512;
+    raw.resize(sectors * 512, 0);
+
+    for s in 0..sectors {
+        let mut sec = [0u8; 512];
+        sec.copy_from_slice(&raw[s * 512..(s + 1) * 512]);
+        if !ata::write_sector(s as u32, &sec) {
+            return false;
+        }
+    }
+    true
+}
 
 pub fn init() {
     let mut fs = FS.lock();
     fs.insert(
         "readme.txt".to_string(),
-        b"Welcome to ArnsOS RAM filesystem!\nCommands: ls, cat, write, append, touch, rm, edit, run\nTry: run demo.as  or  cat script_doc.txt\n".to_vec(),
+        b"Welcome to ArnsOS filesystem!\nCommands: ls, cat, write, append, touch, rm, edit, run, sync\nTry: run demo.as  or  cat script_doc.txt\n".to_vec(),
     );
     fs.insert(
         "demo.as".to_string(),
@@ -32,7 +142,7 @@ print \"Math Check 2: \" sousTotal \"+\" \"(\" sousTotal \"*\" taux \")\" \" = \
         "script_doc.txt".to_string(),
         b"=== ArnsScript Reference (run <file.as>) ===\n\n\
 # Comments start with #\n\n\
-1. Variables (i64 & String):\n\
+1. Variables (f64 & String):\n\
    let x = 42\n\
    let msg = \"Hello\"\n\
    let x = x * 2 + 1\n\n\
@@ -64,6 +174,15 @@ print \"Math Check 2: \" sousTotal \"+\" \"(\" sousTotal \"*\" taux \")\" \" = \
    sleep <ticks>      - Pause (60 ticks = 1 sec)\n\
    clear              - Clear screen\n".to_vec(),
     );
+
+    if load_from_disk(&mut fs) {
+        PERSISTENT.store(true, Ordering::Relaxed);
+    }
+}
+
+pub fn sync() -> bool {
+    let fs = FS.lock();
+    save_to_disk_locked(&fs)
 }
 
 pub fn list() -> Vec<(String, usize)> {
@@ -79,6 +198,7 @@ pub fn read(name: &str) -> Option<Vec<u8>> {
 pub fn write(name: &str, data: &[u8]) {
     let mut fs = FS.lock();
     fs.insert(name.to_string(), data.to_vec());
+    let _ = save_to_disk_locked(&fs);
 }
 
 pub fn append(name: &str, data: &[u8]) {
@@ -88,14 +208,20 @@ pub fn append(name: &str, data: &[u8]) {
         entry.push(b'\n');
     }
     entry.extend_from_slice(data);
+    let _ = save_to_disk_locked(&fs);
 }
 
 pub fn touch(name: &str) {
     let mut fs = FS.lock();
     fs.entry(name.to_string()).or_default();
+    let _ = save_to_disk_locked(&fs);
 }
 
 pub fn remove(name: &str) -> bool {
     let mut fs = FS.lock();
-    fs.remove(name).is_some()
+    let removed = fs.remove(name).is_some();
+    if removed {
+        let _ = save_to_disk_locked(&fs);
+    }
+    removed
 }

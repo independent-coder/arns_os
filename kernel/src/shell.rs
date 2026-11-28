@@ -447,7 +447,7 @@ fn execute(line: &str) {
                 vga_buffer::set_color(Color::Yellow, Color::Black);
                 print!("  files : ");
                 vga_buffer::clear_color();
-                println!("ls cat touch write append rm edit mkfile run");
+                println!("ls cat touch write append rm edit mkfile run sync");
                 vga_buffer::set_color(Color::Yellow, Color::Black);
                 print!("  gfx   : ");
                 vga_buffer::clear_color();
@@ -543,6 +543,15 @@ fn execute(line: &str) {
                 println!("Usage: run <script.as> (try 'run demo.as' or 'cat script_doc.txt')");
             } else {
                 crate::script::run_file(arg);
+            }
+        }
+        "sync" => {
+            if !crate::ramfs::is_persistent() {
+                println!("No persistent ArnsFS disk attached (RAM-only mode).");
+            } else if crate::ramfs::sync() {
+                println!("Synced filesystem to ATA disk (arns_disk.img).");
+            } else {
+                println!("Disk sync failed.");
             }
         }
         "mkfile" => {
@@ -862,7 +871,11 @@ fn print_fetch() {
         ("Video  ", alloc::format!("HD {}x{} 32bpp (Double-Buffered)", fb_w, fb_h)),
         ("Memory ", alloc::format!("{} / {} KiB Heap", used / 1024, total / 1024)),
         ("Uptime ", alloc::format!("{}s | RTC {:02}:{:02}:{:02} UTC", secs, dt.hour, dt.minute, dt.second)),
-        ("RAMFS  ", alloc::format!("{} files | Shell: ArnsShell", files)),
+        ("Disk   ", alloc::format!(
+            "{} files ({})",
+            files,
+            if crate::ramfs::is_persistent() { "ATA Persistent" } else { "RAM-only" }
+        )),
     ];
 
     println!();

@@ -6,6 +6,7 @@ extern crate alloc;
 use bootloader_api::{BootInfo, BootloaderConfig, entry_point};
 
 mod allocator;
+mod ata;
 mod breakout;
 mod editor;
 mod fb;
