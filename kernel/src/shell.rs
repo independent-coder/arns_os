@@ -13,8 +13,8 @@ const PROMPT_LEN: usize = 6;    // "arns> "
 const BUFFER_SIZE: usize = 150; // Fits HD console width comfortably
 
 const COMMANDS: &[&str] = &[
-    "about", "append", "beep", "bench", "calc", "cat", "clear", "color", "cpuid", "crunch",
-    "date", "echo", "edit", "env", "fire", "fps", "gfx", "graph", "help", "history", "ls", "mandel",
+    "about", "append", "beep", "bench", "breakout", "calc", "cat", "clear", "color", "cpuid", "crunch",
+    "date", "echo", "edit", "env", "fetch", "fire", "fps", "gfx", "graph", "help", "history", "ls", "mandel",
     "matrix", "mem", "mute", "piano", "raycast", "reboot", "rm", "sand", "scale", "set", "snake", "sound",
     "splash", "time", "touch", "unset", "uptime", "wm", "write",
 ];
@@ -141,6 +141,7 @@ pub fn handle_key(key: DecodedKey) {
                 && !crate::sand::is_active()
                 && !crate::wm::is_active()
                 && !crate::mandel::is_active()
+                && !crate::breakout::is_active()
             {
                 print_prompt();
             }
@@ -372,6 +373,7 @@ fn execute(line: &str) {
                 println!("--- SYSTEM ---");
                 vga_buffer::clear_color();
                 println!("  about           - System info");
+                println!("  fetch           - Neofetch-style system summary");
                 println!("  cpuid           - Show CPU vendor, brand & features");
                 println!("  bench           - Run CPU & RAM cycle benchmarks");
                 println!("  mem             - Show kernel heap usage");
@@ -426,7 +428,8 @@ fn execute(line: &str) {
                 println!("  snake           - Classic Snake game");
                 println!("  piano           - Playable PC speaker piano");
                 println!("  raycast         - 3D Wolfenstein-style raycaster");
-                println!("  sand            - Falling Sand (PS/2 Mouse + Mode 13h)");
+                println!("  sand            - Falling Sand (PS/2 Mouse + HD)");
+                println!("  breakout        - HD Breakout game (PS/2 Mouse / A-D)");
             }
             _ => {
                 vga_buffer::set_color(Color::LightCyan, Color::Black);
@@ -434,7 +437,7 @@ fn execute(line: &str) {
                 vga_buffer::set_color(Color::Yellow, Color::Black);
                 print!("  sys   : ");
                 vga_buffer::clear_color();
-                println!("about cpuid bench mem uptime date time beep sound mute clear splash reboot");
+                println!("about fetch cpuid bench mem uptime date time beep sound mute clear splash reboot");
                 vga_buffer::set_color(Color::Yellow, Color::Black);
                 print!("  shell : ");
                 vga_buffer::clear_color();
@@ -450,7 +453,7 @@ fn execute(line: &str) {
                 vga_buffer::set_color(Color::Yellow, Color::Black);
                 print!("  games : ");
                 vga_buffer::clear_color();
-                println!("snake piano raycast sand");
+                println!("snake piano raycast sand breakout");
             }
         },
         "calc" => {
@@ -523,6 +526,12 @@ fn execute(line: &str) {
         }
         "mandel" => {
             crate::mandel::start();
+        }
+        "breakout" => {
+            crate::breakout::start();
+        }
+        "fetch" => {
+            print_fetch();
         }
         "fps" => {
             let on = crate::vga_gfx::toggle_fps();
@@ -781,4 +790,77 @@ fn execute(line: &str) {
             println!("Unknown command: '{}' (type 'help')", cmd);
         }
     }
+}
+
+fn read_cpu_brand() -> String {
+    let mut bytes = [0u8; 48];
+    let max_ext = unsafe { core::arch::x86_64::__cpuid(0x8000_0000).eax };
+    if max_ext >= 0x8000_0004 {
+        for (i, leaf) in [0x8000_0002u32, 0x8000_0003, 0x8000_0004].iter().enumerate() {
+            let r = unsafe { core::arch::x86_64::__cpuid(*leaf) };
+            let off = i * 16;
+            bytes[off..off + 4].copy_from_slice(&r.eax.to_le_bytes());
+            bytes[off + 4..off + 8].copy_from_slice(&r.ebx.to_le_bytes());
+            bytes[off + 8..off + 12].copy_from_slice(&r.ecx.to_le_bytes());
+            bytes[off + 12..off + 16].copy_from_slice(&r.edx.to_le_bytes());
+        }
+        let s = core::str::from_utf8(&bytes).unwrap_or("x86_64 CPU");
+        return s.trim_matches('\0').trim().to_string();
+    }
+    String::from("x86_64 CPU")
+}
+
+fn print_fetch() {
+    let logo: [&str; 6] = [
+        r"    ___                    ____  _____ ",
+        r"   /   |  _________  _____/ __ \/ ___/ ",
+        r"  / /| | / ___/ __ \/ ___/ / / /\__ \  ",
+        r" / ___ |/ /  / / / (__  ) /_/ /___/ /  ",
+        r"/_/  |_/_/  /_/ /_/____/\____//____/   ",
+        r"                                       ",
+    ];
+    let (fb_w, fb_h) = crate::fb::dimensions();
+    let (used, _, total) = crate::allocator::stats();
+    let secs = interrupts::ticks() / interrupts::TIMER_HZ;
+    let dt = crate::rtc::read_datetime();
+    let cpu = read_cpu_brand();
+    let files = crate::ramfs::list().len();
+
+    let info: [(&str, String); 6] = [
+        ("OS     ", alloc::format!("ArnsOS v0.4 (x86_64 Rust)")),
+        ("CPU    ", cpu),
+        ("Video  ", alloc::format!("HD {}x{} 32bpp (Double-Buffered)", fb_w, fb_h)),
+        ("Memory ", alloc::format!("{} / {} KiB Heap", used / 1024, total / 1024)),
+        ("Uptime ", alloc::format!("{}s | RTC {:02}:{:02}:{:02} UTC", secs, dt.hour, dt.minute, dt.second)),
+        ("RAMFS  ", alloc::format!("{} files | Shell: ArnsShell", files)),
+    ];
+
+    println!();
+    for i in 0..6 {
+        vga_buffer::set_color(Color::LightCyan, Color::Black);
+        print!("{}  ", logo[i]);
+        vga_buffer::set_color(Color::Yellow, Color::Black);
+        print!("{}: ", info[i].0);
+        vga_buffer::set_color(Color::White, Color::Black);
+        println!("{}", info[i].1);
+    }
+
+    // Color palette swatch
+    print!("                                         ");
+    let swatches = [
+        Color::Red,
+        Color::LightRed,
+        Color::Yellow,
+        Color::LightGreen,
+        Color::LightCyan,
+        Color::LightBlue,
+        Color::Pink,
+        Color::White,
+    ];
+    for c in swatches {
+        vga_buffer::set_color(c, c);
+        print!("   ");
+    }
+    vga_buffer::clear_color();
+    println!("\n");
 }
