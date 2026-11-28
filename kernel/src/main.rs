@@ -274,14 +274,63 @@ fn panic(info: &PanicInfo) -> ! {
     };
     let msg = alloc::format!("Location: {}  |  {}", loc, info.message());
     let secs = interrupts::ticks() / interrupts::TIMER_HZ;
-    let (used, _, total) = allocator::stats();
-    let stats = alloc::format!(
-        "Uptime: {}s  |  Heap: {} / {} KiB  |  Resolution: {}x{} 32bpp",
-        secs,
+    let (used, free, total) = allocator::stats();
+    let pct = (used * 100) / total.max(1);
+    let dt = rtc::read_datetime();
+
+    // Capture live x86_64 CPU control & stack registers at panic time
+    let (rsp, rbp, rflags): (u64, u64, u64);
+    unsafe {
+        core::arch::asm!(
+            "mov {}, rsp",
+            "mov {}, rbp",
+            "pushfq; pop {}",
+            out(reg) rsp,
+            out(reg) rbp,
+            out(reg) rflags,
+            options(nomem, preserves_flags)
+        );
+    }
+    let cr2 = x86_64::registers::control::Cr2::read_raw();
+    let (cr3_frame, _) = x86_64::registers::control::Cr3::read();
+    let cr3 = cr3_frame.start_address().as_u64();
+
+    let active_app = if wm::is_active() {
+        "ArnsWM 2.0"
+    } else if browser::is_active() {
+        "ArnsWeb Browser"
+    } else if viewer::is_active() {
+        "ArnsView HD"
+    } else if paint::is_active() {
+        "ArnsPaint HD"
+    } else if editor::is_active() {
+        "ArnsEdit"
+    } else if mandel::is_active() {
+        "Mandelbrot"
+    } else {
+        "Shell / Kernel"
+    };
+
+    let stats1 = alloc::format!(
+        "Uptime : {}s  |  RTC: {:04}-{:02}-{:02} {:02}:{:02}:{:02} UTC  |  Context: {}",
+        secs, dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second, active_app
+    );
+    let stats2 = alloc::format!(
+        "Heap   : {} / {} KiB ({}% used, {} KiB free)  |  Display: {}x{} 32bpp",
         used / 1024,
         total / 1024,
+        pct,
+        free / 1024,
         fb_w,
         fb_h
+    );
+    let regs1 = alloc::format!(
+        "CPU    : RSP=0x{:016X}  RBP=0x{:016X}",
+        rsp, rbp
+    );
+    let regs2 = alloc::format!(
+        "CTRL   : CR2=0x{:016X}  CR3=0x{:016X}  RFLAGS=0x{:08X}",
+        cr2, cr3, rflags
     );
 
     let mut t: u32 = 0;
@@ -362,7 +411,10 @@ fn panic(info: &PanicInfo) -> ! {
                 row += 1;
             }
 
-            f.draw_str_8x8(box_x, box_y + box_h + 24, &stats, 160, 240, 255, 1);
+            f.draw_str_8x8(box_x, box_y + box_h + 20, &stats1, 160, 240, 255, 1);
+            f.draw_str_8x8(box_x, box_y + box_h + 40, &stats2, 130, 255, 180, 1);
+            f.draw_str_8x8(box_x, box_y + box_h + 68, &regs1, 255, 195, 110, 1);
+            f.draw_str_8x8(box_x, box_y + box_h + 88, &regs2, 255, 195, 110, 1);
             f.draw_str_8x8(
                 box_x,
                 oy + ch.saturating_sub(32),

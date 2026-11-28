@@ -156,50 +156,97 @@ fn save_to_disk_locked(fs: &BTreeMap<String, Vec<u8>>) -> bool {
         return false;
     }
 
-    let mut raw = Vec::new();
-    raw.extend_from_slice(MAGIC);
-    raw.extend_from_slice(&0u32.to_le_bytes()); // placeholder for total_len
-    raw.extend_from_slice(&(fs.len() as u32).to_le_bytes());
-
+    // Pass 1: compute exact total_len and included file_count (0 heap allocation!)
+    let mut total_len: usize = 16;
+    let mut file_count: u32 = 0;
     for (name, data) in fs.iter() {
-        let nb = name.as_bytes();
-        let nlen = nb.len().min(u16::MAX as usize);
-        if raw.len() + 2 + nlen + 4 + data.len() > MAX_DISK_BYTES {
+        let nlen = name.len().min(u16::MAX as usize);
+        let entry_len = 2 + nlen + 4 + data.len();
+        if total_len + entry_len > MAX_DISK_BYTES {
             break;
         }
-        raw.extend_from_slice(&(nlen as u16).to_le_bytes());
-        raw.extend_from_slice(&nb[..nlen]);
-        raw.extend_from_slice(&(data.len() as u32).to_le_bytes());
-        raw.extend_from_slice(data);
+        total_len += entry_len;
+        file_count += 1;
     }
 
-    let total_len = raw.len() as u32;
-    raw[8..12].copy_from_slice(&total_len.to_le_bytes());
+    // Pass 2: stream directly to AHCI/ATA through a fixed 4 KiB stack buffer (0 giant Vec!)
+    let mut chunk = [0u8; 4096];
+    let mut chunk_pos: usize = 0;
+    let mut lba: u32 = 0;
 
-    let sectors = (raw.len() + 511) / 512;
-    raw.resize(sectors * 512, 0);
-
-    let mut s = 0usize;
-    while s < sectors {
-        match backend {
+    let flush_chunk = |buf: &mut [u8; 4096], pos: &mut usize, cur_lba: &mut u32| -> bool {
+        if *pos == 0 {
+            return true;
+        }
+        let sectors = (*pos + 511) / 512;
+        for b in &mut buf[*pos..sectors * 512] {
+            *b = 0;
+        }
+        let ok = match backend {
             DiskBackend::Ahci(idx) => {
-                let chunk = (sectors - s).min(8);
-                if !ahci::write_sectors(idx, s as u64, chunk, &raw[s * 512..(s + chunk) * 512]) {
-                    return false;
-                }
-                s += chunk;
+                ahci::write_sectors(idx, *cur_lba as u64, sectors, &buf[..sectors * 512])
             }
             _ => {
-                let mut sec = [0u8; 512];
-                sec.copy_from_slice(&raw[s * 512..(s + 1) * 512]);
-                if !write_sec(backend, s as u32, &sec) {
-                    return false;
+                let mut all_ok = true;
+                for i in 0..sectors {
+                    let mut sec = [0u8; 512];
+                    sec.copy_from_slice(&buf[i * 512..(i + 1) * 512]);
+                    if !write_sec(backend, *cur_lba + i as u32, &sec) {
+                        all_ok = false;
+                        break;
+                    }
                 }
-                s += 1;
+                all_ok
+            }
+        };
+        *cur_lba += sectors as u32;
+        *pos = 0;
+        ok
+    };
+
+    let push_bytes = |mut src: &[u8],
+                      buf: &mut [u8; 4096],
+                      pos: &mut usize,
+                      cur_lba: &mut u32|
+     -> bool {
+        while !src.is_empty() {
+            let space = 4096 - *pos;
+            let take = src.len().min(space);
+            buf[*pos..*pos + take].copy_from_slice(&src[..take]);
+            *pos += take;
+            src = &src[take..];
+            if *pos == 4096 && !flush_chunk(buf, pos, cur_lba) {
+                return false;
             }
         }
+        true
+    };
+
+    if !push_bytes(MAGIC, &mut chunk, &mut chunk_pos, &mut lba)
+        || !push_bytes(&(total_len as u32).to_le_bytes(), &mut chunk, &mut chunk_pos, &mut lba)
+        || !push_bytes(&file_count.to_le_bytes(), &mut chunk, &mut chunk_pos, &mut lba)
+    {
+        return false;
     }
-    true
+
+    let mut written_files: u32 = 0;
+    for (name, data) in fs.iter() {
+        if written_files >= file_count {
+            break;
+        }
+        let nb = name.as_bytes();
+        let nlen = nb.len().min(u16::MAX as usize);
+        if !push_bytes(&(nlen as u16).to_le_bytes(), &mut chunk, &mut chunk_pos, &mut lba)
+            || !push_bytes(&nb[..nlen], &mut chunk, &mut chunk_pos, &mut lba)
+            || !push_bytes(&(data.len() as u32).to_le_bytes(), &mut chunk, &mut chunk_pos, &mut lba)
+            || !push_bytes(data, &mut chunk, &mut chunk_pos, &mut lba)
+        {
+            return false;
+        }
+        written_files += 1;
+    }
+
+    flush_chunk(&mut chunk, &mut chunk_pos, &mut lba)
 }
 
 pub fn init() {
