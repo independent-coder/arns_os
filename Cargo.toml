@@ -2,6 +2,7 @@
 name = "arns_os_runner"
 version = "0.3.0"
 edition = "2024"
+default-run = "arns_os_runner"
 
 [build-dependencies]
 bootloader = "0.11"
