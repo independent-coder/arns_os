@@ -64,16 +64,31 @@ impl Value {
 struct Env {
     vars: BTreeMap<String, Value>,
     funcs: BTreeMap<String, Vec<String>>,
+    rng: u64,
     steps: usize,
 }
 
 impl Env {
     fn new() -> Self {
+        let seed = interrupts::ticks()
+            .wrapping_mul(6364136223846793005)
+            ^ unsafe { core::arch::x86_64::_rdtsc() }
+            ^ 0x9E37_79B9_7F4A_7C15;
         Self {
             vars: BTreeMap::new(),
             funcs: BTreeMap::new(),
+            rng: if seed == 0 { 1 } else { seed },
             steps: 0,
         }
+    }
+
+    fn next_rand(&mut self) -> u64 {
+        let mut x = self.rng;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        self.rng = x;
+        x
     }
 }
 
@@ -202,11 +217,11 @@ impl<'a> Parser<'a> {
         t
     }
 
-    fn eval_expr(&mut self, env: &Env) -> Result<Value, String> {
+    fn eval_expr(&mut self, env: &mut Env) -> Result<Value, String> {
         self.eval_cmp(env)
     }
 
-    fn eval_cmp(&mut self, env: &Env) -> Result<Value, String> {
+    fn eval_cmp(&mut self, env: &mut Env) -> Result<Value, String> {
         let mut left = self.eval_add(env)?;
         while let Some(op) = self.peek().cloned() {
             let cmp = match op {
@@ -246,7 +261,7 @@ impl<'a> Parser<'a> {
         Ok(left)
     }
 
-    fn eval_add(&mut self, env: &Env) -> Result<Value, String> {
+    fn eval_add(&mut self, env: &mut Env) -> Result<Value, String> {
         let mut left = self.eval_mul(env)?;
         while let Some(op) = self.peek().cloned() {
             match op {
@@ -270,7 +285,7 @@ impl<'a> Parser<'a> {
         Ok(left)
     }
 
-    fn eval_mul(&mut self, env: &Env) -> Result<Value, String> {
+    fn eval_mul(&mut self, env: &mut Env) -> Result<Value, String> {
         let mut left = self.eval_unary(env)?;
         while let Some(op) = self.peek().cloned() {
             match op {
@@ -303,7 +318,7 @@ impl<'a> Parser<'a> {
         Ok(left)
     }
 
-    fn eval_unary(&mut self, env: &Env) -> Result<Value, String> {
+    fn eval_unary(&mut self, env: &mut Env) -> Result<Value, String> {
         if let Some(Tok::Minus) = self.peek() {
             self.next();
             let v = self.eval_unary(env)?;
@@ -312,11 +327,32 @@ impl<'a> Parser<'a> {
         self.eval_atom(env)
     }
 
-    fn eval_atom(&mut self, env: &Env) -> Result<Value, String> {
+    fn eval_atom(&mut self, env: &mut Env) -> Result<Value, String> {
         match self.next().cloned() {
             Some(Tok::Num(n)) => Ok(Value::Num(n)),
             Some(Tok::Str(s)) => Ok(Value::Str(s)),
-            Some(Tok::Ident(name)) => Ok(env.vars.get(&name).cloned().unwrap_or(Value::Num(0.0))),
+            Some(Tok::Ident(name)) => {
+                if name == "rand" && self.peek() == Some(&Tok::LParen) {
+                    self.next(); // consume '('
+                    let a = self.eval_expr(env)?.as_int();
+                    let val = if self.peek() == Some(&Tok::Comma) {
+                        self.next(); // consume ','
+                        let b = self.eval_expr(env)?.as_int();
+                        let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
+                        let span = (hi - lo + 1).max(1) as u64;
+                        lo + (env.next_rand() % span) as i64
+                    } else {
+                        let span = a.max(1) as u64;
+                        (env.next_rand() % span) as i64
+                    };
+                    if self.next() != Some(&Tok::RParen) {
+                        return Err("Expected ')' after rand(...)".to_string());
+                    }
+                    Ok(Value::Num(val as f64))
+                } else {
+                    Ok(env.vars.get(&name).cloned().unwrap_or(Value::Num(0.0)))
+                }
+            }
             Some(Tok::LParen) => {
                 let v = self.eval_expr(env)?;
                 if self.next() != Some(&Tok::RParen) {
@@ -329,7 +365,7 @@ impl<'a> Parser<'a> {
     }
 }
 
-fn eval_str(expr: &str, env: &Env) -> Result<Value, String> {
+fn eval_str(expr: &str, env: &mut Env) -> Result<Value, String> {
     let toks = tokenize(expr)?;
     if toks.is_empty() {
         return Ok(Value::Num(0.0));

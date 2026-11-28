@@ -58,6 +58,7 @@ print \"Math Check 2: \" sousTotal \"+\" \"(\" sousTotal \"*\" taux \")\" \" = \
    call chime\n\
    print \"Line 1\\nLine 2\"\n\n\
 6. Builtins:\n\
+   rand(1, 100)       - Random integer in [min..=max] (or rand(n) in 0..n)\n\
    input x \"Prompt: \" - Read user input (number or string)\n\
    beep <hz> <ms>     - Play PC speaker tone\n\
    sleep <ticks>      - Pause (60 ticks = 1 sec)\n\
