@@ -1,42 +1,13 @@
-use core::fmt::{self, Write};
+use alloc::format;
 use core::sync::atomic::{AtomicBool, Ordering};
 use pc_keyboard::{KeyCode, KeyEvent, KeyState};
 use spin::Mutex;
 use x86_64::instructions::interrupts as cpu_interrupts;
 
+use crate::fb::{self, Framebuffer};
 use crate::sound;
-use crate::vga_gfx::{self, FB_SIZE, WIDTH};
-
-const KEY_START_X: isize = 10; // 10 white keys * 30 px = 300 px centered in 320
-const WHITE_W: isize = 30;
-const WHITE_TOP: isize = 86;
-const WHITE_BOT: isize = 182;
-const BLACK_W: isize = 18;
-const BLACK_BOT: isize = 142;
-
-const SCOPE_X: isize = 10;
-const SCOPE_Y: isize = 22;
-const SCOPE_W: isize = 300;
-const SCOPE_H: isize = 56;
 
 static ACTIVE: AtomicBool = AtomicBool::new(false);
-
-// Custom Mode 13h palette indices
-const COL_BG: u8 = 0;
-const COL_HUD_BG: u8 = 1;
-const COL_TEXT: u8 = 2;
-const COL_ACCENT: u8 = 3;
-const COL_DIM: u8 = 4;
-const COL_SCOPE_BG: u8 = 5;
-const COL_SCOPE_GRID: u8 = 6;
-const COL_SCOPE_WAVE: u8 = 7;
-const COL_WHITE_KEY: u8 = 8;
-const COL_WHITE_SHADE: u8 = 9;
-const COL_WHITE_PRESS: u8 = 10;
-const COL_BLACK_KEY: u8 = 11;
-const COL_BLACK_HI: u8 = 12;
-const COL_BLACK_PRESS: u8 = 13;
-const COL_BORDER: u8 = 14;
 
 const OCT6_FREQ: [u32; 12] = [
     1047, 1109, 1175, 1245, 1319, 1397, 1480, 1568, 1661, 1760, 1865, 1976,
@@ -55,7 +26,6 @@ struct KeyDef {
 }
 
 const KEYS: [KeyDef; 17] = [
-    // White keys
     KeyDef { code: KeyCode::A,    label: b'A', semitone: 0,  is_black: false, white_slot: 0 },
     KeyDef { code: KeyCode::S,    label: b'S', semitone: 2,  is_black: false, white_slot: 1 },
     KeyDef { code: KeyCode::D,    label: b'D', semitone: 4,  is_black: false, white_slot: 2 },
@@ -66,7 +36,6 @@ const KEYS: [KeyDef; 17] = [
     KeyDef { code: KeyCode::K,    label: b'K', semitone: 12, is_black: false, white_slot: 7 },
     KeyDef { code: KeyCode::L,    label: b'L', semitone: 14, is_black: false, white_slot: 8 },
     KeyDef { code: KeyCode::Oem1, label: b';', semitone: 16, is_black: false, white_slot: 9 },
-    // Black keys
     KeyDef { code: KeyCode::W, label: b'W', semitone: 1,  is_black: true, white_slot: 0 },
     KeyDef { code: KeyCode::E, label: b'E', semitone: 3,  is_black: true, white_slot: 1 },
     KeyDef { code: KeyCode::T, label: b'T', semitone: 6,  is_black: true, white_slot: 3 },
@@ -75,32 +44,6 @@ const KEYS: [KeyDef; 17] = [
     KeyDef { code: KeyCode::O, label: b'O', semitone: 13, is_black: true, white_slot: 7 },
     KeyDef { code: KeyCode::P, label: b'P', semitone: 15, is_black: true, white_slot: 8 },
 ];
-
-struct StrBuf {
-    buf: [u8; 48],
-    len: usize,
-}
-
-impl StrBuf {
-    fn new() -> Self {
-        Self { buf: [0; 48], len: 0 }
-    }
-    fn as_str(&self) -> &str {
-        core::str::from_utf8(&self.buf[..self.len]).unwrap_or("")
-    }
-}
-
-impl Write for StrBuf {
-    fn write_str(&mut self, s: &str) -> fmt::Result {
-        for &b in s.as_bytes() {
-            if self.len < self.buf.len() {
-                self.buf[self.len] = b;
-                self.len += 1;
-            }
-        }
-        Ok(())
-    }
-}
 
 struct PianoState {
     octave: u8,
@@ -113,24 +56,6 @@ static STATE: Mutex<PianoState> = Mutex::new(PianoState {
     active_key: None,
     phase: 0,
 });
-
-fn load_palette() {
-    vga_gfx::set_palette_color(COL_BG, 5, 6, 10);
-    vga_gfx::set_palette_color(COL_HUD_BG, 8, 12, 24);
-    vga_gfx::set_palette_color(COL_TEXT, 63, 63, 63);
-    vga_gfx::set_palette_color(COL_ACCENT, 63, 52, 16);
-    vga_gfx::set_palette_color(COL_DIM, 28, 32, 40);
-    vga_gfx::set_palette_color(COL_SCOPE_BG, 2, 10, 8);
-    vga_gfx::set_palette_color(COL_SCOPE_GRID, 6, 22, 18);
-    vga_gfx::set_palette_color(COL_SCOPE_WAVE, 14, 63, 46);
-    vga_gfx::set_palette_color(COL_WHITE_KEY, 58, 59, 61);
-    vga_gfx::set_palette_color(COL_WHITE_SHADE, 38, 40, 44);
-    vga_gfx::set_palette_color(COL_WHITE_PRESS, 18, 54, 63);
-    vga_gfx::set_palette_color(COL_BLACK_KEY, 6, 7, 10);
-    vga_gfx::set_palette_color(COL_BLACK_HI, 18, 20, 26);
-    vga_gfx::set_palette_color(COL_BLACK_PRESS, 58, 36, 10);
-    vga_gfx::set_palette_color(COL_BORDER, 14, 42, 54);
-}
 
 fn note_freq(octave: u8, semitone: u8) -> u32 {
     let oct = octave + (semitone / 12);
@@ -152,16 +77,12 @@ pub fn is_active() -> bool {
 }
 
 pub fn start() {
-    vga_gfx::enter_mode_13h();
-    load_palette();
-
     cpu_interrupts::without_interrupts(|| {
         let mut state = STATE.lock();
         state.octave = 4;
         state.active_key = None;
         state.phase = 0;
     });
-
     ACTIVE.store(true, Ordering::Relaxed);
 }
 
@@ -177,12 +98,9 @@ pub fn handle_event(event: KeyEvent) {
 
     cpu_interrupts::without_interrupts(|| {
         let mut state = STATE.lock();
-
         match event.state {
             KeyState::Down => match event.code {
-                KeyCode::Q | KeyCode::Escape => {
-                    should_stop = true;
-                }
+                KeyCode::Q | KeyCode::Escape => should_stop = true,
                 KeyCode::Z | KeyCode::ArrowLeft => {
                     if state.octave > 2 {
                         state.octave -= 1;
@@ -234,50 +152,55 @@ pub fn handle_event(event: KeyEvent) {
 }
 
 pub fn update() {
+    let (fb_w, fb_h) = fb::dimensions();
     cpu_interrupts::without_interrupts(|| {
         let mut state = STATE.lock();
         state.phase = state.phase.wrapping_add(4);
-        vga_gfx::with_backbuffer(|buf| render(&state, buf));
+        fb::with_fb(|f| render(&state, f, fb_w, fb_h));
     });
-
-    vga_gfx::present();
 }
 
-fn render(state: &PianoState, buf: &mut [u8; FB_SIZE]) {
-    buf.fill(COL_BG);
+fn render(state: &PianoState, f: &mut Framebuffer, fb_w: usize, fb_h: usize) {
+    if fb_w == 0 || fb_h == 0 {
+        return;
+    }
+    let hud_h = 28usize;
+    f.clear(16, 20, 32);
 
-    // 1. Top HUD bar
-    vga_gfx::fill_rect(buf, 0, 0, WIDTH as isize, 16, COL_HUD_BG);
-    let mute_str = if sound::is_muted() { "MUTE" } else { "ON  " };
-    let mut hud = StrBuf::new();
-    if let Some(idx) = state.active_key {
+    // 1. Top HD HUD bar
+    f.fill_rect(0, 0, fb_w, hud_h, 20, 28, 46);
+    f.fill_rect(0, hud_h - 1, fb_w, 1, 56, 189, 248);
+    let mute_str = if sound::is_muted() { "MUTE" } else { "ON" };
+    let hud = if let Some(idx) = state.active_key {
         let semi = KEYS[idx].semitone;
         let oct = state.octave + (semi / 12);
         let name = NOTE_NAMES[(semi % 12) as usize];
         let freq = note_freq(state.octave, semi);
-        let _ = write!(
-            hud,
-            "SYNTH O{} {}{} {:4}Hz SPK:{}",
+        format!(
+            "ARNS SYNTH HD  |  Octave {}  |  Note: {}{} ({} Hz)  |  SPK: {}  |  Z/X:Oct  M:Mute  Q:Exit",
             state.octave, name, oct, freq, mute_str
-        );
+        )
     } else {
-        let _ = write!(
-            hud,
-            "SYNTH O{} ---    0Hz SPK:{}",
+        format!(
+            "ARNS SYNTH HD  |  Octave {}  |  Note: --- (0 Hz)  |  SPK: {}  |  Z/X:Oct  M:Mute  Q:Exit",
             state.octave, mute_str
-        );
-    }
-    vga_gfx::draw_str_8x8(buf, 8, 4, hud.as_str(), COL_TEXT);
+        )
+    };
+    f.draw_str_8x8(12, 10, &hud, 235, 245, 255, 1);
 
-    // 2. Real-time square-wave oscilloscope
-    vga_gfx::fill_rect(buf, SCOPE_X - 1, SCOPE_Y - 1, SCOPE_W + 2, SCOPE_H + 2, COL_BORDER);
-    vga_gfx::fill_rect(buf, SCOPE_X, SCOPE_Y, SCOPE_W, SCOPE_H, COL_SCOPE_BG);
+    // 2. Wide HD Oscilloscope
+    let pad_x = 32usize;
+    let scope_x = pad_x;
+    let scope_y = hud_h + 20;
+    let scope_w = fb_w.saturating_sub(pad_x * 2);
+    let scope_h = ((fb_h.saturating_sub(hud_h + 80)) / 3).max(80);
+    f.fill_rect(scope_x, scope_y, scope_w, scope_h, 8, 32, 26);
+    f.draw_rect_outline(scope_x, scope_y, scope_w, scope_h, 56, 189, 248);
 
-    // Scope grid
-    let mid_y = SCOPE_Y + SCOPE_H / 2;
-    vga_gfx::draw_line(buf, SCOPE_X, mid_y, SCOPE_X + SCOPE_W - 1, mid_y, COL_SCOPE_GRID);
-    for gx in (SCOPE_X + 30..SCOPE_X + SCOPE_W).step_by(30) {
-        vga_gfx::draw_line(buf, gx, SCOPE_Y, gx, SCOPE_Y + SCOPE_H - 1, COL_SCOPE_GRID);
+    let mid_y = scope_y + scope_h / 2;
+    f.fill_rect(scope_x + 1, mid_y, scope_w.saturating_sub(2), 1, 20, 70, 56);
+    for gx in (scope_x + 60..scope_x + scope_w).step_by(60) {
+        f.fill_rect(gx, scope_y + 1, 1, scope_h.saturating_sub(2), 20, 70, 56);
     }
 
     let active_freq = if sound::is_muted() {
@@ -287,66 +210,59 @@ fn render(state: &PianoState, buf: &mut [u8; FB_SIZE]) {
     };
 
     if let Some(freq) = active_freq {
-        let amp = 18isize;
+        let amp = (scope_h / 3).max(16);
         let high_y = mid_y - amp;
         let low_y = mid_y + amp;
         let mut prev_high = false;
-
-        for dx in 0..SCOPE_W {
-            // Fixed-point phase scaled by frequency so higher notes show denser waves
-            let p = ((dx as u32 + state.phase) * freq) / 60;
+        for dx in 2..scope_w.saturating_sub(2) {
+            let p = ((dx as u32 + state.phase) * freq) / 160;
             let is_high = (p & 128) != 0;
             let y = if is_high { high_y } else { low_y };
-
-            if dx > 0 && is_high != prev_high {
-                vga_gfx::draw_line(buf, SCOPE_X + dx, high_y, SCOPE_X + dx, low_y, COL_SCOPE_WAVE);
+            if dx > 2 && is_high != prev_high {
+                f.fill_rect(scope_x + dx, high_y, 2, low_y - high_y + 1, 60, 255, 180);
             } else {
-                vga_gfx::put_pixel(buf, SCOPE_X + dx, y, COL_SCOPE_WAVE);
-                vga_gfx::put_pixel(buf, SCOPE_X + dx, y + 1, COL_SCOPE_WAVE);
+                f.fill_rect(scope_x + dx, y, 2, 2, 60, 255, 180);
             }
             prev_high = is_high;
         }
     } else {
-        vga_gfx::draw_line(buf, SCOPE_X, mid_y, SCOPE_X + SCOPE_W - 1, mid_y, COL_SCOPE_WAVE);
+        f.fill_rect(scope_x + 2, mid_y, scope_w.saturating_sub(4), 2, 40, 140, 100);
     }
 
-    // 3. White keys
-    for (i, key) in KEYS.iter().enumerate().filter(|(_, k)| !k.is_black) {
-        let pressed = state.active_key == Some(i);
-        let x0 = KEY_START_X + (key.white_slot as isize) * WHITE_W;
-        let fill = if pressed { COL_WHITE_PRESS } else { COL_WHITE_KEY };
-        let y_off = if pressed { 2 } else { 0 };
+    // 3. HD Piano Keyboard (10 white keys + 7 black keys)
+    let kb_top = scope_y + scope_h + 24;
+    let kb_h = fb_h.saturating_sub(kb_top + 28).max(120);
+    let white_w = (scope_w / 10).max(40);
+    let kb_w = white_w * 10;
+    let kb_x = (fb_w.saturating_sub(kb_w)) / 2;
 
-        // Key body with 2 px gap between keys
-        vga_gfx::fill_rect(buf, x0, WHITE_TOP + y_off, WHITE_W - 2, WHITE_BOT - WHITE_TOP - y_off, fill);
-        // Bottom 3D lip
-        if !pressed {
-            vga_gfx::fill_rect(buf, x0, WHITE_BOT - 4, WHITE_W - 2, 4, COL_WHITE_SHADE);
+    // White keys
+    for (idx, k) in KEYS.iter().enumerate() {
+        if k.is_black {
+            continue;
         }
-
-        let note = NOTE_NAMES[(key.semitone % 12) as usize].as_bytes()[0];
-        let fg = if pressed { COL_TEXT } else { COL_BLACK_KEY };
-        vga_gfx::draw_char_8x8(buf, x0 + 10, WHITE_BOT - 24 + y_off, note, fg);
-        vga_gfx::draw_char_8x8(buf, x0 + 10, WHITE_BOT - 13 + y_off, key.label, fg);
+        let kx = kb_x + k.white_slot * white_w;
+        let pressed = state.active_key == Some(idx);
+        let (r, g, b) = if pressed { (72, 216, 252) } else { (236, 240, 246) };
+        f.fill_rect(kx + 2, kb_top, white_w - 4, kb_h, r, g, b);
+        f.draw_rect_outline(kx + 2, kb_top, white_w - 4, kb_h, 40, 50, 68);
+        f.draw_char_8x8(kx + white_w / 2 - 4, kb_top + kb_h - 24, k.label, 20, 28, 40, 2);
     }
 
-    // 4. Black keys on top
-    for (i, key) in KEYS.iter().enumerate().filter(|(_, k)| k.is_black) {
-        let pressed = state.active_key == Some(i);
-        let x0 = KEY_START_X + ((key.white_slot + 1) as isize) * WHITE_W - (BLACK_W / 2) - 1;
-        let fill = if pressed { COL_BLACK_PRESS } else { COL_BLACK_KEY };
-        let y_off = if pressed { 2 } else { 0 };
-
-        vga_gfx::fill_rect(buf, x0, WHITE_TOP, BLACK_W, BLACK_BOT - WHITE_TOP + y_off, fill);
-        if !pressed {
-            // Subtle bevel highlight
-            vga_gfx::fill_rect(buf, x0 + 2, WHITE_TOP + 2, BLACK_W - 4, BLACK_BOT - WHITE_TOP - 8, COL_BLACK_HI);
+    // Black keys
+    let black_w = (white_w * 3) / 5;
+    let black_h = (kb_h * 3) / 5;
+    for (idx, k) in KEYS.iter().enumerate() {
+        if !k.is_black {
+            continue;
         }
-
-        let fg = if pressed { COL_ACCENT } else { COL_TEXT };
-        vga_gfx::draw_char_8x8(buf, x0 + 5, BLACK_BOT - 14 + y_off, key.label, fg);
+        let kx = kb_x + (k.white_slot + 1) * white_w - black_w / 2;
+        let pressed = state.active_key == Some(idx);
+        let (r, g, b) = if pressed { (240, 148, 40) } else { (22, 26, 36) };
+        f.fill_rect(kx, kb_top, black_w, black_h, r, g, b);
+        f.draw_rect_outline(kx, kb_top, black_w, black_h, 80, 96, 120);
+        f.draw_char_8x8(kx + black_w / 2 - 4, kb_top + black_h - 24, k.label, 230, 235, 245, 2);
     }
 
-    // 5. Bottom hint
-    vga_gfx::draw_str_8x8(buf, 44, 189, "[Z/X]OCT [M]MUTE [Q]EXIT", COL_DIM);
+    fb::tick_and_draw_fps(f);
 }
