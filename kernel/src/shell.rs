@@ -15,7 +15,7 @@ const BUFFER_SIZE: usize = 150; // Fits HD console width comfortably
 const COMMANDS: &[&str] = &[
     "about", "append", "beep", "bench", "breakout", "calc", "cat", "clear", "color", "cpuid", "crunch",
     "date", "echo", "edit", "env", "fetch", "fire", "fps", "gfx", "graph", "help", "history", "ls", "mandel",
-    "matrix", "mem", "mute", "piano", "raycast", "reboot", "rm", "sand", "scale", "set", "snake", "sound",
+    "matrix", "mem", "mkfile", "mute", "panic", "piano", "raycast", "reboot", "rm", "run", "sand", "scale", "set", "snake", "sound",
     "splash", "time", "touch", "unset", "uptime", "wm", "write",
 ];
 
@@ -409,6 +409,7 @@ fn execute(line: &str) {
                 println!("  rm <f>          - Delete a file");
                 println!("  edit <f>        - Full-screen editor (F2 save, Esc quit)");
                 println!("  mkfile <f> <kb> - Create a <kb> KiB file in RAMFS");
+                println!("  run <file.as>   - Run an ArnsScript program (see script_doc.txt)");
             }
             "gfx" => {
                 vga_buffer::set_color(Color::Yellow, Color::Black);
@@ -446,7 +447,7 @@ fn execute(line: &str) {
                 vga_buffer::set_color(Color::Yellow, Color::Black);
                 print!("  files : ");
                 vga_buffer::clear_color();
-                println!("ls cat touch write append rm edit mkfile");
+                println!("ls cat touch write append rm edit mkfile run");
                 vga_buffer::set_color(Color::Yellow, Color::Black);
                 print!("  gfx   : ");
                 vga_buffer::clear_color();
@@ -536,6 +537,13 @@ fn execute(line: &str) {
         }
         "panic" => {
             panic!("Manual kernel panic triggered by user!");
+        }
+        "run" => {
+            if arg.is_empty() {
+                println!("Usage: run <script.as> (try 'run demo.as' or 'cat script_doc.txt')");
+            } else {
+                crate::script::run_file(arg);
+            }
         }
         "mkfile" => {
             let mut parts = arg.split_whitespace();

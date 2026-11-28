@@ -9,7 +9,39 @@ pub fn init() {
     let mut fs = FS.lock();
     fs.insert(
         "readme.txt".to_string(),
-        b"Welcome to ArnsOS RAM filesystem!\nCommands: ls, cat, write, append, touch, rm\n".to_vec(),
+        b"Welcome to ArnsOS RAM filesystem!\nCommands: ls, cat, write, append, touch, rm, edit, run\nTry: run demo.as  or  cat script_doc.txt\n".to_vec(),
+    );
+    fs.insert(
+        "demo.as".to_string(),
+        b"# ArnsScript Demo!\nlet name = \"ArnsOS\"\nprint \"Hello from \" name \"!\"\n\nlet sum = 0\nfor i = 1 to 10\n    let sum = sum + i\nend\nprint \"Sum 1..10 = \" sum\n\nif sum == 55\n    print \"Math works! Playing chime...\"\n    beep 523 80\n    sleep 6\n    beep 659 80\n    sleep 6\n    beep 784 120\nend\n".to_vec(),
+    );
+    fs.insert(
+        "script_doc.txt".to_string(),
+        b"=== ArnsScript Reference (run <file.as>) ===\n\n\
+# Comments start with #\n\n\
+1. Variables (i64 & String):\n\
+   let x = 42\n\
+   let msg = \"Hello\"\n\
+   let x = x * 2 + 1\n\n\
+2. Printing:\n\
+   print \"Value is: \" x\n\n\
+3. Conditions (== != < <= > >=):\n\
+   if x > 10\n\
+       print \"Big!\"\n\
+   else\n\
+       print \"Small\"\n\
+   end\n\n\
+4. Loops:\n\
+   for i = 1 to 5\n\
+       print \"i = \" i\n\
+   end\n\n\
+   while x > 0\n\
+       let x = x - 1\n\
+   end\n\n\
+5. Builtins:\n\
+   beep <hz> <ms>   - Play PC speaker tone\n\
+   sleep <ticks>    - Pause (60 ticks = 1 sec)\n\
+   clear            - Clear screen\n".to_vec(),
     );
 }
 

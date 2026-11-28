@@ -15,6 +15,7 @@ mod mouse;
 mod ramfs;
 mod rtc;
 mod sand;
+mod script;
 mod wm;
 mod shell;
 mod vga_buffer;
