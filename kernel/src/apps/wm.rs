@@ -445,6 +445,7 @@ impl WmState {
                     self.push_term(format!("File not found: '{}'", arg));
                 }
             }
+            "browse" | "web" => self.pending_launch = Some(PendingLaunch::App("browse")),
             "paint" => self.pending_launch = Some(PendingLaunch::App("paint")),
             "mandel" => self.pending_launch = Some(PendingLaunch::App("mandel")),
             "breakout" => self.pending_launch = Some(PendingLaunch::App("breakout")),
@@ -582,6 +583,7 @@ impl WmState {
                 match win.kind {
                     WinKind::Launcher => {
                         let apps: [(&str, &str); 10] = [
+                            ("ArnsWeb Browser", "browse"),
                             ("ArnsPaint HD", "paint"),
                             ("Mandelbrot 256b", "mandel"),
                             ("Breakout HD", "breakout"),
@@ -590,7 +592,6 @@ impl WmState {
                             ("DOOM Fire", "fire"),
                             ("Matrix Rain", "matrix"),
                             ("Snake Game", "snake"),
-                            ("PC Synth Piano", "piano"),
                             ("Exit to Shell", "shell"),
                         ];
                         let ry = rel_y - 8;
@@ -770,6 +771,7 @@ impl WmState {
             match win.kind {
                 WinKind::Launcher => {
                     let labels = [
+                        "ArnsWeb Browser",
                         "ArnsPaint HD",
                         "Mandelbrot 256b",
                         "Breakout HD",
@@ -778,7 +780,6 @@ impl WmState {
                         "DOOM Fire",
                         "Matrix Rain",
                         "Snake Game",
-                        "PC Synth Piano",
                         "Exit to Shell",
                     ];
                     for (i, label) in labels.iter().enumerate() {
@@ -1198,6 +1199,7 @@ pub fn update() {
             PendingLaunch::App(app) => {
                 RETURN_TO_WM.store(true, Ordering::Relaxed);
                 match app {
+                    "browse" => crate::browser::start("arns://home"),
                     "paint" => crate::paint::start(""),
                     "mandel" => crate::mandel::start(),
                     "breakout" => crate::breakout::start(),

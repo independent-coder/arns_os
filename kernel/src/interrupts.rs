@@ -108,7 +108,7 @@ fn push_scancode(scancode: u8) {
 }
 
 #[inline]
-fn pop_scancode() -> Option<u8> {
+pub fn pop_scancode() -> Option<u8> {
     let tail = SCANCODE_TAIL.load(Ordering::Relaxed);
     if tail == SCANCODE_HEAD.load(Ordering::Acquire) {
         return None;
@@ -227,6 +227,8 @@ pub fn process_keyboard_events() {
                     crate::paint::handle_key(key);
                 } else if crate::viewer::is_active() {
                     crate::viewer::handle_key(key);
+                } else if crate::browser::is_active() {
+                    crate::browser::handle_key(key);
                 } else {
                     crate::shell::handle_key(key);
                 }

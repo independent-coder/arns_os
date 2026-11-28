@@ -41,6 +41,7 @@ fn main() {
         .arg(format!("id=arnsdisk,file={},format=raw,if=none", DISK_IMG))
         .args([
             "-m", "512M",
+            "-nic", "user,model=e1000,hostfwd=tcp::8080-:80",
             "-device", "ide-hd,drive=arnsdisk,bus=ahci.0",
             "-audiodev", "sdl,id=snd0",
             "-machine", "pcspk-audiodev=snd0",

@@ -829,3 +829,60 @@ pub fn speedtest(arg: &str) {
     );
     vga_buffer::clear_color();
 }
+
+/// Fetch a URL (`http://` or `https://` TLS 1.3) with automatic redirects, returning
+/// `(final_url, headers_string, body_bytes)`. Used by `ArnsWeb` browser.
+pub fn fetch_url_full(url_str: &str) -> Result<(String, String, Vec<u8>), String> {
+    if !nic_is_present() {
+        return Err("No Ethernet NIC detected".to_string());
+    }
+    let mut cur_url = parse_url(url_str, None).ok_or_else(|| format!("Invalid URL: {}", url_str))?;
+    for _hop in 0..4 {
+        let response = fetch_once(&cur_url).ok_or_else(|| format!("Connection failed to {}", cur_url.host))?;
+        if response.is_empty() {
+            return Err("Empty HTTP response".to_string());
+        }
+        let split_pos = response
+            .windows(4)
+            .position(|w| w == b"\r\n\r\n")
+            .map(|p| p + 4);
+        let (headers, body) = match split_pos {
+            Some(p) => (&response[..p], &response[p..]),
+            None => (&response[..0], &response[..]),
+        };
+        let hdr_str = String::from_utf8_lossy(headers).into_owned();
+        let status_line = hdr_str.lines().next().unwrap_or("");
+        let is_redir = status_line.contains(" 301 ")
+            || status_line.contains(" 302 ")
+            || status_line.contains(" 307 ")
+            || status_line.contains(" 308 ");
+        if is_redir {
+            if let Some(loc) = hdr_str.lines().find_map(|l| {
+                let (k, v) = l.split_once(':')?;
+                if k.eq_ignore_ascii_case("location") {
+                    Some(v.trim())
+                } else {
+                    None
+                }
+            }) {
+                if loc.starts_with("http://") || loc.starts_with("https://") {
+                    if let Some(next) = parse_url(loc, None) {
+                        cur_url = next;
+                        continue;
+                    }
+                } else if loc.starts_with('/') {
+                    cur_url.path = loc.to_string();
+                    continue;
+                }
+            }
+        }
+        let scheme = if cur_url.https { "https" } else { "http" };
+        let final_url = if (cur_url.https && cur_url.port == 443) || (!cur_url.https && cur_url.port == 80) {
+            format!("{}://{}{}", scheme, cur_url.host, cur_url.path)
+        } else {
+            format!("{}://{}:{}{}", scheme, cur_url.host, cur_url.port, cur_url.path)
+        };
+        return Ok((final_url, hdr_str, body.to_vec()));
+    }
+    Err("Too many redirects".to_string())
+}

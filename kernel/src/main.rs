@@ -18,12 +18,12 @@ mod sysinfo;
 mod vga_buffer;
 
 pub use apps::{
-    breakout, crunch, editor, exif, fire, gfx_demo, grapher, mandel, matrix, paint, piano, raycast, sand,
+    breakout, browser, crunch, editor, exif, fire, gfx_demo, grapher, mandel, matrix, paint, piano, raycast, sand,
     snake, viewer, wm,
 };
 pub use drivers::{ahci, ata, e1000, fb, mouse, pci, rtc, rtl8168, sound, vga_gfx};
 pub use fs::{arnszip, ramfs};
-pub use net::http;
+pub use net::{http, httpd};
 
 use core::panic::PanicInfo;
 use vga_buffer::Color;
@@ -94,7 +94,7 @@ fn boot_splash_anim() {
         wait_ticks(2);
     }
 
-    let sub = "x86_64 Rust Kernel  |  v0.5.1";
+    let sub = "x86_64 Rust Kernel  |  v0.6.0";
     let sub_col = cols.saturating_sub(sub.len()) / 2;
     for (x, &b) in sub.as_bytes().iter().enumerate() {
         vga_buffer::write_char_at(start_row + 6, sub_col + x, b, Color::DarkGray, Color::Black);
@@ -151,7 +151,7 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
     print_splash();
     vga_buffer::set_color(Color::White, Color::Black);
     let (fb_w, fb_h) = fb::dimensions();
-    println!("Welcome to ArnsOS v0.5.1 (x86_64 Rust Kernel | HD {}x{})", fb_w, fb_h);
+    println!("Welcome to ArnsOS v0.6.0 (x86_64 Rust Kernel | HD {}x{})", fb_w, fb_h);
     println!("Type 'help' for a list of commands.\n");
     shell::print_prompt();
 
@@ -186,8 +186,9 @@ pub fn hlt_loop() -> ! {
             let breakout_on = breakout::is_active();
             let paint_on = paint::is_active();
             let viewer_on = viewer::is_active();
+            let browser_on = browser::is_active();
 
-            if matrix_on || fire_on || snake_on || piano_on || gfx_on || raycast_on || grapher_on || editor_on || sand_on || wm_on || mandel_on || breakout_on || paint_on || viewer_on {
+            if matrix_on || fire_on || snake_on || piano_on || gfx_on || raycast_on || grapher_on || editor_on || sand_on || wm_on || mandel_on || breakout_on || paint_on || viewer_on || browser_on {
                 was_active = true;
                 if matrix_on {
                     matrix::update();
@@ -217,6 +218,8 @@ pub fn hlt_loop() -> ! {
                     paint::update();
                 } else if viewer_on {
                     viewer::update();
+                } else if browser_on {
+                    browser::update();
                 }
             } else if was_active {
                 was_active = false;

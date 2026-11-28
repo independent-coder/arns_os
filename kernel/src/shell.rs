@@ -13,8 +13,8 @@ const PROMPT_LEN: usize = 6;    // "arns> "
 const BUFFER_SIZE: usize = 150; // Fits HD console width comfortably
 
 const COMMANDS: &[&str] = &[
-    "about", "append", "beep", "bench", "breakout", "calc", "cat", "clear", "color", "cpuid", "crunch", "curl",
-    "date", "df", "dhcp", "echo", "edit", "env", "fetch", "fire", "fps", "getexif", "gfx", "graph", "help", "history", "httpget", "ls", "lsblk", "lspci", "mandel",
+    "about", "append", "beep", "bench", "breakout", "browse", "calc", "cat", "clear", "color", "cpuid", "crunch", "curl",
+    "date", "df", "dhcp", "echo", "edit", "env", "fetch", "fire", "fps", "getexif", "gfx", "graph", "help", "history", "httpd", "httpget", "ls", "lsblk", "lspci", "mandel",
     "matrix", "mem", "mkfile", "mute", "net", "nslookup", "paint", "panic", "piano", "ping", "raycast", "reboot", "rm", "run", "sand", "scale", "set", "snake", "sound",
     "speedtest", "splash", "sync", "time", "touch", "unset", "unzip", "uptime", "view", "wm", "write", "zip",
 ];
@@ -144,6 +144,7 @@ pub fn handle_key(key: DecodedKey) {
                 && !crate::breakout::is_active()
                 && !crate::paint::is_active()
                 && !crate::viewer::is_active()
+                && !crate::browser::is_active()
             {
                 print_prompt();
             }
@@ -384,6 +385,8 @@ fn execute(line: &str) {
                 println!("  nslookup <host> - Resolve domain name via UDP DNS (port 53)");
                 println!("  dhcp            - Request IP/GW/DNS from router via DHCP");
                 println!("  curl / httpget  - Fetch HTTP/HTTPS (TLS 1.3) URL (-o file)");
+                println!("  browse [url]    - ArnsWeb HD graphical HTML/HTTPS web browser");
+                println!("  httpd [port]    - Start ArnsHTTPD live web server (default port 80)");
                 println!("  speedtest [kb]  - Run HTTPS TLS 1.3 network latency & throughput test");
                 println!("  bench           - Run CPU & RAM cycle benchmarks");
                 println!("  mem             - Show kernel heap usage");
@@ -437,6 +440,7 @@ fn execute(line: &str) {
                 println!("  fps             - Toggle FPS counter overlay in GFX apps");
                 println!("  paint [file]    - ArnsPaint HD (.iaz ArnsZip + .bmp export)");
                 println!("  view <file>     - ArnsView HD image viewer (PNG/JPEG/BMP/IAZ/PPM)");
+                println!("  browse [url]    - ArnsWeb HD graphical HTML/HTTPS web browser");
             }
             "games" => {
                 vga_buffer::set_color(Color::Yellow, Color::Black);
@@ -454,7 +458,7 @@ fn execute(line: &str) {
                 vga_buffer::set_color(Color::Yellow, Color::Black);
                 print!("  sys   : ");
                 vga_buffer::clear_color();
-                println!("about fetch cpuid lspci lsblk net dhcp ping nslookup curl speedtest bench mem uptime date time beep sound mute clear splash reboot");
+                println!("about fetch cpuid lspci lsblk net dhcp ping nslookup curl browse httpd speedtest bench mem uptime date time beep sound mute clear splash reboot");
                 vga_buffer::set_color(Color::Yellow, Color::Black);
                 print!("  shell : ");
                 vga_buffer::clear_color();
@@ -466,7 +470,7 @@ fn execute(line: &str) {
                 vga_buffer::set_color(Color::Yellow, Color::Black);
                 print!("  gfx   : ");
                 vga_buffer::clear_color();
-                println!("matrix fire gfx graph wm mandel paint view fps");
+                println!("matrix fire gfx graph wm mandel paint view browse fps");
                 vga_buffer::set_color(Color::Yellow, Color::Black);
                 print!("  games : ");
                 vga_buffer::clear_color();
@@ -511,7 +515,7 @@ fn execute(line: &str) {
         }
         "about" => {
             let (fb_w, fb_h) = crate::fb::dimensions();
-            println!("ArnsOS v0.5.1 - 64-bit freestanding Rust kernel");
+            println!("ArnsOS v0.6.0 - 64-bit freestanding Rust kernel");
             println!(
                 "Arch: x86_64 | Video: HD {}x{} 32bpp | Input: PS/2 KB+Mouse",
                 fb_w, fb_h
@@ -755,6 +759,13 @@ fn execute(line: &str) {
         }
         "speedtest" => {
             crate::http::speedtest(arg);
+        }
+        "browse" | "web" => {
+            crate::browser::start(arg);
+        }
+        "httpd" => {
+            let port = arg.parse::<u16>().unwrap_or(80);
+            crate::httpd::run(port);
         }
         "getexif" | "exif" => {
             if arg.is_empty() {
@@ -1070,7 +1081,7 @@ fn print_fetch() {
     let files = crate::ramfs::list().len();
 
     let info: [(&str, String); 6] = [
-        ("OS     ", alloc::format!("ArnsOS v0.5.1 (x86_64 Rust)")),
+        ("OS     ", alloc::format!("ArnsOS v0.6.0 (x86_64 Rust)")),
         ("CPU    ", cpu),
         ("Video  ", alloc::format!("HD {}x{} 32bpp (Double-Buffered)", fb_w, fb_h)),
         ("Memory ", alloc::format!("{} / {} KiB Heap", used / 1024, total / 1024)),

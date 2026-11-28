@@ -1,4 +1,5 @@
 pub mod breakout;
+pub mod browser;
 pub mod crunch;
 pub mod editor;
 pub mod exif;

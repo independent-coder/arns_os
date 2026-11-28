@@ -1,4 +1,5 @@
 pub mod http;
+pub mod httpd;
 
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
@@ -172,6 +173,10 @@ fn send_arp_packet(opcode: u16, target_mac: [u8; 6], target_ip: [u8; 4], eth_dst
     frame[38..42].copy_from_slice(&target_ip);
 
     nic_send(&frame)
+}
+
+pub(crate) fn learn_arp(ip: [u8; 4], mac: [u8; 6]) {
+    NET.lock().arp_cache.insert(ip, mac);
 }
 
 pub(crate) fn handle_arp(payload: &[u8]) {
