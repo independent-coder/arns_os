@@ -531,3 +531,56 @@ pub fn curl(arg: &str) {
 
     println!("HTTP: Too many redirects.");
 }
+
+/// Fetch the raw HTTP/HTTPS (TLS 1.3) response body for a URL (with automatic redirects).
+/// Used by ArnsScript (`fetch` and `download` statements).
+pub fn fetch_body(url_str: &str) -> Option<Vec<u8>> {
+    if !nic_is_present() {
+        return None;
+    }
+    let mut cur_url = parse_url(url_str, None)?;
+    for _hop in 0..4 {
+        let response = fetch_once(&cur_url)?;
+        if response.is_empty() {
+            return None;
+        }
+        let split_pos = response
+            .windows(4)
+            .position(|w| w == b"\r\n\r\n")
+            .map(|p| p + 4);
+        let (headers, body) = match split_pos {
+            Some(p) => (&response[..p], &response[p..]),
+            None => (&response[..0], &response[..]),
+        };
+
+        if let Ok(hdr_str) = core::str::from_utf8(headers) {
+            let status_line = hdr_str.lines().next().unwrap_or("");
+            let is_redir = status_line.contains(" 301 ")
+                || status_line.contains(" 302 ")
+                || status_line.contains(" 307 ")
+                || status_line.contains(" 308 ");
+            if is_redir {
+                if let Some(loc) = hdr_str.lines().find_map(|l| {
+                    let (k, v) = l.split_once(':')?;
+                    if k.eq_ignore_ascii_case("location") {
+                        Some(v.trim())
+                    } else {
+                        None
+                    }
+                }) {
+                    if loc.starts_with("http://") || loc.starts_with("https://") {
+                        if let Some(next) = parse_url(loc, None) {
+                            cur_url = next;
+                            continue;
+                        }
+                    } else if loc.starts_with('/') {
+                        cur_url.path = loc.to_string();
+                        continue;
+                    }
+                }
+            }
+        }
+        return Some(body.to_vec());
+    }
+    None
+}

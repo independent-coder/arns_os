@@ -385,6 +385,7 @@ fn is_as_keyword(word: &str) -> bool {
         word,
         "let" | "print" | "input" | "if" | "else" | "while" | "for" | "to"
             | "fn" | "call" | "end" | "beep" | "sleep" | "clear"
+            | "dhcp" | "dns" | "ping" | "fetch" | "download" | "read" | "write" | "view"
     )
 }
 

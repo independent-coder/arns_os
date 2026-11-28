@@ -500,6 +500,100 @@ fn exec_block(lines: &[&str], env: &mut Env) -> Result<(), String> {
         } else if raw == "clear" {
             vga_buffer::clear_screen();
             pc += 1;
+        } else if raw == "dhcp" {
+            crate::net::dhcp();
+            pc += 1;
+        } else if let Some(rest) = raw.strip_prefix("ping ") {
+            let host = eval_str(rest.trim(), env)?.as_str();
+            crate::net::ping(&host);
+            pc += 1;
+        } else if let Some(rest) = raw.strip_prefix("dns ") {
+            let mut parts = rest.trim().splitn(2, char::is_whitespace);
+            let var = parts
+                .next()
+                .ok_or_else(|| "Usage: dns <var> <host>".to_string())?
+                .trim();
+            let host_expr = parts
+                .next()
+                .ok_or_else(|| "Usage: dns <var> <host>".to_string())?
+                .trim();
+            let host = eval_str(host_expr, env)?.as_str();
+            let ip_str = match crate::net::dns_resolve(&host) {
+                Some(ip) => format!("{}.{}.{}.{}", ip[0], ip[1], ip[2], ip[3]),
+                None => String::new(),
+            };
+            env.vars.insert(var.to_string(), Value::Str(ip_str));
+            pc += 1;
+        } else if let Some(rest) = raw.strip_prefix("fetch ") {
+            let mut parts = rest.trim().splitn(2, char::is_whitespace);
+            let var = parts
+                .next()
+                .ok_or_else(|| "Usage: fetch <var> <url>".to_string())?
+                .trim();
+            let url_expr = parts
+                .next()
+                .ok_or_else(|| "Usage: fetch <var> <url>".to_string())?
+                .trim();
+            let url = eval_str(url_expr, env)?.as_str();
+            let body = match crate::http::fetch_body(&url) {
+                Some(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+                None => String::new(),
+            };
+            env.vars.insert(var.to_string(), Value::Str(body));
+            pc += 1;
+        } else if let Some(rest) = raw.strip_prefix("download ") {
+            let toks = tokenize(rest)?;
+            let mut p = Parser { toks: &toks, pos: 0 };
+            let url = p.eval_expr(env)?.as_str();
+            if p.peek() == Some(&Tok::Comma) {
+                p.next();
+            }
+            if p.pos >= p.toks.len() {
+                return Err("Usage: download <url> <filename>".to_string());
+            }
+            let fname = p.eval_expr(env)?.as_str();
+            if let Some(bytes) = crate::http::fetch_body(&url) {
+                let len = bytes.len();
+                crate::ramfs::write(&fname, &bytes);
+                println!("Downloaded '{}' ({} B).", fname, len);
+            } else {
+                println!("Download failed for '{}'.", url);
+            }
+            pc += 1;
+        } else if let Some(rest) = raw.strip_prefix("read ") {
+            let mut parts = rest.trim().splitn(2, char::is_whitespace);
+            let var = parts
+                .next()
+                .ok_or_else(|| "Usage: read <var> <filename>".to_string())?
+                .trim();
+            let fname_expr = parts
+                .next()
+                .ok_or_else(|| "Usage: read <var> <filename>".to_string())?
+                .trim();
+            let fname = eval_str(fname_expr, env)?.as_str();
+            let text = match crate::ramfs::read(&fname) {
+                Some(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+                None => String::new(),
+            };
+            env.vars.insert(var.to_string(), Value::Str(text));
+            pc += 1;
+        } else if let Some(rest) = raw.strip_prefix("write ") {
+            let toks = tokenize(rest)?;
+            let mut p = Parser { toks: &toks, pos: 0 };
+            let fname = p.eval_expr(env)?.as_str();
+            if p.peek() == Some(&Tok::Comma) {
+                p.next();
+            }
+            if p.pos >= p.toks.len() {
+                return Err("Usage: write <filename> <content>".to_string());
+            }
+            let content = p.eval_expr(env)?.as_str();
+            crate::ramfs::write(&fname, content.as_bytes());
+            pc += 1;
+        } else if let Some(rest) = raw.strip_prefix("view ") {
+            let fname = eval_str(rest.trim(), env)?.as_str();
+            crate::viewer::start(&fname);
+            pc += 1;
         } else if let Some(cond_str) = raw.strip_prefix("if ") {
             let (else_idx, end_idx) = find_else_or_end(lines, pc + 1)?;
             let cond = eval_str(cond_str, env)?.as_int() != 0;

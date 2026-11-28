@@ -100,6 +100,23 @@ call fanfare
 | `beep <hz> <ms>` | Play a PC Speaker tone |
 | `sleep <ticks>` | Pause execution (`60` ticks = 1 second) |
 | `clear` | Clear the console screen |
+| `dhcp` | Acquire IP, Gateway & DNS dynamically via DHCP |
+| `dns <var> <host>` | Resolve a hostname via UDP DNS into `<var>` |
+| `ping <ip\|host>` | Send ICMP Echo Requests |
+| `fetch <var> <url>` | Perform an HTTP/HTTPS (TLS 1.3) GET request into `<var>` |
+| `download <url> <file>` | Download an HTTP/HTTPS URL directly into `ArnsFS` |
+| `read <var> <file>` | Read a file from `ArnsFS` into `<var>` |
+| `write <file> <text>` | Write a string/number to a file in `ArnsFS` |
+| `view <file>` | Open an image (`PNG`/`JPEG`/`BMP`/`IAZ`/`PPM`) in **ArnsView HD** |
+
+### Networking & Media Example
+```text
+dns ip "github.com"
+print "github.com = " ip
+
+download "https://img119.imagetwist.com/th/68662/y0li223o5alz.jpg" "pic.jpg"
+view "pic.jpg"
+```
 
 ---
 

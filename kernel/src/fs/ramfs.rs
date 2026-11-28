@@ -259,7 +259,16 @@ print \"Math Check 2: \" sousTotal \"+\" \"(\" sousTotal \"*\" taux \")\" \" = \
    input x \"Prompt: \" - Read user input (number or string)\n\
    beep <hz> <ms>     - Play PC speaker tone\n\
    sleep <ticks>      - Pause (60 ticks = 1 sec)\n\
-   clear              - Clear screen\n".to_vec(),
+   clear              - Clear screen\n\n\
+7. Networking, Files & Media:\n\
+   dhcp                     - Acquire IP/GW/DNS via DHCP\n\
+   dns ip \"github.com\"      - Resolve domain into variable\n\
+   ping \"10.0.2.2\"          - Send ICMP ping\n\
+   fetch body \"https://...\" - HTTP/HTTPS (TLS 1.3) GET into variable\n\
+   download \"https://...\" \"f\" - Download URL to ArnsFS file\n\
+   read txt \"file.txt\"      - Read file into variable\n\
+   write \"out.txt\" txt      - Write text to file\n\
+   view \"img.jpg\"           - Open image in ArnsView HD\n".to_vec(),
     );
 
     if load_from_disk(&mut fs) {
