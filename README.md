@@ -9,7 +9,7 @@ A freestanding 64-bit (`x86_64`) operating system written **100% in Rust**, boot
 - **Kernel & Hardware**
   - Freestanding `#![no_std]` `x86_64` Rust kernel (`bootloader_api 0.11`) with PII-free builds (`strip = "debuginfo"` + dynamic `--remap-path-prefix`)
   - **100% native 32-bit RGB/BGR HD linear framebuffer** (`kernel/src/drivers/fb.rs`) with full **RAM double-buffering** (zero flicker) and automatic max-resolution detection
-  - **96 MiB kernel heap** (`linked_list_allocator`) + **4-level Paging MMIO mapper & physical DMA frame allocator** (`kernel/src/memory.rs`)
+  - **128 MiB kernel heap** (`linked_list_allocator`) + **4-level Paging MMIO mapper & physical DMA frame allocator** (`kernel/src/memory.rs`)
   - **PCI Bus Scanner** (`kernel/src/drivers/pci.rs`, `lspci`) + **100% Rust AHCI SATA DMA driver** (`kernel/src/drivers/ahci.rs`, `lsblk`) with `IDENTIFY DEVICE` & 4 KiB burst LBA48 `READ/WRITE_DMA_EXT`
   - **Custom Networking Stack + TLS 1.3** (`kernel/src/drivers/e1000.rs`, `kernel/src/drivers/rtl8168.rs`, `kernel/src/net/`): Intel e1000 & Realtek RTL8168/8111 Gigabit DMA drivers, Ethernet II, ARP, IPv4, ICMP (`ping`), UDP/DNS (`nslookup`), **DHCP** (`dhcp`), and **TCP + HTTP/HTTPS (TLS 1.3 `AES-128-GCM-SHA256`)** (`curl` / `httpget`)
   - **8259 PIC + PIT (60 Hz)** with hardware IRQ masking & lock-free PS/2 keyboard scancode ring-buffer
@@ -20,7 +20,7 @@ A freestanding 64-bit (`x86_64`) operating system written **100% in Rust**, boot
 - **Shell, Filesystem & ArnsScript IDE**
   - Native HD console with **`scale <1|1.5|2>`** (defaults to `1.5`: `106×40` in 720p)
   - Dynamic command history (`ArrowUp`/`ArrowDown`, `history`), `Tab` auto-completion, `$VAR` environment variables (`set`, `unset`, `env`), and **`fetch`** (Neofetch-style system info)
-  - **Persistent AHCI SATA DMA / ATA PIO Disk (`ArnsFS`)**: auto-synced 2 MiB `arns_disk.img` under QEMU ICH9-AHCI (`ls`, `cat`, `touch`, `write`, `append`, `rm`, `mkfile`, `sync`, protected by `ARNSFS01` magic check on bare-metal) + Windows host CLI **`arnsfs`** (`cargo run --bin arnsfs -- ls|cat|put|get|rm`, extracts to `exports/`)
+  - **Persistent 64 MiB AHCI SATA DMA / ATA PIO Disk (`ArnsFS`)**: auto-synced 64 MiB `arns_disk.img` under QEMU ICH9-AHCI (`ls`, `df`, `cat`, `touch`, `write`, `append`, `rm`, `mkfile`, `sync`, protected by `ARNSFS01` magic check on bare-metal) + Windows host CLI **`arnsfs`** (`cargo run --bin arnsfs -- ls|cat|put|get|rm`, extracts to `exports/`)
   - **ArnsZip (`.az`)**: custom LZ77+RLE lossless compression with CRC32 verification (`zip` / `unzip`)
   - **ArnsScript (`run <file.as>`)**: built-in interpreted programming language with `f64` decimals & strings, `\n`/`\t` escapes, `input`, `rand(min, max)`, `if/else`, `for`, `while`, `fn/call`, `beep`, `sleep` — see [ARNSSCRIPT.md](ARNSSCRIPT.md)
   - **ArnsEdit (`edit <file>`)**: full-screen HD text editor with `.as` syntax highlighting, **`F5` Save & Run** mini-IDE workflow, live RTC clock, and unsaved-changes confirmation on `Esc`
@@ -84,7 +84,7 @@ Flash the appropriate `.img` to a USB drive using **Rufus** (DD Image mode) or *
 | :--- | :--- |
 | **System** | `about`, `fetch`, `cpuid`, `lspci`, `lsblk`, `net`, `dhcp`, `ping`, `nslookup`, `curl`, `httpget`, `speedtest`, `bench`, `mem`, `uptime`, `date`, `time`, `beep`, `sound`, `mute`, `clear`, `splash`, `panic`, `reboot` |
 | **Shell & Math** | `help [cat]`, `echo`, `set`, `unset`, `env`, `history`, `color`, `scale <1\|1.5\|2>`, `calc`, `crunch`, `graph` |
-| **Files & Scripts** | `ls`, `cat`, `touch`, `write`, `append`, `rm`, `mkfile`, `sync`, `zip`, `unzip`, `getexif`, `edit`, `run` |
+| **Files & Scripts** | `ls`, `df`, `cat`, `touch`, `write`, `append`, `rm`, `mkfile`, `sync`, `zip`, `unzip`, `getexif`, `edit`, `run` |
 | **GFX & WM** | `wm`, `paint`, `view`, `mandel`, `matrix`, `fire`, `gfx`, `fps` |
 | **Games** | `sand`, `breakout`, `raycast`, `snake`, `piano` |
 

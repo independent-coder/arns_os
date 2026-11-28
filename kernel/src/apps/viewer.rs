@@ -258,7 +258,38 @@ fn decode_auto(data: &[u8]) -> Result<DecodedImage, &'static str> {
     }
 }
 
+pub fn start_from_bytes(label: &str, data: &[u8]) {
+    let img = match decode_auto(data) {
+        Ok(i) => i,
+        Err(e) => {
+            crate::println!("ArnsView error: {}", e);
+            return;
+        }
+    };
+
+    *STATE.lock() = Some(ViewerState {
+        filename: label.to_string(),
+        img,
+        fit_mode: true,
+        zoom_pct: 100,
+        pan_x: 0,
+        pan_y: 0,
+        dirty: true,
+    });
+    ACTIVE.store(true, Ordering::Relaxed);
+    update();
+}
+
 pub fn start(filename: &str) {
+    if filename.starts_with("http://") || filename.starts_with("https://") {
+        if let Some(bytes) = crate::http::fetch_body(filename) {
+            let short = filename.rsplit('/').next().filter(|s| !s.is_empty()).unwrap_or("RAM");
+            start_from_bytes(short, &bytes);
+        } else {
+            crate::println!("ArnsView: Failed to download '{}'", filename);
+        }
+        return;
+    }
     let Some(data) = ramfs::read(filename) else {
         crate::println!("File not found: '{}'", filename);
         return;

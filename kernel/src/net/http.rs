@@ -516,10 +516,17 @@ pub fn curl(arg: &str) {
     let url_str = tokens[0];
     let mut explicit_path: Option<&str> = None;
     let mut save_file: Option<&str> = None;
+    let mut pipe_to_view = false;
 
     let mut i = 1;
     while i < tokens.len() {
-        if tokens[i] == "-o" && i + 1 < tokens.len() {
+        if tokens[i] == ">" && i + 1 < tokens.len() && tokens[i + 1].eq_ignore_ascii_case("view") {
+            pipe_to_view = true;
+            i += 2;
+        } else if tokens[i].eq_ignore_ascii_case(">view") {
+            pipe_to_view = true;
+            i += 1;
+        } else if tokens[i] == "-o" && i + 1 < tokens.len() {
             save_file = Some(tokens[i + 1]);
             i += 2;
         } else if tokens[i].starts_with('/') && explicit_path.is_none() && !url_str.contains("://") {
@@ -592,7 +599,15 @@ pub fn curl(arg: &str) {
         );
         vga_buffer::clear_color();
 
-        if let Some(fname) = save_file {
+        if pipe_to_view {
+            let short = cur_url
+                .path
+                .rsplit('/')
+                .next()
+                .filter(|s| !s.is_empty())
+                .unwrap_or("RAM");
+            crate::viewer::start_from_bytes(short, body);
+        } else if let Some(fname) = save_file {
             ramfs::write(fname, body);
             println!("Saved body to '{}' ({} B).", fname, body.len());
         } else {

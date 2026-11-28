@@ -4,7 +4,7 @@ use std::path::Path;
 use std::process::Command;
 
 const DISK_IMG: &str = "arns_disk.img";
-const DISK_SIZE: u64 = 2 * 1024 * 1024; // 2 MiB persistent ArnsFS disk
+const DISK_SIZE: u64 = 64 * 1024 * 1024; // 64 MiB persistent ArnsFS disk
 
 fn ensure_disk_image() {
     if !Path::new(DISK_IMG).exists() {
@@ -19,6 +19,13 @@ fn ensure_disk_image() {
         header[0..8].copy_from_slice(b"ARNSFS01");
         f.write_all(&header).expect("Failed to write ArnsFS header");
         f.set_len(DISK_SIZE).expect("Failed to size arns_disk.img");
+    } else if let Ok(f) = OpenOptions::new().write(true).open(DISK_IMG) {
+        // Transparently expand existing smaller disk images (e.g. 2 MiB -> 64 MiB) without losing data
+        if let Ok(meta) = f.metadata() {
+            if meta.len() < DISK_SIZE {
+                let _ = f.set_len(DISK_SIZE);
+            }
+        }
     }
 }
 
@@ -33,7 +40,7 @@ fn main() {
         .arg("-drive")
         .arg(format!("id=arnsdisk,file={},format=raw,if=none", DISK_IMG))
         .args([
-            "-m", "256M",
+            "-m", "512M",
             "-device", "ide-hd,drive=arnsdisk,bus=ahci.0",
             "-audiodev", "sdl,id=snd0",
             "-machine", "pcspk-audiodev=snd0",

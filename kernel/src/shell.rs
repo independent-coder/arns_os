@@ -14,7 +14,7 @@ const BUFFER_SIZE: usize = 150; // Fits HD console width comfortably
 
 const COMMANDS: &[&str] = &[
     "about", "append", "beep", "bench", "breakout", "calc", "cat", "clear", "color", "cpuid", "crunch", "curl",
-    "date", "dhcp", "echo", "edit", "env", "fetch", "fire", "fps", "getexif", "gfx", "graph", "help", "history", "httpget", "ls", "lsblk", "lspci", "mandel",
+    "date", "df", "dhcp", "echo", "edit", "env", "fetch", "fire", "fps", "getexif", "gfx", "graph", "help", "history", "httpget", "ls", "lsblk", "lspci", "mandel",
     "matrix", "mem", "mkfile", "mute", "net", "nslookup", "paint", "panic", "piano", "ping", "raycast", "reboot", "rm", "run", "sand", "scale", "set", "snake", "sound",
     "speedtest", "splash", "sync", "time", "touch", "unset", "unzip", "uptime", "view", "wm", "write", "zip",
 ];
@@ -412,6 +412,7 @@ fn execute(line: &str) {
                 println!("--- FILES (RAMFS) ---");
                 vga_buffer::clear_color();
                 println!("  ls              - List files in RAM");
+                println!("  df              - Show ArnsFS disk & kernel heap space usage");
                 println!("  cat <f>         - Print file contents");
                 println!("  touch <f>       - Create an empty file");
                 println!("  write <f> <txt> - Overwrite file with text");
@@ -461,7 +462,7 @@ fn execute(line: &str) {
                 vga_buffer::set_color(Color::Yellow, Color::Black);
                 print!("  files : ");
                 vga_buffer::clear_color();
-                println!("ls cat touch write append rm edit mkfile run sync zip unzip getexif");
+                println!("ls df cat touch write append rm edit mkfile run sync zip unzip getexif");
                 vga_buffer::set_color(Color::Yellow, Color::Black);
                 print!("  gfx   : ");
                 vga_buffer::clear_color();
@@ -914,9 +915,51 @@ fn execute(line: &str) {
                 println!("(empty)");
             } else {
                 for (name, size) in files {
-                    println!("  {:>6} B  {}", size, name);
+                    println!("  {:>8} B  {}", size, name);
                 }
             }
+        }
+        "df" => {
+            let (used, total, count) = crate::ramfs::disk_usage();
+            let free = total.saturating_sub(used);
+            let pct = ((used * 100) / total.max(1)).min(100);
+            let filled = (pct * 20) / 100;
+            let mut bar = [b' '; 20];
+            for b in bar.iter_mut().take(filled) {
+                *b = b'#';
+            }
+            let bar_str = core::str::from_utf8(&bar).unwrap_or("");
+
+            let (h_used, h_free, h_total) = crate::allocator::stats();
+            let h_pct = ((h_used * 100) / h_total.max(1)).min(100);
+            let h_filled = (h_pct * 20) / 100;
+            let mut h_bar = [b' '; 20];
+            for b in h_bar.iter_mut().take(h_filled) {
+                *b = b'#';
+            }
+            let h_bar_str = core::str::from_utf8(&h_bar).unwrap_or("");
+
+            vga_buffer::set_color(Color::Yellow, Color::Black);
+            println!("Filesystem    Backend          Used       Free      Total   Use%");
+            vga_buffer::clear_color();
+            println!(
+                "ArnsFS ({:>2}f)  {:<14} {:>6} KiB {:>6} KiB {:>6} KiB {:>4}% [{}]",
+                count,
+                crate::ramfs::backend_name(),
+                used / 1024,
+                free / 1024,
+                total / 1024,
+                pct,
+                bar_str
+            );
+            println!(
+                "Kernel Heap   RAM            {:>6} KiB {:>6} KiB {:>6} KiB {:>4}% [{}]",
+                h_used / 1024,
+                h_free / 1024,
+                h_total / 1024,
+                h_pct,
+                h_bar_str
+            );
         }
         "cat" => {
             if arg.is_empty() {

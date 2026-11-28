@@ -8,7 +8,7 @@ use spin::Mutex;
 use crate::{ahci, ata};
 
 const MAGIC: &[u8; 8] = b"ARNSFS01";
-const MAX_DISK_BYTES: usize = 2 * 1024 * 1024; // 2 MiB
+pub const MAX_DISK_BYTES: usize = 64 * 1024 * 1024; // 64 MiB
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum DiskBackend {
@@ -284,6 +284,16 @@ pub fn sync() -> bool {
 pub fn list() -> Vec<(String, usize)> {
     let fs = FS.lock();
     fs.iter().map(|(k, v)| (k.clone(), v.len())).collect()
+}
+
+/// Returns `(used_bytes, max_disk_bytes, file_count)`.
+pub fn disk_usage() -> (usize, usize, usize) {
+    let fs = FS.lock();
+    let mut used = 16usize;
+    for (name, data) in fs.iter() {
+        used += 2 + name.len() + 4 + data.len();
+    }
+    (used, MAX_DISK_BYTES, fs.len())
 }
 
 pub fn read(name: &str) -> Option<Vec<u8>> {
