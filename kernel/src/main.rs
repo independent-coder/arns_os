@@ -78,8 +78,9 @@ fn boot_splash_anim() {
     vga_buffer::clear_screen();
     vga_buffer::hide_cursor();
 
-    let start_row = 9;
-    let start_col = (80 - LOGO_LINES[0].len()) / 2;
+    let (cols, rows) = vga_buffer::dims();
+    let start_row = rows.saturating_sub(7) / 2;
+    let start_col = cols.saturating_sub(LOGO_LINES[0].len()) / 2;
 
     for (i, line) in LOGO_LINES.iter().enumerate() {
         let row = start_row + i;
@@ -98,7 +99,7 @@ fn boot_splash_anim() {
     }
 
     let sub = "x86_64 Rust Kernel  |  v0.2";
-    let sub_col = (80 - sub.len()) / 2;
+    let sub_col = cols.saturating_sub(sub.len()) / 2;
     for (x, &b) in sub.as_bytes().iter().enumerate() {
         vga_buffer::write_char_at(start_row + 6, sub_col + x, b, Color::DarkGray, Color::Black);
     }

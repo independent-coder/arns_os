@@ -72,6 +72,11 @@ impl ScreenChar {
 }
 
 #[inline]
+pub fn dims() -> (usize, usize) {
+    grid_dims()
+}
+
+#[inline]
 fn grid_dims() -> (usize, usize) {
     let (fb_w, fb_h) = fb::dimensions();
     if fb_w == 0 || fb_h == 0 {
