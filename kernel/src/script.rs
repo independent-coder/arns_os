@@ -10,21 +10,52 @@ const MAX_STEPS: usize = 50_000;
 
 #[derive(Clone)]
 enum Value {
-    Int(i64),
+    Num(f64),
     Str(String),
 }
 
+fn format_num(n: f64) -> String {
+    let rounded = if n >= 0.0 { (n + 0.5) as i64 } else { (n - 0.5) as i64 };
+    if (n - rounded as f64).abs() < 1e-9 {
+        return format!("{}", rounded);
+    }
+    let neg = n < 0.0;
+    let abs = if neg { -n } else { n };
+    let scaled = (abs * 10_000.0 + 0.5) as u64;
+    let int_part = scaled / 10_000;
+    let mut frac = scaled % 10_000;
+    if frac == 0 {
+        return if neg && int_part > 0 { format!("-{}", int_part) } else { format!("{}", int_part) };
+    }
+    let mut digits = 4usize;
+    while frac % 10 == 0 && digits > 1 {
+        frac /= 10;
+        digits -= 1;
+    }
+    let sign = if neg { "-" } else { "" };
+    match digits {
+        1 => format!("{}{}.{:01}", sign, int_part, frac),
+        2 => format!("{}{}.{:02}", sign, int_part, frac),
+        3 => format!("{}{}.{:03}", sign, int_part, frac),
+        _ => format!("{}{}.{:04}", sign, int_part, frac),
+    }
+}
+
 impl Value {
-    fn as_int(&self) -> i64 {
+    fn as_num(&self) -> f64 {
         match self {
-            Value::Int(n) => *n,
-            Value::Str(s) => s.parse::<i64>().unwrap_or(0),
+            Value::Num(n) => *n,
+            Value::Str(s) => s.parse::<f64>().unwrap_or(0.0),
         }
+    }
+
+    fn as_int(&self) -> i64 {
+        self.as_num() as i64
     }
 
     fn as_str(&self) -> String {
         match self {
-            Value::Int(n) => format!("{}", n),
+            Value::Num(n) => format_num(*n),
             Value::Str(s) => s.clone(),
         }
     }
@@ -46,7 +77,7 @@ impl Env {
 
 #[derive(Clone, Debug, PartialEq)]
 enum Tok {
-    Int(i64),
+    Num(f64),
     Str(String),
     Ident(String),
     Plus,
@@ -94,12 +125,16 @@ fn tokenize(s: &str) -> Result<Vec<Tok>, String> {
         }
         if c.is_ascii_digit() {
             let start = i;
-            while i < b.len() && b[i].is_ascii_digit() {
+            let mut seen_dot = false;
+            while i < b.len() && (b[i].is_ascii_digit() || (b[i] == b'.' && !seen_dot)) {
+                if b[i] == b'.' {
+                    seen_dot = true;
+                }
                 i += 1;
             }
             let num_str = core::str::from_utf8(&b[start..i]).unwrap_or("0");
-            let n = num_str.parse::<i64>().map_err(|_| "Invalid integer".to_string())?;
-            toks.push(Tok::Int(n));
+            let n = num_str.parse::<f64>().map_err(|_| "Invalid number".to_string())?;
+            toks.push(Tok::Num(n));
             continue;
         }
         if c.is_ascii_alphabetic() || c == b'_' {
@@ -172,11 +207,11 @@ impl<'a> Parser<'a> {
                             _ => false,
                         },
                         _ => {
-                            let a = left.as_int();
-                            let b = right.as_int();
+                            let a = left.as_num();
+                            let b = right.as_num();
                             match op {
-                                Tok::EqEq => a == b,
-                                Tok::NotEq => a != b,
+                                Tok::EqEq => (a - b).abs() < 1e-9,
+                                Tok::NotEq => (a - b).abs() >= 1e-9,
                                 Tok::Lt => a < b,
                                 Tok::Le => a <= b,
                                 Tok::Gt => a > b,
@@ -185,7 +220,7 @@ impl<'a> Parser<'a> {
                             }
                         }
                     };
-                    Value::Int(if res { 1 } else { 0 })
+                    Value::Num(if res { 1.0 } else { 0.0 })
                 }
                 _ => break,
             };
@@ -204,13 +239,13 @@ impl<'a> Parser<'a> {
                     left = match (&left, &right) {
                         (Value::Str(a), _) => Value::Str(format!("{}{}", a, right.as_str())),
                         (_, Value::Str(b)) => Value::Str(format!("{}{}", left.as_str(), b)),
-                        _ => Value::Int(left.as_int().wrapping_add(right.as_int())),
+                        _ => Value::Num(left.as_num() + right.as_num()),
                     };
                 }
                 Tok::Minus => {
                     self.next();
                     let right = self.eval_mul(env)?;
-                    left = Value::Int(left.as_int().wrapping_sub(right.as_int()));
+                    left = Value::Num(left.as_num() - right.as_num());
                 }
                 _ => break,
             }
@@ -225,16 +260,16 @@ impl<'a> Parser<'a> {
                 Tok::Star => {
                     self.next();
                     let right = self.eval_unary(env)?;
-                    left = Value::Int(left.as_int().wrapping_mul(right.as_int()));
+                    left = Value::Num(left.as_num() * right.as_num());
                 }
                 Tok::Slash => {
                     self.next();
                     let right = self.eval_unary(env)?;
-                    let r = right.as_int();
-                    if r == 0 {
+                    let r = right.as_num();
+                    if r == 0.0 {
                         return Err("Division by zero".to_string());
                     }
-                    left = Value::Int(left.as_int() / r);
+                    left = Value::Num(left.as_num() / r);
                 }
                 Tok::Percent => {
                     self.next();
@@ -243,7 +278,7 @@ impl<'a> Parser<'a> {
                     if r == 0 {
                         return Err("Modulo by zero".to_string());
                     }
-                    left = Value::Int(left.as_int() % r);
+                    left = Value::Num((left.as_int() % r) as f64);
                 }
                 _ => break,
             }
@@ -255,16 +290,16 @@ impl<'a> Parser<'a> {
         if let Some(Tok::Minus) = self.peek() {
             self.next();
             let v = self.eval_unary(env)?;
-            return Ok(Value::Int(v.as_int().wrapping_neg()));
+            return Ok(Value::Num(-v.as_num()));
         }
         self.eval_atom(env)
     }
 
     fn eval_atom(&mut self, env: &Env) -> Result<Value, String> {
         match self.next().cloned() {
-            Some(Tok::Int(n)) => Ok(Value::Int(n)),
+            Some(Tok::Num(n)) => Ok(Value::Num(n)),
             Some(Tok::Str(s)) => Ok(Value::Str(s)),
-            Some(Tok::Ident(name)) => Ok(env.vars.get(&name).cloned().unwrap_or(Value::Int(0))),
+            Some(Tok::Ident(name)) => Ok(env.vars.get(&name).cloned().unwrap_or(Value::Num(0.0))),
             Some(Tok::LParen) => {
                 let v = self.eval_expr(env)?;
                 if self.next() != Some(&Tok::RParen) {
@@ -280,7 +315,7 @@ impl<'a> Parser<'a> {
 fn eval_str(expr: &str, env: &Env) -> Result<Value, String> {
     let toks = tokenize(expr)?;
     if toks.is_empty() {
-        return Ok(Value::Int(0));
+        return Ok(Value::Num(0.0));
     }
     let mut p = Parser { toks: &toks, pos: 0 };
     p.eval_expr(env)
@@ -384,8 +419,8 @@ fn exec_block(lines: &[&str], env: &mut Env) -> Result<(), String> {
             }
             let entered = interrupts::read_line_blocking();
             let trimmed = entered.trim();
-            let val = if let Ok(n) = trimmed.parse::<i64>() {
-                Value::Int(n)
+            let val = if let Ok(n) = trimmed.parse::<f64>() {
+                Value::Num(n)
             } else {
                 Value::Str(trimmed.to_string())
             };
@@ -444,7 +479,7 @@ fn exec_block(lines: &[&str], env: &mut Env) -> Result<(), String> {
             let start_v = eval_str(start_s.trim(), env)?.as_int();
             let end_v = eval_str(end_s.trim(), env)?.as_int();
             for cur in start_v..=end_v {
-                env.vars.insert(var.clone(), Value::Int(cur));
+                env.vars.insert(var.clone(), Value::Num(cur as f64));
                 exec_block(&lines[pc + 1..end_idx], env)?;
             }
             pc = end_idx + 1;
