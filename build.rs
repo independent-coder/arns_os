@@ -15,7 +15,7 @@ fn main() {
     // Strip host user home path from compiled binary (no PII in panic/debug paths)
     if let Ok(home) = std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")) {
         let mut flags = String::from(
-            "-C relocation-model=static -C link-arg=-no-pie -C link-arg=-z -C link-arg=separate-loadable-segments",
+            "-C relocation-model=static -C link-arg=-no-pie -C link-arg=-z -C link-arg=separate-loadable-segments --cfg aes_force_soft --cfg polyval_force_soft",
         );
         flags.push_str(&format!(" --remap-path-prefix={}=/src", home));
         cmd.env("CARGO_ENCODED_RUSTFLAGS", flags.replace(' ', "\x1f"));

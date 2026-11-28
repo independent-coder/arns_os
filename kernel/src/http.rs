@@ -1,0 +1,533 @@
+use alloc::collections::VecDeque;
+use alloc::format;
+use alloc::string::{String, ToString};
+use alloc::vec;
+use alloc::vec::Vec;
+use embedded_io::{ErrorType, Read as IoRead, Write as IoWrite};
+use embedded_tls::blocking::{
+    Aes128GcmSha256, NoVerify, TlsConfig, TlsConnection, TlsContext,
+};
+use rand_core::{CryptoRng, RngCore};
+
+use crate::net::{
+    dns_resolve, handle_arp, nic_is_present, nic_recv, send_tcp_segment, ETHERTYPE_ARP,
+    ETHERTYPE_IPV4, IP_PROTO_TCP,
+};
+use crate::vga_buffer::{self, Color};
+use crate::{interrupts, println, ramfs};
+
+#[derive(Debug)]
+struct TcpIoError;
+
+impl embedded_io::Error for TcpIoError {
+    fn kind(&self) -> embedded_io::ErrorKind {
+        embedded_io::ErrorKind::Other
+    }
+}
+
+struct TcpStream {
+    dst_ip: [u8; 4],
+    src_port: u16,
+    dst_port: u16,
+    seq: u32,
+    ack: u32,
+    rx_buf: VecDeque<u8>,
+    closed: bool,
+}
+
+impl TcpStream {
+    fn connect(dst_ip: [u8; 4], dst_port: u16) -> Option<Self> {
+        let tsc = unsafe { core::arch::x86_64::_rdtsc() };
+        let src_port: u16 = 49152 + ((tsc as u16) % 15000);
+        let mut seq: u32 = 0x1337_0000 ^ (tsc as u32);
+
+        if !send_tcp_segment(dst_ip, src_port, dst_port, seq, 0, 0x02, &[]) {
+            return None;
+        }
+
+        let mut buf = [0u8; 2048];
+        let start = interrupts::ticks();
+        while interrupts::ticks().wrapping_sub(start) < 240 {
+            if let Some(len) = nic_recv(&mut buf) {
+                if len < 14 {
+                    continue;
+                }
+                let et = u16::from_be_bytes([buf[12], buf[13]]);
+                if et == ETHERTYPE_ARP {
+                    handle_arp(&buf[14..len]);
+                    continue;
+                }
+                if et != ETHERTYPE_IPV4 || len < 14 + 20 {
+                    continue;
+                }
+                let ip_hdr = &buf[14..len];
+                let ihl = ((ip_hdr[0] & 0x0F) as usize) * 4;
+                if ip_hdr[9] != IP_PROTO_TCP || ip_hdr.len() < ihl + 20 {
+                    continue;
+                }
+                let src_ip = [ip_hdr[12], ip_hdr[13], ip_hdr[14], ip_hdr[15]];
+                if src_ip != dst_ip {
+                    continue;
+                }
+                let tcp = &ip_hdr[ihl..];
+                let rx_sport = u16::from_be_bytes([tcp[0], tcp[1]]);
+                let rx_dport = u16::from_be_bytes([tcp[2], tcp[3]]);
+                if rx_sport != dst_port || rx_dport != src_port {
+                    continue;
+                }
+                let flags = tcp[13];
+                if (flags & 0x04) != 0 {
+                    return None;
+                }
+                if (flags & 0x12) == 0x12 {
+                    let peer_seq = u32::from_be_bytes([tcp[4], tcp[5], tcp[6], tcp[7]]);
+                    seq = seq.wrapping_add(1);
+                    let ack = peer_seq.wrapping_add(1);
+                    let _ = send_tcp_segment(dst_ip, src_port, dst_port, seq, ack, 0x10, &[]);
+                    return Some(Self {
+                        dst_ip,
+                        src_port,
+                        dst_port,
+                        seq,
+                        ack,
+                        rx_buf: VecDeque::new(),
+                        closed: false,
+                    });
+                }
+            } else {
+                x86_64::instructions::hlt();
+            }
+        }
+        None
+    }
+
+    fn poll_rx_once(&mut self) -> bool {
+        let mut buf = [0u8; 2048];
+        let Some(len) = nic_recv(&mut buf) else {
+            return false;
+        };
+        if len < 14 {
+            return true;
+        }
+        let et = u16::from_be_bytes([buf[12], buf[13]]);
+        if et == ETHERTYPE_ARP {
+            handle_arp(&buf[14..len]);
+            return true;
+        }
+        if et != ETHERTYPE_IPV4 || len < 14 + 20 {
+            return true;
+        }
+        let ip_hdr = &buf[14..len];
+        let ihl = ((ip_hdr[0] & 0x0F) as usize) * 4;
+        let ip_total_len = u16::from_be_bytes([ip_hdr[2], ip_hdr[3]]) as usize;
+        let ip_end = ip_total_len.min(ip_hdr.len());
+        if ip_hdr[9] != IP_PROTO_TCP || ip_end < ihl + 20 {
+            return true;
+        }
+        let src_ip = [ip_hdr[12], ip_hdr[13], ip_hdr[14], ip_hdr[15]];
+        if src_ip != self.dst_ip {
+            return true;
+        }
+        let tcp = &ip_hdr[ihl..ip_end];
+        let rx_sport = u16::from_be_bytes([tcp[0], tcp[1]]);
+        let rx_dport = u16::from_be_bytes([tcp[2], tcp[3]]);
+        if rx_sport != self.dst_port || rx_dport != self.src_port {
+            return true;
+        }
+        let data_off = ((tcp[12] >> 4) as usize) * 4;
+        if data_off > tcp.len() {
+            return true;
+        }
+        let seg_seq = u32::from_be_bytes([tcp[4], tcp[5], tcp[6], tcp[7]]);
+        let flags = tcp[13];
+        let payload = &tcp[data_off..];
+
+        if !payload.is_empty() && seg_seq == self.ack {
+            self.rx_buf.extend(payload.iter().copied());
+            self.ack = self.ack.wrapping_add(payload.len() as u32);
+            let _ = send_tcp_segment(
+                self.dst_ip,
+                self.src_port,
+                self.dst_port,
+                self.seq,
+                self.ack,
+                0x10,
+                &[],
+            );
+        }
+
+        if (flags & 0x01) != 0 {
+            self.ack = self.ack.wrapping_add(1);
+            self.closed = true;
+            let _ = send_tcp_segment(
+                self.dst_ip,
+                self.src_port,
+                self.dst_port,
+                self.seq,
+                self.ack,
+                0x11,
+                &[],
+            );
+        }
+        if (flags & 0x04) != 0 {
+            self.closed = true;
+        }
+        true
+    }
+}
+
+impl ErrorType for TcpStream {
+    type Error = TcpIoError;
+}
+
+impl IoRead for TcpStream {
+    fn read(&mut self, buf: &mut [u8]) -> Result<usize, Self::Error> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        let start = interrupts::ticks();
+        while self.rx_buf.is_empty() && !self.closed {
+            if !self.poll_rx_once() {
+                if interrupts::ticks().wrapping_sub(start) >= 300 {
+                    break;
+                }
+                x86_64::instructions::hlt();
+            }
+        }
+        let mut n = 0;
+        while n < buf.len() {
+            if let Some(b) = self.rx_buf.pop_front() {
+                buf[n] = b;
+                n += 1;
+            } else {
+                break;
+            }
+        }
+        Ok(n)
+    }
+}
+
+impl IoWrite for TcpStream {
+    fn write(&mut self, buf: &[u8]) -> Result<usize, Self::Error> {
+        if self.closed {
+            return Err(TcpIoError);
+        }
+        let mut sent = 0;
+        while sent < buf.len() {
+            let chunk_len = (buf.len() - sent).min(1400);
+            let chunk = &buf[sent..sent + chunk_len];
+            if !send_tcp_segment(
+                self.dst_ip,
+                self.src_port,
+                self.dst_port,
+                self.seq,
+                self.ack,
+                0x18,
+                chunk,
+            ) {
+                return Err(TcpIoError);
+            }
+            self.seq = self.seq.wrapping_add(chunk_len as u32);
+            sent += chunk_len;
+            while self.poll_rx_once() {}
+        }
+        Ok(sent)
+    }
+
+    fn flush(&mut self) -> Result<(), Self::Error> {
+        Ok(())
+    }
+}
+
+struct TlsRng {
+    state: u64,
+}
+
+impl TlsRng {
+    fn new() -> Self {
+        let tsc = unsafe { core::arch::x86_64::_rdtsc() };
+        let dt = crate::rtc::read_datetime();
+        let seed = tsc
+            ^ ((interrupts::ticks() as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15))
+            ^ ((dt.second as u64) << 40)
+            ^ ((dt.minute as u64) << 32)
+            ^ 0xD1B5_4A32_D192_ED03;
+        Self { state: seed | 1 }
+    }
+}
+
+impl RngCore for TlsRng {
+    fn next_u32(&mut self) -> u32 {
+        self.next_u64() as u32
+    }
+
+    fn next_u64(&mut self) -> u64 {
+        let jitter = unsafe { core::arch::x86_64::_rdtsc() };
+        self.state = self.state.wrapping_add(0x9E37_79B9_7F4A_7C15) ^ jitter;
+        let mut z = self.state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+
+    fn fill_bytes(&mut self, dest: &mut [u8]) {
+        let mut i = 0;
+        while i < dest.len() {
+            let v = self.next_u64().to_le_bytes();
+            let take = (dest.len() - i).min(8);
+            dest[i..i + take].copy_from_slice(&v[..take]);
+            i += take;
+        }
+    }
+
+    fn try_fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), rand_core::Error> {
+        self.fill_bytes(dest);
+        Ok(())
+    }
+}
+
+impl CryptoRng for TlsRng {}
+
+struct ParsedUrl {
+    https: bool,
+    host: String,
+    port: u16,
+    path: String,
+}
+
+fn parse_url(input: &str, explicit_path: Option<&str>) -> Option<ParsedUrl> {
+    let (https, rest) = if let Some(r) = input.strip_prefix("https://") {
+        (true, r)
+    } else if let Some(r) = input.strip_prefix("http://") {
+        (false, r)
+    } else {
+        (false, input)
+    };
+
+    let (host_port, url_path) = match rest.find('/') {
+        Some(idx) => (&rest[..idx], &rest[idx..]),
+        None => (rest, "/"),
+    };
+
+    let (host, port) = match host_port.split_once(':') {
+        Some((h, p)) => (h, p.parse::<u16>().ok()?),
+        None => (host_port, if https { 443 } else { 80 }),
+    };
+
+    if host.is_empty() {
+        return None;
+    }
+
+    let path = match explicit_path {
+        Some(p) if !p.is_empty() => p.to_string(),
+        _ => url_path.to_string(),
+    };
+
+    Some(ParsedUrl {
+        https,
+        host: host.to_string(),
+        port,
+        path,
+    })
+}
+
+fn fetch_once(url: &ParsedUrl) -> Option<Vec<u8>> {
+    let Some(dst_ip) = dns_resolve(&url.host) else {
+        println!("HTTP: DNS lookup failed for '{}'.", url.host);
+        return None;
+    };
+
+    let proto_label = if url.https { "HTTPS/TLS1.3" } else { "HTTP" };
+    println!(
+        "{}: Connecting to {} ({}.{}.{}.{}:{})...",
+        proto_label, url.host, dst_ip[0], dst_ip[1], dst_ip[2], dst_ip[3], url.port
+    );
+
+    let Some(mut stream) = TcpStream::connect(dst_ip, url.port) else {
+        println!("{}: TCP connection failed.", proto_label);
+        return None;
+    };
+
+    let req = format!(
+        "GET {} HTTP/1.0\r\nHost: {}\r\nUser-Agent: ArnsOS/0.5.1\r\nAccept: */*\r\nConnection: close\r\n\r\n",
+        url.path, url.host
+    );
+
+    let mut response = Vec::new();
+    let max_bytes = 1024 * 1024;
+    let mut chunk = [0u8; 2048];
+
+    if url.https {
+        // Heap-allocate 16 KiB TLS record buffers so kernel stack stays tiny
+        let mut rx_record = vec![0u8; 16640];
+        let mut tx_record = vec![0u8; 16640];
+        let config: TlsConfig<Aes128GcmSha256> = TlsConfig::new()
+            .with_server_name(&url.host)
+            .enable_rsa_signatures();
+        let mut rng = TlsRng::new();
+        let mut tls = TlsConnection::new(stream, &mut rx_record, &mut tx_record);
+
+        if let Err(e) = tls.open::<_, NoVerify>(TlsContext::new(&config, &mut rng)) {
+            println!("TLS 1.3 handshake failed: {:?}", e);
+            return None;
+        }
+        vga_buffer::set_color(Color::LightCyan, Color::Black);
+        println!("TLS 1.3: Handshake OK (AES-128-GCM-SHA256)");
+        vga_buffer::clear_color();
+
+        if let Err(e) = tls.write_all(req.as_bytes()) {
+            println!("TLS write error: {:?}", e);
+            return None;
+        }
+        let _ = tls.flush();
+
+        while response.len() < max_bytes {
+            match tls.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(n) => {
+                    let take = n.min(max_bytes - response.len());
+                    response.extend_from_slice(&chunk[..take]);
+                }
+                Err(_) => break,
+            }
+        }
+    } else {
+        if stream.write_all(req.as_bytes()).is_err() {
+            println!("HTTP: Write failed.");
+            return None;
+        }
+        while response.len() < max_bytes {
+            match stream.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(n) => {
+                    let take = n.min(max_bytes - response.len());
+                    response.extend_from_slice(&chunk[..take]);
+                }
+                Err(_) => break,
+            }
+        }
+    }
+
+    Some(response)
+}
+
+/// Perform an HTTP/1.0 or HTTPS (TLS 1.3) GET request with automatic 301/302 redirects.
+pub fn curl(arg: &str) {
+    if !nic_is_present() {
+        println!("No Ethernet NIC detected.");
+        return;
+    }
+
+    let tokens: Vec<&str> = arg.split_whitespace().collect();
+    if tokens.is_empty() {
+        println!("Usage: curl <url> [-o file | file]");
+        println!("  e.g. curl https://example.com");
+        println!("  e.g. curl https://example.com -o page.html");
+        return;
+    }
+
+    let url_str = tokens[0];
+    let mut explicit_path: Option<&str> = None;
+    let mut save_file: Option<&str> = None;
+
+    let mut i = 1;
+    while i < tokens.len() {
+        if tokens[i] == "-o" && i + 1 < tokens.len() {
+            save_file = Some(tokens[i + 1]);
+            i += 2;
+        } else if tokens[i].starts_with('/') && explicit_path.is_none() && !url_str.contains("://") {
+            explicit_path = Some(tokens[i]);
+            i += 1;
+        } else {
+            save_file = Some(tokens[i]);
+            i += 1;
+        }
+    }
+
+    let Some(mut cur_url) = parse_url(url_str, explicit_path) else {
+        println!("Invalid URL: '{}'", url_str);
+        return;
+    };
+
+    for _hop in 0..4 {
+        let Some(response) = fetch_once(&cur_url) else {
+            return;
+        };
+        if response.is_empty() {
+            println!("HTTP: Empty response.");
+            return;
+        }
+
+        let split_pos = response
+            .windows(4)
+            .position(|w| w == b"\r\n\r\n")
+            .map(|p| p + 4);
+        let (headers, body) = match split_pos {
+            Some(p) => (&response[..p], &response[p..]),
+            None => (&response[..0], &response[..]),
+        };
+
+        if let Ok(hdr_str) = core::str::from_utf8(headers) {
+            let status_line = hdr_str.lines().next().unwrap_or("");
+            let is_redir = status_line.contains(" 301 ")
+                || status_line.contains(" 302 ")
+                || status_line.contains(" 307 ")
+                || status_line.contains(" 308 ");
+            if is_redir {
+                if let Some(loc) = hdr_str.lines().find_map(|l| {
+                    let (k, v) = l.split_once(':')?;
+                    if k.eq_ignore_ascii_case("location") {
+                        Some(v.trim())
+                    } else {
+                        None
+                    }
+                }) {
+                    println!("Redirect -> {}", loc);
+                    if loc.starts_with("http://") || loc.starts_with("https://") {
+                        if let Some(next) = parse_url(loc, None) {
+                            cur_url = next;
+                            continue;
+                        }
+                    } else if loc.starts_with('/') {
+                        cur_url.path = loc.to_string();
+                        continue;
+                    }
+                }
+            }
+        }
+
+        vga_buffer::set_color(Color::LightGreen, Color::Black);
+        println!(
+            "HTTP: Received {} bytes ({} B headers, {} B body)",
+            response.len(),
+            headers.len(),
+            body.len()
+        );
+        vga_buffer::clear_color();
+
+        if let Some(fname) = save_file {
+            ramfs::write(fname, body);
+            println!("Saved body to '{}' ({} B).", fname, body.len());
+        } else {
+            if let Ok(hdr_str) = core::str::from_utf8(headers) {
+                if let Some(first_line) = hdr_str.lines().next() {
+                    vga_buffer::set_color(Color::Yellow, Color::Black);
+                    println!("{}", first_line.trim());
+                    vga_buffer::clear_color();
+                }
+            }
+            let preview_len = body.len().min(600);
+            let text = String::from_utf8_lossy(&body[..preview_len]);
+            println!("{}", text);
+            if body.len() > preview_len {
+                println!(
+                    "... ({} more bytes — use '-o <file>' to save)",
+                    body.len() - preview_len
+                );
+            }
+        }
+        return;
+    }
+
+    println!("HTTP: Too many redirects.");
+}

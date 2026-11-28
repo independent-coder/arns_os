@@ -6,11 +6,11 @@ use spin::Mutex;
 use crate::vga_buffer::{self, Color};
 use crate::{e1000, interrupts, println, ramfs, rtl8168};
 
-const ETHERTYPE_ARP: u16 = 0x0806;
-const ETHERTYPE_IPV4: u16 = 0x0800;
+pub(crate) const ETHERTYPE_ARP: u16 = 0x0806;
+pub(crate) const ETHERTYPE_IPV4: u16 = 0x0800;
 
 const IP_PROTO_ICMP: u8 = 1;
-const IP_PROTO_TCP: u8 = 6;
+pub(crate) const IP_PROTO_TCP: u8 = 6;
 const IP_PROTO_UDP: u8 = 17;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -58,7 +58,7 @@ fn nic_kind() -> NicKind {
     NET.lock().nic
 }
 
-fn nic_is_present() -> bool {
+pub(crate) fn nic_is_present() -> bool {
     nic_kind() != NicKind::None
 }
 
@@ -94,7 +94,7 @@ fn nic_send(frame: &[u8]) -> bool {
     }
 }
 
-fn nic_recv(out: &mut [u8]) -> Option<usize> {
+pub(crate) fn nic_recv(out: &mut [u8]) -> Option<usize> {
     match nic_kind() {
         NicKind::E1000 => e1000::recv_frame(out),
         NicKind::Rtl8168 => rtl8168::recv_frame(out),
@@ -182,7 +182,7 @@ fn send_arp_packet(opcode: u16, target_mac: [u8; 6], target_ip: [u8; 4], eth_dst
     nic_send(&frame)
 }
 
-fn handle_arp(payload: &[u8]) {
+pub(crate) fn handle_arp(payload: &[u8]) {
     if payload.len() < 28 {
         return;
     }
@@ -760,7 +760,7 @@ pub fn ping(target: &str) {
     );
 }
 
-fn send_tcp_segment(
+pub(crate) fn send_tcp_segment(
     dst_ip: [u8; 4],
     src_port: u16,
     dst_port: u16,

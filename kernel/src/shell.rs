@@ -13,7 +13,7 @@ const PROMPT_LEN: usize = 6;    // "arns> "
 const BUFFER_SIZE: usize = 150; // Fits HD console width comfortably
 
 const COMMANDS: &[&str] = &[
-    "about", "append", "beep", "bench", "breakout", "calc", "cat", "clear", "color", "cpuid", "crunch",
+    "about", "append", "beep", "bench", "breakout", "calc", "cat", "clear", "color", "cpuid", "crunch", "curl",
     "date", "dhcp", "echo", "edit", "env", "fetch", "fire", "fps", "gfx", "graph", "help", "history", "httpget", "ls", "lsblk", "lspci", "mandel",
     "matrix", "mem", "mkfile", "mute", "net", "nslookup", "paint", "panic", "piano", "ping", "raycast", "reboot", "rm", "run", "sand", "scale", "set", "snake", "sound",
     "splash", "sync", "time", "touch", "unset", "unzip", "uptime", "view", "wm", "write", "zip",
@@ -382,7 +382,7 @@ fn execute(line: &str) {
                 println!("  ping <ip|host>  - Send ICMP Echo Requests (ARP + DNS + IPv4)");
                 println!("  nslookup <host> - Resolve domain name via UDP DNS (port 53)");
                 println!("  dhcp            - Request IP/GW/DNS from router via DHCP");
-                println!("  httpget <h> [p] - Fetch HTTP/1.0 page via TCP (opt: save file)");
+                println!("  curl / httpget  - Fetch HTTP/HTTPS (TLS 1.3) URL (-o file)");
                 println!("  bench           - Run CPU & RAM cycle benchmarks");
                 println!("  mem             - Show kernel heap usage");
                 println!("  uptime          - Show time since boot");
@@ -450,7 +450,7 @@ fn execute(line: &str) {
                 vga_buffer::set_color(Color::Yellow, Color::Black);
                 print!("  sys   : ");
                 vga_buffer::clear_color();
-                println!("about fetch cpuid lspci lsblk net dhcp ping nslookup httpget bench mem uptime date time beep sound mute clear splash reboot");
+                println!("about fetch cpuid lspci lsblk net dhcp ping nslookup curl httpget bench mem uptime date time beep sound mute clear splash reboot");
                 vga_buffer::set_color(Color::Yellow, Color::Black);
                 print!("  shell : ");
                 vga_buffer::clear_color();
@@ -507,7 +507,7 @@ fn execute(line: &str) {
         }
         "about" => {
             let (fb_w, fb_h) = crate::fb::dimensions();
-            println!("ArnsOS v0.5 - 64-bit freestanding Rust kernel");
+            println!("ArnsOS v0.5.1 - 64-bit freestanding Rust kernel");
             println!(
                 "Arch: x86_64 | Video: HD {}x{} 32bpp | Input: PS/2 KB+Mouse",
                 fb_w, fb_h
@@ -746,17 +746,8 @@ fn execute(line: &str) {
         "dhcp" => {
             crate::net::dhcp();
         }
-        "httpget" => {
-            let mut parts = arg.split_whitespace();
-            let host = parts.next().unwrap_or("");
-            let path = parts.next().unwrap_or("/");
-            let save = parts.next();
-            if host.is_empty() {
-                println!("Usage: httpget <host> [path] [save_file]");
-                println!("  e.g. httpget example.com / page.html");
-            } else {
-                crate::net::http_get(host, path, save);
-            }
+        "curl" | "httpget" => {
+            crate::http::curl(arg);
         }
         "ping" => {
             if arg.is_empty() {
@@ -1023,7 +1014,7 @@ fn print_fetch() {
     let files = crate::ramfs::list().len();
 
     let info: [(&str, String); 6] = [
-        ("OS     ", alloc::format!("ArnsOS v0.5 (x86_64 Rust)")),
+        ("OS     ", alloc::format!("ArnsOS v0.5.1 (x86_64 Rust)")),
         ("CPU    ", cpu),
         ("Video  ", alloc::format!("HD {}x{} 32bpp (Double-Buffered)", fb_w, fb_h)),
         ("Memory ", alloc::format!("{} / {} KiB Heap", used / 1024, total / 1024)),
