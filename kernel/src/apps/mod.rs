@@ -10,6 +10,7 @@ pub mod mandel;
 pub mod matrix;
 pub mod paint;
 pub mod piano;
+pub mod raster;
 pub mod raycast;
 pub mod sand;
 pub mod snake;

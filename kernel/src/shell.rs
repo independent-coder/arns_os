@@ -15,7 +15,7 @@ const BUFFER_SIZE: usize = 150; // Fits HD console width comfortably
 const COMMANDS: &[&str] = &[
     "about", "append", "beep", "bench", "breakout", "browse", "calc", "cat", "clear", "color", "cpuid", "crunch", "curl",
     "date", "df", "dhcp", "echo", "edit", "env", "fetch", "fire", "fps", "getexif", "gfx", "graph", "grep", "help", "history", "httpd", "httpget", "ls", "lsblk", "lspci", "mandel",
-    "matrix", "mem", "mkfile", "mute", "net", "nslookup", "paint", "panic", "piano", "ping", "raycast", "reboot", "rm", "run", "sand", "scale", "set", "snake", "sound",
+    "matrix", "mem", "mkfile", "mute", "net", "nslookup", "paint", "panic", "piano", "ping", "raster", "raycast", "reboot", "rm", "run", "sand", "scale", "service", "set", "snake", "sound",
     "speedtest", "splash", "sync", "time", "touch", "unset", "unzip", "uptime", "view", "wm", "write", "zip",
 ];
 
@@ -516,7 +516,7 @@ fn execute(line: &str) {
         }
         "about" => {
             let (fb_w, fb_h) = crate::fb::dimensions();
-            println!("ArnsOS v0.6.0 - 64-bit freestanding Rust kernel");
+            println!("ArnsOS v0.6.1 - 64-bit freestanding Rust kernel");
             println!(
                 "Arch: x86_64 | Video: HD {}x{} 32bpp | Input: PS/2 KB+Mouse",
                 fb_w, fb_h
@@ -883,6 +883,83 @@ fn execute(line: &str) {
                 }
             }
         }
+        "raster" => {
+            crate::raster::start();
+            return;
+        }
+        "service" => {
+            let mut parts = arg.split_whitespace();
+            let sub = parts.next().unwrap_or("list");
+            let name = parts.next().unwrap_or("");
+            let extra = parts.next();
+            match sub {
+                "list" | "ls" => crate::services::list(),
+                "start" => {
+                    if name.is_empty() {
+                        println!("Usage: service start <httpd|netd|autosave> [port]");
+                    } else {
+                        match crate::services::start(name, extra) {
+                            Ok(msg) => {
+                                vga_buffer::set_color(Color::LightGreen, Color::Black);
+                                println!("{}", msg);
+                                vga_buffer::clear_color();
+                            }
+                            Err(e) => {
+                                vga_buffer::set_color(Color::LightRed, Color::Black);
+                                println!("Error: {}", e);
+                                vga_buffer::clear_color();
+                            }
+                        }
+                    }
+                }
+                "stop" => {
+                    if name.is_empty() {
+                        println!("Usage: service stop <httpd|netd|autosave>");
+                    } else {
+                        match crate::services::stop(name) {
+                            Ok(msg) => {
+                                vga_buffer::set_color(Color::Yellow, Color::Black);
+                                println!("{}", msg);
+                                vga_buffer::clear_color();
+                            }
+                            Err(e) => {
+                                vga_buffer::set_color(Color::LightRed, Color::Black);
+                                println!("Error: {}", e);
+                                vga_buffer::clear_color();
+                            }
+                        }
+                    }
+                }
+                "restart" => {
+                    if name.is_empty() {
+                        println!("Usage: service restart <httpd|netd|autosave> [port]");
+                    } else {
+                        match crate::services::restart(name, extra) {
+                            Ok(msg) => {
+                                vga_buffer::set_color(Color::LightGreen, Color::Black);
+                                println!("{}", msg);
+                                vga_buffer::clear_color();
+                            }
+                            Err(e) => {
+                                vga_buffer::set_color(Color::LightRed, Color::Black);
+                                println!("Error: {}", e);
+                                vga_buffer::clear_color();
+                            }
+                        }
+                    }
+                }
+                "status" => {
+                    if name.is_empty() {
+                        crate::services::list();
+                    } else {
+                        crate::services::status(name);
+                    }
+                }
+                _ => {
+                    println!("Usage: service <list|start|stop|restart|status> [httpd|netd|autosave]");
+                }
+            }
+        }
         "set" => {
             if let Some((k, v)) = arg.split_once('=') {
                 let key = k.trim();
@@ -1145,7 +1222,7 @@ fn print_fetch() {
     let files = crate::ramfs::list().len();
 
     let info: [(&str, String); 6] = [
-        ("OS     ", alloc::format!("ArnsOS v0.6.0 (x86_64 Rust)")),
+        ("OS     ", alloc::format!("ArnsOS v0.6.1 (x86_64 Rust)")),
         ("CPU    ", cpu),
         ("Video  ", alloc::format!("HD {}x{} 32bpp (Double-Buffered)", fb_w, fb_h)),
         ("Memory ", alloc::format!("{} / {} KiB Heap", used / 1024, total / 1024)),

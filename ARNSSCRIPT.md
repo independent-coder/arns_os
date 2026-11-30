@@ -128,3 +128,13 @@ Open any `.as` file with `edit <file.as>`:
 - **`F2`**: Save to `ramfs`
 - **`F5`**: Save & Run immediately, then press any key to return to the editor
 - **`Esc`**: Quit (prompts confirmation if there are unsaved changes)
+
+## GDI / Raster Operations (v0.6.1)
+Direct HD framebuffer raster primitives inspired by Windows GDI (`copy` / `srccopy`, `xor` / `srcinvert`, `and` / `srcand`, `or` / `srcpaint`, `not` / `notsrccopy`, `invert` / `dstinvert`):
+
+```arnsscript
+patblt 100 100 300 200 255 0 180 xor
+bitblt 120 120 300 200 100 100 copy
+stretchblt 40 40 1200 640 0 0 1280 720 xor
+raster
+```

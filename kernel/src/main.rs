@@ -13,12 +13,13 @@ mod interrupts;
 mod memory;
 mod net;
 mod script;
+mod services;
 mod shell;
 mod sysinfo;
 mod vga_buffer;
 
 pub use apps::{
-    breakout, browser, crunch, editor, exif, fire, gfx_demo, grapher, mandel, matrix, paint, piano, raycast, sand,
+    breakout, browser, crunch, editor, exif, fire, gfx_demo, grapher, mandel, matrix, paint, piano, raster, raycast, sand,
     snake, viewer, wm,
 };
 pub use drivers::{ahci, ata, e1000, fb, mouse, pci, rtc, rtl8168, sound, vga_gfx};
@@ -94,7 +95,7 @@ fn boot_splash_anim() {
         wait_ticks(2);
     }
 
-    let sub = "x86_64 Rust Kernel  |  v0.6.0";
+    let sub = "x86_64 Rust Kernel  |  v0.6.1";
     let sub_col = cols.saturating_sub(sub.len()) / 2;
     for (x, &b) in sub.as_bytes().iter().enumerate() {
         vga_buffer::write_char_at(start_row + 6, sub_col + x, b, Color::DarkGray, Color::Black);
@@ -151,10 +152,11 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
     print_splash();
     vga_buffer::set_color(Color::White, Color::Black);
     let (fb_w, fb_h) = fb::dimensions();
-    println!("Welcome to ArnsOS v0.6.0 (x86_64 Rust Kernel | HD {}x{})", fb_w, fb_h);
+    println!("Welcome to ArnsOS v0.6.1 (x86_64 Rust Kernel | HD {}x{})", fb_w, fb_h);
     println!("Type 'help' for a list of commands.\n");
     shell::print_prompt();
 
+    interrupts::drain_scancodes();
     hlt_loop();
 }
 
@@ -172,6 +174,8 @@ pub fn hlt_loop() -> ! {
             last_tick = now;
             sound::tick();
 
+            services::poll();
+
             let matrix_on = matrix::is_active();
             let fire_on = fire::is_active();
             let snake_on = snake::is_active();
@@ -187,8 +191,9 @@ pub fn hlt_loop() -> ! {
             let paint_on = paint::is_active();
             let viewer_on = viewer::is_active();
             let browser_on = browser::is_active();
+            let raster_on = raster::is_active();
 
-            if matrix_on || fire_on || snake_on || piano_on || gfx_on || raycast_on || grapher_on || editor_on || sand_on || wm_on || mandel_on || breakout_on || paint_on || viewer_on || browser_on {
+            if matrix_on || fire_on || snake_on || piano_on || gfx_on || raycast_on || grapher_on || editor_on || sand_on || wm_on || mandel_on || breakout_on || paint_on || viewer_on || browser_on || raster_on {
                 was_active = true;
                 if matrix_on {
                     matrix::update();
@@ -220,6 +225,8 @@ pub fn hlt_loop() -> ! {
                     viewer::update();
                 } else if browser_on {
                     browser::update();
+                } else if raster_on {
+                    raster::update();
                 }
             } else if was_active {
                 was_active = false;

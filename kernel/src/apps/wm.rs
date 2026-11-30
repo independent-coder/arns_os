@@ -12,6 +12,8 @@ const TOPBAR_H: usize = 24;
 const DOCK_H: usize = 32;
 const TITLE_H: usize = 22;
 const NUM_WINS: usize = 6;
+const CURSOR_W: usize = 13;
+const CURSOR_H: usize = 13;
 
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 static RETURN_TO_WM: AtomicBool = AtomicBool::new(false);
@@ -86,6 +88,11 @@ struct WmState {
     // Windowed Terminal state
     term_lines: Vec<String>,
     term_input: String,
+    // Separate cursor save/restore buffer (avoids full desktop redraw on mouse move)
+    cursor_saved: [u8; CURSOR_W * CURSOR_H * 4],
+    cursor_x: usize,
+    cursor_y: usize,
+    cursor_drawn: bool,
 }
 
 fn is_image_name(name: &str) -> bool {
@@ -108,13 +115,13 @@ impl WmState {
                 x: 20,
                 y: 38,
                 w: 205,
-                h: 315,
+                h: 342,
                 min_w: 190,
                 min_h: 260,
                 open: true,
                 minimized: false,
                 maximized: false,
-                saved_rect: (20, 38, 205, 315),
+                saved_rect: (20, 38, 205, 342),
             },
             Window {
                 kind: WinKind::Files,
@@ -219,6 +226,7 @@ impl WmState {
         self.term_lines
             .push(String::from("ArnsWM 2.0 Terminal — type 'help', 'ls', 'df', 'net', 'view <f>'"));
         self.term_input.clear();
+        self.cursor_drawn = false;
         self.initialized = true;
     }
 
@@ -582,7 +590,7 @@ impl WmState {
 
                 match win.kind {
                     WinKind::Launcher => {
-                        let apps: [(&str, &str); 10] = [
+                        let apps: [(&str, &str); 11] = [
                             ("ArnsWeb Browser", "browse"),
                             ("ArnsPaint HD", "paint"),
                             ("Mandelbrot 256b", "mandel"),
@@ -592,6 +600,7 @@ impl WmState {
                             ("DOOM Fire", "fire"),
                             ("Matrix Rain", "matrix"),
                             ("Snake Game", "snake"),
+                            ("Raster GDI", "raster"),
                             ("Exit to Shell", "shell"),
                         ];
                         let ry = rel_y - 8;
@@ -780,6 +789,7 @@ impl WmState {
                         "DOOM Fire",
                         "Matrix Rain",
                         "Snake Game",
+                        "Raster GDI",
                         "Exit to Shell",
                     ];
                     for (i, label) in labels.iter().enumerate() {
@@ -793,7 +803,7 @@ impl WmState {
                             && my < (by + 22) as i32;
                         let (r, g, b) = if hovered {
                             (46, 125, 185)
-                        } else if i == 9 {
+                        } else if i == 10 {
                             (70, 36, 48)
                         } else {
                             (34, 48, 72)
@@ -1076,19 +1086,18 @@ impl WmState {
                 f.fill_rect(bx + 20, dock_y + 25, 68, 2, bar_c.0, bar_c.1, bar_c.2);
             }
         }
+    }
+}
 
-        // Crisp HD mouse arrow cursor
-        let cx = mx.max(0) as usize;
-        let cy = my.max(0) as usize;
-        for dy in 0..13usize {
-            let span = (13 - dy).min(dy + 1);
-            for dx in 0..span {
-                let is_edge = dx == 0 || dx + 1 == span || dy == 12;
-                if is_edge {
-                    f.put_pixel(cx + dx, cy + dy, 0, 0, 0);
-                } else {
-                    f.put_pixel(cx + dx, cy + dy, 255, 255, 255);
-                }
+fn draw_cursor(f: &mut Framebuffer, cx: usize, cy: usize) {
+    for dy in 0..CURSOR_H {
+        let span = (CURSOR_H - dy).min(dy + 1);
+        for dx in 0..span {
+            let is_edge = dx == 0 || dx + 1 == span || dy == CURSOR_H - 1;
+            if is_edge {
+                f.put_pixel(cx + dx, cy + dy, 0, 0, 0);
+            } else {
+                f.put_pixel(cx + dx, cy + dy, 255, 255, 255);
             }
         }
     }
@@ -1131,6 +1140,10 @@ static STATE: Mutex<WmState> = Mutex::new(WmState {
     cached_img: None,
     term_lines: Vec::new(),
     term_input: String::new(),
+    cursor_saved: [0u8; CURSOR_W * CURSOR_H * 4],
+    cursor_x: 0,
+    cursor_y: 0,
+    cursor_drawn: false,
 });
 
 pub fn is_active() -> bool {
@@ -1175,17 +1188,46 @@ pub fn update() {
         let mut s = STATE.lock();
         s.frame = s.frame.wrapping_add(1);
         let cur_sec = interrupts::ticks() / interrupts::TIMER_HZ;
-        if mx != s.prev_mx || my != s.prev_my || left != s.prev_left || cur_sec != s.last_sec {
-            s.prev_mx = mx;
-            s.prev_my = my;
+        let mouse_moved = mx != s.prev_mx || my != s.prev_my;
+        if cur_sec != s.last_sec {
             s.last_sec = cur_sec;
             s.dirty = true;
         }
         s.handle_mouse(mx, my, left, fb_w as i32, fb_h as i32);
         let l = s.pending_launch.take();
-        if l.is_none() && s.dirty {
-            s.dirty = false;
-            fb::with_fb(|f| s.render(f, fb_w, fb_h, mx, my));
+        if l.is_none() {
+            let cx = mx.max(0) as usize;
+            let cy = my.max(0) as usize;
+            if s.dirty {
+                s.dirty = false;
+                s.prev_mx = mx;
+                s.prev_my = my;
+                fb::with_fb(|f| {
+                    s.render(f, fb_w, fb_h, mx, my);
+                    f.save_rect_bytes(cx, cy, CURSOR_W, CURSOR_H, &mut s.cursor_saved);
+                    draw_cursor(f, cx, cy);
+                    s.cursor_x = cx;
+                    s.cursor_y = cy;
+                    s.cursor_drawn = true;
+                });
+            } else if mouse_moved {
+                s.prev_mx = mx;
+                s.prev_my = my;
+                fb::with_fb_no_present(|f| {
+                    if s.cursor_drawn {
+                        let ox = s.cursor_x;
+                        let oy = s.cursor_y;
+                        f.restore_rect_bytes(ox, oy, CURSOR_W, CURSOR_H, &s.cursor_saved);
+                        f.present_rect(ox, oy, CURSOR_W, CURSOR_H);
+                    }
+                    f.save_rect_bytes(cx, cy, CURSOR_W, CURSOR_H, &mut s.cursor_saved);
+                    draw_cursor(f, cx, cy);
+                    f.present_rect(cx, cy, CURSOR_W, CURSOR_H);
+                    s.cursor_x = cx;
+                    s.cursor_y = cy;
+                    s.cursor_drawn = true;
+                });
+            }
         }
         l
     };
@@ -1208,6 +1250,7 @@ pub fn update() {
                     "fire" => crate::fire::start(),
                     "matrix" => crate::matrix::start(),
                     "snake" => crate::snake::start(),
+                    "raster" => crate::raster::start(),
                     "piano" => crate::piano::start(),
                     _ => {
                         RETURN_TO_WM.store(false, Ordering::Relaxed);

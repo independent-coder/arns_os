@@ -59,21 +59,43 @@ fn set_sample_rate(rate: u8) {
     let _ = read_data(); // ACK
 }
 
+fn flush_output_buffer() {
+    unsafe {
+        let mut status = Port::<u8>::new(0x64);
+        let mut data = Port::<u8>::new(0x60);
+        for _ in 0..256 {
+            if (status.read() & 0x01) == 0 {
+                break;
+            }
+            let _ = data.read();
+        }
+    }
+}
+
 pub fn init() {
     unsafe {
         let mut cmd = Port::<u8>::new(0x64);
         let mut data = Port::<u8>::new(0x60);
 
+        // Disable keyboard and mouse ports while configuring the 8042 controller
+        wait_write();
+        cmd.write(0xAD);
+        wait_write();
+        cmd.write(0xA7);
+
+        // Flush any stale scancodes/bytes from port 0x60 so they cannot corrupt config reads
+        flush_output_buffer();
+
         // Enable auxiliary mouse device
         wait_write();
         cmd.write(0xA8);
 
-        // Enable IRQ 12 in PS/2 controller configuration byte
+        // Enable IRQ 1 (keyboard) & IRQ 12 (mouse) and both clocks in 8042 config byte
         wait_write();
         cmd.write(0x20);
         let mut status = read_data();
-        status |= 0x02;  // Enable IRQ 12
-        status &= !0x20; // Enable mouse clock
+        status |= 0x01 | 0x02;    // Enable IRQ 1 & IRQ 12
+        status &= !(0x10 | 0x20); // Enable keyboard & mouse clocks
         wait_write();
         cmd.write(0x60);
         wait_write();
@@ -97,6 +119,11 @@ pub fn init() {
         // Enable packet streaming
         write_mouse(0xF4);
         let _ = read_data(); // ACK
+
+        // Flush any stray bytes and re-enable keyboard port
+        flush_output_buffer();
+        wait_write();
+        cmd.write(0xAE);
     }
 }
 

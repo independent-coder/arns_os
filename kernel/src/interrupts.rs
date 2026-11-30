@@ -118,6 +118,10 @@ pub fn pop_scancode() -> Option<u8> {
     Some(scancode)
 }
 
+pub fn drain_scancodes() {
+    while pop_scancode().is_some() {}
+}
+
 pub fn wait_any_key() {
     let mut kb = Keyboard::new(
         ScancodeSet1::new(),
@@ -229,6 +233,8 @@ pub fn process_keyboard_events() {
                     crate::viewer::handle_key(key);
                 } else if crate::browser::is_active() {
                     crate::browser::handle_key(key);
+                } else if crate::raster::is_active() {
+                    crate::raster::handle_key(key);
                 } else {
                     crate::shell::handle_key(key);
                 }

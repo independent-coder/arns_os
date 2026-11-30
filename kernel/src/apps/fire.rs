@@ -228,12 +228,46 @@ fn render(state: &FireState, f: &mut Framebuffer, fb_w: usize) {
     );
     f.draw_str_8x8(8, 8, &hud, 235, 240, 250, 1);
 
-    for y in 0..state.gh {
-        let py = HUD_H + y * CELL;
-        let row = y * state.gw;
-        for x in 0..state.gw {
-            let (r, g, b) = state.heat_rgb(state.heat[row + x]);
-            f.fill_rect(x * CELL, py, CELL, CELL, r, g, b);
+    let mut pal32 = [0u32; 64];
+    for i in 0..64 {
+        let (r, g, b) = state.heat_rgb(i as u8);
+        pal32[i] = f.pack_rgb(r, g, b);
+    }
+
+    let stride = f.stride();
+    let fb_h = f.height();
+    let row_px = (state.gw * CELL).min(fb_w);
+    if let Some(buf) = f.backbuffer_u32_mut() {
+        for y in 0..state.gh {
+            let py = HUD_H + y * CELL;
+            if py >= fb_h {
+                break;
+            }
+            let row = y * state.gw;
+            let base = py * stride;
+            let mut dx = 0usize;
+            for x in 0..state.gw {
+                let px = pal32[(state.heat[row + x] as usize) & 63];
+                let end = (dx + CELL).min(row_px);
+                buf[base + dx..base + end].fill(px);
+                dx += CELL;
+            }
+            for dy in 1..CELL {
+                if py + dy >= fb_h {
+                    break;
+                }
+                let dst = (py + dy) * stride;
+                buf.copy_within(base..base + row_px, dst);
+            }
+        }
+    } else {
+        for y in 0..state.gh {
+            let py = HUD_H + y * CELL;
+            let row = y * state.gw;
+            for x in 0..state.gw {
+                let (r, g, b) = state.heat_rgb(state.heat[row + x]);
+                f.fill_rect(x * CELL, py, CELL, CELL, r, g, b);
+            }
         }
     }
 

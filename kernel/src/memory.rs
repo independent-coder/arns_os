@@ -2,9 +2,11 @@ use alloc::vec::Vec;
 use bootloader_api::info::{MemoryRegionKind, MemoryRegions};
 use spin::Mutex;
 use x86_64::registers::control::Cr3;
+use x86_64::registers::model_specific::Msr;
+use x86_64::structures::paging::mapper::FlagUpdateError;
 use x86_64::structures::paging::{
-    FrameAllocator, Mapper, OffsetPageTable, Page, PageTable, PageTableFlags, PhysFrame, Size4KiB,
-    Translate,
+    FrameAllocator, Mapper, OffsetPageTable, Page, PageTable, PageTableFlags, PhysFrame, Size2MiB,
+    Size4KiB, Translate,
 };
 use x86_64::{PhysAddr, VirtAddr};
 
@@ -88,6 +90,67 @@ pub fn init(phys_offset: Option<u64>, memory_regions: &MemoryRegions) {
         frame_alloc,
         mmio_cursor: MMIO_VIRT_BASE,
     });
+
+    configure_pat_wc();
+}
+
+/// Configure IA32_PAT (MSR 0x277) entry 1 (PAT=0, PCD=0, PWT=1) to Write-Combining (0x01).
+/// Leaves entry 0 (WB), entry 2 (UC-), and entry 3 (UC) untouched.
+fn configure_pat_wc() {
+    let cpuid = core::arch::x86_64::__cpuid(1);
+    // Bit 16 of EDX indicates PAT support
+    if (cpuid.edx & (1 << 16)) == 0 {
+        return;
+    }
+    unsafe {
+        let mut pat_msr = Msr::new(0x277);
+        let mut pat = pat_msr.read();
+        // Entry 1 is bits 15:8 -> 0x01 = Write-Combining (WC)
+        pat = (pat & !(0xFFu64 << 8)) | (0x01u64 << 8);
+        pat_msr.write(pat);
+    }
+}
+
+/// Mark an already-mapped virtual memory range (such as the framebuffer VRAM) as Write-Combining
+/// using PAT entry 1 (PWT=1, PCD=0, PAT=0). Supports both 4 KiB and 2 MiB pages.
+pub fn set_write_combining(virt_addr: u64, size: usize) -> bool {
+    if size == 0 {
+        return false;
+    }
+    let mut guard = MEM.lock();
+    let Some(st) = guard.as_mut() else {
+        return false;
+    };
+
+    let start = virt_addr & !0xFFF;
+    let end = (virt_addr + size as u64 + 0xFFF) & !0xFFF;
+    // PAT entry 1: PWT=1, PCD=0, PAT=0 -> Write-Combining
+    let wc_flags = PageTableFlags::PRESENT
+        | PageTableFlags::WRITABLE
+        | PageTableFlags::WRITE_THROUGH;
+
+    let mut addr = start;
+    while addr < end {
+        let page4k = Page::<Size4KiB>::containing_address(VirtAddr::new(addr));
+        match unsafe { st.mapper.update_flags(page4k, wc_flags) } {
+            Ok(flusher) => {
+                flusher.flush();
+                addr += 0x1000;
+            }
+            Err(FlagUpdateError::ParentEntryHugePage) => {
+                let page2m = Page::<Size2MiB>::containing_address(VirtAddr::new(addr));
+                let huge_flags = wc_flags | PageTableFlags::HUGE_PAGE;
+                if let Ok(flusher) = unsafe { st.mapper.update_flags(page2m, huge_flags) } {
+                    flusher.flush();
+                }
+                addr = (addr & !0x1F_FFFF) + 0x20_0000;
+            }
+            Err(_) => {
+                addr += 0x1000;
+            }
+        }
+    }
+    true
 }
 
 #[allow(dead_code)]

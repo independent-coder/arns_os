@@ -1,4 +1,4 @@
-# ArnsOS v0.6.0
+# ArnsOS v0.6.1
 
 A freestanding 64-bit (`x86_64`) operating system written **100% in Rust**, booting on both **QEMU** and **real bare-metal hardware** via `bootloader 0.11` with a **100% native 32-bit HD double-buffered framebuffer**.
 
@@ -9,7 +9,7 @@ A freestanding 64-bit (`x86_64`) operating system written **100% in Rust**, boot
 - **Kernel & Hardware**
   - Freestanding `#![no_std]` `x86_64` Rust kernel (`bootloader_api 0.11`) with PII-free builds (`strip = "debuginfo"` + dynamic `--remap-path-prefix`)
   - **100% native 32-bit RGB/BGR HD linear framebuffer** (`kernel/src/drivers/fb.rs`) with full **RAM double-buffering** (zero flicker) and automatic max-resolution detection
-  - **192 MiB kernel heap** (`linked_list_allocator`) + **4-level Paging MMIO mapper & physical DMA frame allocator** (`kernel/src/memory.rs`)
+  - **256 MiB kernel heap** (`linked_list_allocator`) + **4-level Paging MMIO mapper & physical DMA frame allocator** (`kernel/src/memory.rs`)
   - **PCI Bus Scanner** (`kernel/src/drivers/pci.rs`, `lspci`) + **100% Rust AHCI SATA DMA driver** (`kernel/src/drivers/ahci.rs`, `lsblk`) with `IDENTIFY DEVICE` & 4 KiB burst LBA48 `READ/WRITE_DMA_EXT`
   - **Custom Networking Stack + TLS 1.3 + Web Server** (`kernel/src/drivers/e1000.rs`, `kernel/src/drivers/rtl8168.rs`, `kernel/src/net/`): Intel e1000 & Realtek RTL8168/8111 Gigabit DMA drivers, Ethernet II, ARP, IPv4, ICMP (`ping`), UDP/DNS (`nslookup`), **DHCP** (`dhcp`), **TCP + HTTP/HTTPS (TLS 1.3 `AES-128-GCM-SHA256`)** (`curl`, `speedtest`), and built-in **HTTP Web Server** (`httpd`, accessible from host browser at `http://localhost:8080`)
   - **8259 PIC + PIT (60 Hz)** with hardware IRQ masking & lock-free PS/2 keyboard scancode ring-buffer

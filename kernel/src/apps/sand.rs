@@ -297,13 +297,47 @@ impl SandState {
         let info = format!("Brush:{} (+/-) | C:Clear | Esc:Quit", self.brush);
         f.draw_str_8x8(x + 8, 8, &info, 190, 210, 230, 1);
 
-        // Render cells
-        for gy in 0..self.gh {
-            let py = HUD_H + gy * CELL_SIZE;
-            let grow = gy * self.gw;
-            for gx in 0..self.gw {
-                let (r, g, b) = PALETTE[self.color[grow + gx] as usize];
-                f.fill_rect(gx * CELL_SIZE, py, CELL_SIZE, CELL_SIZE, r, g, b);
+        // Render cells directly into u32 backbuffer by rows
+        let mut pal32 = [0u32; 28];
+        for i in 0..28 {
+            let (r, g, b) = PALETTE[i];
+            pal32[i] = f.pack_rgb(r, g, b);
+        }
+        let stride = f.stride();
+        let fb_h = f.height();
+        let row_px = (self.gw * CELL_SIZE).min(fb_w);
+        if let Some(buf) = f.backbuffer_u32_mut() {
+            for gy in 0..self.gh {
+                let py = HUD_H + gy * CELL_SIZE;
+                if py >= fb_h {
+                    break;
+                }
+                let grow = gy * self.gw;
+                let base = py * stride;
+                let mut dx = 0usize;
+                for gx in 0..self.gw {
+                    let cidx = (self.color[grow + gx] as usize).min(27);
+                    let px = pal32[cidx];
+                    let end = (dx + CELL_SIZE).min(row_px);
+                    buf[base + dx..base + end].fill(px);
+                    dx += CELL_SIZE;
+                }
+                for dy in 1..CELL_SIZE {
+                    if py + dy >= fb_h {
+                        break;
+                    }
+                    let dst = (py + dy) * stride;
+                    buf.copy_within(base..base + row_px, dst);
+                }
+            }
+        } else {
+            for gy in 0..self.gh {
+                let py = HUD_H + gy * CELL_SIZE;
+                let grow = gy * self.gw;
+                for gx in 0..self.gw {
+                    let (r, g, b) = PALETTE[self.color[grow + gx] as usize];
+                    f.fill_rect(gx * CELL_SIZE, py, CELL_SIZE, CELL_SIZE, r, g, b);
+                }
             }
         }
 

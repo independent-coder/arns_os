@@ -8,7 +8,8 @@ use spin::Mutex;
 
 pub struct Framebuffer {
     vram: *mut u8,
-    back: Vec<u8>,
+    back: Vec<u32>,
+    buf_len: usize,
     width: usize,
     height: usize,
     stride: usize,
@@ -20,8 +21,144 @@ unsafe impl Send for Framebuffer {}
 
 impl Framebuffer {
     #[inline]
+    pub fn width(&self) -> usize {
+        self.width
+    }
+
+    #[inline]
+    pub fn height(&self) -> usize {
+        self.height
+    }
+
+    #[inline]
+    pub fn stride(&self) -> usize {
+        self.stride
+    }
+
+    #[inline]
+    pub fn is_u32_fb(&self) -> bool {
+        self.bpp == 4 && !matches!(self.format, PixelFormat::U8)
+    }
+
+    #[inline]
+    pub fn pack_rgb(&self, r: u8, g: u8, b: u8) -> u32 {
+        match self.format {
+            PixelFormat::Rgb => (r as u32) | ((g as u32) << 8) | ((b as u32) << 16),
+            _ => (b as u32) | ((g as u32) << 8) | ((r as u32) << 16),
+        }
+    }
+
+    #[inline]
+    pub fn backbuffer_u32_mut(&mut self) -> Option<&mut [u32]> {
+        if self.is_u32_fb() {
+            Some(&mut self.back)
+        } else {
+            None
+        }
+    }
+
+    pub fn snapshot_u32(&self) -> Vec<u32> {
+        if self.is_u32_fb() {
+            return self.back.clone();
+        }
+        if self.bpp == 3 {
+            let total = self.stride * self.height;
+            let mut out = vec![0u32; total];
+            let ptr = self.back.as_ptr() as *const u8;
+            for i in 0..total {
+                let off = i * 3;
+                if off + 2 < self.buf_len {
+                    unsafe {
+                        let b0 = *ptr.add(off) as u32;
+                        let b1 = *ptr.add(off + 1) as u32;
+                        let b2 = *ptr.add(off + 2) as u32;
+                        out[i] = b0 | (b1 << 8) | (b2 << 16);
+                    }
+                }
+            }
+            return out;
+        }
+        Vec::new()
+    }
+
+    pub fn blit_u32_rows(&mut self, start_y: usize, src: &[u32]) {
+        let start_px = start_y * self.stride;
+        if self.is_u32_fb() {
+            if start_px < self.back.len() && start_px < src.len() {
+                let copy_len = (self.back.len() - start_px).min(src.len() - start_px);
+                self.back[start_px..start_px + copy_len]
+                    .copy_from_slice(&src[start_px..start_px + copy_len]);
+            }
+            return;
+        }
+        if self.bpp == 3 {
+            let total = (self.stride * self.height).min(src.len());
+            let ptr = self.back.as_mut_ptr() as *mut u8;
+            for i in start_px..total {
+                let off = i * 3;
+                if off + 2 < self.buf_len {
+                    let px = src[i];
+                    unsafe {
+                        *ptr.add(off) = px as u8;
+                        *ptr.add(off + 1) = (px >> 8) as u8;
+                        *ptr.add(off + 2) = (px >> 16) as u8;
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn save_rect_bytes(&self, x: usize, y: usize, w: usize, h: usize, dst: &mut [u8]) {
+        let x1 = (x + w).min(self.width);
+        let y1 = (y + h).min(self.height);
+        let row_bytes = x1.saturating_sub(x) * self.bpp;
+        if row_bytes == 0 || y >= y1 {
+            return;
+        }
+        let mut dst_off = 0usize;
+        for py in y..y1 {
+            if dst_off + row_bytes > dst.len() {
+                break;
+            }
+            let src_off = (py * self.stride + x) * self.bpp;
+            unsafe {
+                core::ptr::copy_nonoverlapping(
+                    (self.back.as_ptr() as *const u8).add(src_off),
+                    dst.as_mut_ptr().add(dst_off),
+                    row_bytes,
+                );
+            }
+            dst_off += row_bytes;
+        }
+    }
+
+    pub fn restore_rect_bytes(&mut self, x: usize, y: usize, w: usize, h: usize, src: &[u8]) {
+        let x1 = (x + w).min(self.width);
+        let y1 = (y + h).min(self.height);
+        let row_bytes = x1.saturating_sub(x) * self.bpp;
+        if row_bytes == 0 || y >= y1 {
+            return;
+        }
+        let mut src_off = 0usize;
+        for py in y..y1 {
+            if src_off + row_bytes > src.len() {
+                break;
+            }
+            let dst_off = (py * self.stride + x) * self.bpp;
+            unsafe {
+                core::ptr::copy_nonoverlapping(
+                    src.as_ptr().add(src_off),
+                    (self.back.as_mut_ptr() as *mut u8).add(dst_off),
+                    row_bytes,
+                );
+            }
+            src_off += row_bytes;
+        }
+    }
+
+    #[inline]
     fn write_pixel_raw(&mut self, offset: usize, r: u8, g: u8, b: u8) {
-        let ptr = self.back.as_mut_ptr();
+        let ptr = self.back.as_mut_ptr() as *mut u8;
         unsafe {
             match self.format {
                 PixelFormat::Rgb => {
@@ -48,9 +185,13 @@ impl Framebuffer {
     }
 
     pub fn present(&self) {
-        if !self.back.is_empty() {
+        if self.buf_len > 0 {
             unsafe {
-                core::ptr::copy_nonoverlapping(self.back.as_ptr(), self.vram, self.back.len());
+                core::ptr::copy_nonoverlapping(
+                    self.back.as_ptr() as *const u8,
+                    self.vram,
+                    self.buf_len,
+                );
             }
         }
     }
@@ -66,7 +207,7 @@ impl Framebuffer {
             for py in y..y1 {
                 let off = (py * self.stride + x) * self.bpp;
                 core::ptr::copy_nonoverlapping(
-                    self.back.as_ptr().add(off),
+                    (self.back.as_ptr() as *const u8).add(off),
                     self.vram.add(off),
                     row_bytes,
                 );
@@ -86,7 +227,7 @@ impl Framebuffer {
     pub fn invert_pixel(&mut self, x: usize, y: usize) {
         if x < self.width && y < self.height {
             let offset = (y * self.stride + x) * self.bpp;
-            let ptr = self.back.as_mut_ptr();
+            let ptr = self.back.as_mut_ptr() as *mut u8;
             unsafe {
                 let p0 = ptr.add(offset);
                 *p0 = !*p0;
@@ -103,6 +244,19 @@ impl Framebuffer {
     pub fn fill_rect(&mut self, x: usize, y: usize, w: usize, h: usize, r: u8, g: u8, b: u8) {
         let x1 = (x + w).min(self.width);
         let y1 = (y + h).min(self.height);
+        if x >= x1 || y >= y1 {
+            return;
+        }
+        let rw = x1 - x;
+        if self.is_u32_fb() {
+            let px = self.pack_rgb(r, g, b);
+            let stride = self.stride;
+            for py in y..y1 {
+                let start = py * stride + x;
+                self.back[start..start + rw].fill(px);
+            }
+            return;
+        }
         for py in y..y1 {
             let row = py * self.stride;
             for px in x..x1 {
@@ -113,6 +267,11 @@ impl Framebuffer {
     }
 
     pub fn clear(&mut self, r: u8, g: u8, b: u8) {
+        if self.is_u32_fb() {
+            let px = self.pack_rgb(r, g, b);
+            self.back.fill(px);
+            return;
+        }
         self.fill_rect(0, 0, self.width, self.height, r, g, b);
     }
 
@@ -240,11 +399,13 @@ pub fn init(fb: &'static mut FrameBuffer) {
     let info = fb.info();
     let vram = fb.buffer_mut().as_mut_ptr();
     let buf_len = info.stride * info.height * info.bytes_per_pixel;
-    let back = vec![0u8; buf_len];
+    crate::memory::set_write_combining(vram as u64, buf_len);
+    let back = vec![0u32; (buf_len + 3) / 4];
     let mut guard = FB.lock();
     *guard = Some(Framebuffer {
         vram,
         back,
+        buf_len,
         width: info.width,
         height: info.height,
         stride: info.stride,

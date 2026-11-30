@@ -609,6 +609,54 @@ fn exec_block(lines: &[&str], env: &mut Env) -> Result<(), String> {
             let fname = eval_str(rest.trim(), env)?.as_str();
             crate::viewer::start(&fname);
             pc += 1;
+        } else if raw == "raster" {
+            crate::raster::start();
+            pc += 1;
+        } else if let Some(rest) = raw.strip_prefix("bitblt ") {
+            let parts: Vec<&str> = rest.split_whitespace().collect();
+            if parts.len() < 6 {
+                return Err("Usage: bitblt dx dy w h sx sy [copy|xor|and|or|not|invert]".to_string());
+            }
+            let dx = eval_str(parts[0], env)?.as_int() as isize;
+            let dy = eval_str(parts[1], env)?.as_int() as isize;
+            let w = eval_str(parts[2], env)?.as_int().max(0) as usize;
+            let h = eval_str(parts[3], env)?.as_int().max(0) as usize;
+            let sx = eval_str(parts[4], env)?.as_int() as isize;
+            let sy = eval_str(parts[5], env)?.as_int() as isize;
+            let rop = crate::raster::parse_rop(parts.get(6).copied().unwrap_or("copy"));
+            crate::raster::script_bitblt(dx, dy, w, h, sx, sy, rop);
+            pc += 1;
+        } else if let Some(rest) = raw.strip_prefix("patblt ") {
+            let parts: Vec<&str> = rest.split_whitespace().collect();
+            if parts.len() < 7 {
+                return Err("Usage: patblt x y w h r g b [copy|xor|and|or|not|invert]".to_string());
+            }
+            let x = eval_str(parts[0], env)?.as_int().max(0) as usize;
+            let y = eval_str(parts[1], env)?.as_int().max(0) as usize;
+            let w = eval_str(parts[2], env)?.as_int().max(0) as usize;
+            let h = eval_str(parts[3], env)?.as_int().max(0) as usize;
+            let r = eval_str(parts[4], env)?.as_int().clamp(0, 255) as u8;
+            let g = eval_str(parts[5], env)?.as_int().clamp(0, 255) as u8;
+            let b = eval_str(parts[6], env)?.as_int().clamp(0, 255) as u8;
+            let rop = crate::raster::parse_rop(parts.get(7).copied().unwrap_or("copy"));
+            crate::raster::script_patblt(x, y, w, h, r, g, b, rop);
+            pc += 1;
+        } else if let Some(rest) = raw.strip_prefix("stretchblt ") {
+            let parts: Vec<&str> = rest.split_whitespace().collect();
+            if parts.len() < 8 {
+                return Err("Usage: stretchblt dx dy dw dh sx sy sw sh [copy|xor|and|or|not|invert]".to_string());
+            }
+            let dx = eval_str(parts[0], env)?.as_int().max(0) as usize;
+            let dy = eval_str(parts[1], env)?.as_int().max(0) as usize;
+            let dw = eval_str(parts[2], env)?.as_int().max(0) as usize;
+            let dh = eval_str(parts[3], env)?.as_int().max(0) as usize;
+            let sx = eval_str(parts[4], env)?.as_int().max(0) as usize;
+            let sy = eval_str(parts[5], env)?.as_int().max(0) as usize;
+            let sw = eval_str(parts[6], env)?.as_int().max(0) as usize;
+            let sh = eval_str(parts[7], env)?.as_int().max(0) as usize;
+            let rop = crate::raster::parse_rop(parts.get(8).copied().unwrap_or("copy"));
+            crate::raster::script_stretchblt(dx, dy, dw, dh, sx, sy, sw, sh, rop);
+            pc += 1;
         } else if let Some(cond_str) = raw.strip_prefix("if ") {
             let (else_idx, end_idx) = find_else_or_end(lines, pc + 1)?;
             let cond = eval_str(cond_str, env)?.as_int() != 0;

@@ -214,7 +214,7 @@ fn decode_jpeg(data: &[u8]) -> Result<DecodedImage, &'static str> {
     }
     let needed = w * h * 3;
     let (_, free, _) = crate::allocator::stats();
-    if needed + 24 * 1024 * 1024 > free {
+    if needed + 16 * 1024 * 1024 > free {
         return Err("JPEG too large for free kernel heap");
     }
     let mut pixels = decoder.decode().map_err(|_| "JPEG decode failed")?;
@@ -393,6 +393,8 @@ fn cycle_image(step: isize) {
         .unwrap_or(0) as isize;
     let next_idx = (idx + step).rem_euclid(imgs.len() as isize) as usize;
     let next_name = imgs[next_idx].clone();
+    // Free current full-res image BEFORE reading & decoding the next one
+    *STATE.lock() = None;
     if let Some(data) = ramfs::read(&next_name) {
         start_from_bytes(&next_name, &data);
     }

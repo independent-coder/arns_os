@@ -185,15 +185,53 @@ fn render_plasma(f: &mut Framebuffer, gw: usize, gh: usize, t: u32) {
     let t2 = (t.wrapping_mul(3)) as u8;
     let phase = t as u8;
 
-    for y in 0..gh {
-        let y_wave = sin256((y as u8).wrapping_mul(2).wrapping_add(t1));
-        let py = HUD_H + y * CELL;
-        for x in 0..gw {
-            let x_wave = sin256((x as u8).wrapping_mul(2).wrapping_sub(t2));
-            let diag = sin256(((x + y) as u8).wrapping_add(t1));
-            let val = ((x_wave + y_wave + diag) >> 2).wrapping_add(128) as u8;
-            let (r, g, b) = rainbow_rgb(val.wrapping_add(phase));
-            f.fill_rect(x * CELL, py, CELL, CELL, r, g, b);
+    let mut pal32 = [0u32; 256];
+    for i in 0..256 {
+        let (r, g, b) = rainbow_rgb((i as u8).wrapping_add(phase));
+        pal32[i] = f.pack_rgb(r, g, b);
+    }
+
+    let stride = f.stride();
+    let fb_w = f.width();
+    let fb_h = f.height();
+    let row_px = (gw * CELL).min(fb_w);
+    if let Some(buf) = f.backbuffer_u32_mut() {
+        for y in 0..gh {
+            let py = HUD_H + y * CELL;
+            if py >= fb_h {
+                break;
+            }
+            let y_wave = sin256((y as u8).wrapping_mul(2).wrapping_add(t1));
+            let base = py * stride;
+            let mut dx = 0usize;
+            for x in 0..gw {
+                let x_wave = sin256((x as u8).wrapping_mul(2).wrapping_sub(t2));
+                let diag = sin256(((x + y) as u8).wrapping_add(t1));
+                let val = ((x_wave + y_wave + diag) >> 2).wrapping_add(128) as u8;
+                let px = pal32[val as usize];
+                let end = (dx + CELL).min(row_px);
+                buf[base + dx..base + end].fill(px);
+                dx += CELL;
+            }
+            for dy in 1..CELL {
+                if py + dy >= fb_h {
+                    break;
+                }
+                let dst = (py + dy) * stride;
+                buf.copy_within(base..base + row_px, dst);
+            }
+        }
+    } else {
+        for y in 0..gh {
+            let y_wave = sin256((y as u8).wrapping_mul(2).wrapping_add(t1));
+            let py = HUD_H + y * CELL;
+            for x in 0..gw {
+                let x_wave = sin256((x as u8).wrapping_mul(2).wrapping_sub(t2));
+                let diag = sin256(((x + y) as u8).wrapping_add(t1));
+                let val = ((x_wave + y_wave + diag) >> 2).wrapping_add(128) as u8;
+                let (r, g, b) = rainbow_rgb(val.wrapping_add(phase));
+                f.fill_rect(x * CELL, py, CELL, CELL, r, g, b);
+            }
         }
     }
 }
@@ -222,12 +260,46 @@ fn render_pixel_fire(state: &mut DemoState, f: &mut Framebuffer) {
         }
     }
 
-    for y in 0..gh {
-        let py = HUD_H + y * CELL;
-        let row = y * gw;
-        for x in 0..gw {
-            let (r, g, b) = fire_rgb(state.fire_buf[row + x]);
-            f.fill_rect(x * CELL, py, CELL, CELL, r, g, b);
+    let mut pal32 = [0u32; 256];
+    for i in 0..256 {
+        let (r, g, b) = fire_rgb(i as u8);
+        pal32[i] = f.pack_rgb(r, g, b);
+    }
+    let stride = f.stride();
+    let fb_w = f.width();
+    let fb_h = f.height();
+    let row_px = (gw * CELL).min(fb_w);
+    if let Some(buf) = f.backbuffer_u32_mut() {
+        for y in 0..gh {
+            let py = HUD_H + y * CELL;
+            if py >= fb_h {
+                break;
+            }
+            let row = y * gw;
+            let base = py * stride;
+            let mut dx = 0usize;
+            for x in 0..gw {
+                let px = pal32[state.fire_buf[row + x] as usize];
+                let end = (dx + CELL).min(row_px);
+                buf[base + dx..base + end].fill(px);
+                dx += CELL;
+            }
+            for dy in 1..CELL {
+                if py + dy >= fb_h {
+                    break;
+                }
+                let dst = (py + dy) * stride;
+                buf.copy_within(base..base + row_px, dst);
+            }
+        }
+    } else {
+        for y in 0..gh {
+            let py = HUD_H + y * CELL;
+            let row = y * gw;
+            for x in 0..gw {
+                let (r, g, b) = fire_rgb(state.fire_buf[row + x]);
+                f.fill_rect(x * CELL, py, CELL, CELL, r, g, b);
+            }
         }
     }
 }
