@@ -8,8 +8,10 @@ A freestanding 64-bit (`x86_64`) operating system written **100% in Rust**, boot
 
 - **Kernel & Hardware**
   - Freestanding `#![no_std]` `x86_64` Rust kernel (`bootloader_api 0.11`) with PII-free builds (`strip = "debuginfo"` + dynamic `--remap-path-prefix`)
-  - **100% native 32-bit RGB/BGR HD linear framebuffer** (`kernel/src/drivers/fb.rs`) with full **RAM double-buffering** (zero flicker) and automatic max-resolution detection
+  - **100% native 24/32-bit RGB/BGR HD linear framebuffer** (`kernel/src/drivers/fb.rs`) with **PAT Write-Combining (WC)** on VRAM, `u32`-aligned RAM double-buffering (zero flicker), and automatic max-resolution detection
   - **256 MiB kernel heap** (`linked_list_allocator`) + **4-level Paging MMIO mapper & physical DMA frame allocator** (`kernel/src/memory.rs`)
+  - **16-bit 48 kHz Stereo Audio (Intel AC'97 DMA)** (`kernel/src/drivers/ac97.rs`) + **PC Speaker** (`sound.rs`): non-blocking background playback (`play`, `audio stop|vol|demo`), **WAV**, streaming pure-Rust **MP3** (`nanomp3`), and custom **`AAZ1` (ArnsAudioZip 4:1 IMA-ADPCM)** codec (`aaz`)
+  - **Cooperative Service Manager** (`kernel/src/services.rs`, `service list|start|stop|restart|status`): run `httpd`, `netd`, and `autosave` in the background while using the shell or `ArnsWM 2.0`
   - **PCI Bus Scanner** (`kernel/src/drivers/pci.rs`, `lspci`) + **100% Rust AHCI SATA DMA driver** (`kernel/src/drivers/ahci.rs`, `lsblk`) with `IDENTIFY DEVICE` & 4 KiB burst LBA48 `READ/WRITE_DMA_EXT`
   - **Custom Networking Stack + TLS 1.3 + Web Server** (`kernel/src/drivers/e1000.rs`, `kernel/src/drivers/rtl8168.rs`, `kernel/src/net/`): Intel e1000 & Realtek RTL8168/8111 Gigabit DMA drivers, Ethernet II, ARP, IPv4, ICMP (`ping`), UDP/DNS (`nslookup`), **DHCP** (`dhcp`), **TCP + HTTP/HTTPS (TLS 1.3 `AES-128-GCM-SHA256`)** (`curl`, `speedtest`), and built-in **HTTP Web Server** (`httpd`, accessible from host browser at `http://localhost:8080`)
   - **8259 PIC + PIT (60 Hz)** with hardware IRQ masking & lock-free PS/2 keyboard scancode ring-buffer
@@ -26,15 +28,17 @@ A freestanding 64-bit (`x86_64`) operating system written **100% in Rust**, boot
   - **ArnsEdit (`edit <file>`)**: full-screen HD text editor with `.as` syntax highlighting, **`F5` Save & Run** mini-IDE workflow, live RTC clock, and unsaved-changes confirmation on `Esc`
 
 - **Window Manager, Games & HD Apps (All Native HD 32-bit)**
-  - **`wm`** (`ArnsWM 2.0`): native HD desktop environment with 6 resizable/minimizable/maximizable windows (`Apps & Games`, `ArnsFiles`, `Image Preview`, `Desktop Terminal`, `System & Network`, `Notes / Code Viewer`), bottom Dock, and live status bar
+  - **`wm`** (`ArnsWM 2.0`): native HD desktop environment with 6 resizable/minimizable/maximizable windows (`Apps & Games`, `ArnsFiles`, `Image Preview`, `Desktop Terminal`, `System & Network`, `Notes / Code Viewer`), separate fast cursor save/restore, bottom Dock, and live status bar
+  - **`raster`** (`ArnsRasterPlayground`): Windows GDI-style 60 FPS raster effects (`BitBlt`, `PatBlt`, `StretchBlt` with `SRCCOPY`, `SRCINVERT`/XOR, `SRCAND`, `SRCPAINT`/OR, `NOTSRCCOPY`, `DSTINVERT`) — also exposed in **ArnsScript** (`bitblt`, `patblt`, `stretchblt`)
   - **`browse [url]`** (`ArnsWeb`): native HD graphical HTML/HTTPS web browser with clickable links, address bar, history navigation, inline image thumbnails, and `arns://home` portal
   - **`paint [file]`** (`ArnsPaint`): HD pixel-art editor with 16 colors, **`.iaz` (Image ArnsZip)** lossless save (`F2`) and **Windows 24-bit `.bmp`** export (`F3`)
-  - **`view <file>`** (`ArnsView`): HD 32-bit image viewer supporting **PNG**, **JPEG**, **BMP**, **IAZ**, and **PPM** (auto-detected via magic bytes, Fit / 1:1 toggle)
+  - **`view <file>`** (`ArnsView`): HD image viewer supporting **PNG**, **JPEG**, **BMP**, **IAZ**, and **PPM** with `←`/`→` gallery navigation, zoom/pan, and Fit / 1:1 toggle
+  - **`getexif <file>`** (`ArnsExif`): deep metadata inspector for **JPEG** (EXIF/TIFF/GPS/JFIF), **PNG**, **BMP**, **IAZ**, **WAV** (`LIST/INFO`), **MP3** (ID3v2/ID3v1), and **AAZ1**
   - **`mandel`**: interactive HD Mandelbrot fractal explorer with **128-bit Q4.60** fast mode (`2^50×`) and **Extreme 256-bit Q8.248** mode (`E`, up to `2^230×` zoom, up to `16,384` iterations), 3 RGB palettes, and XOR crosshair cursor
   - **`sand`**: HD Falling Sand physics sandbox (Sand, Water, Stone, Wood, Fire, Steam) with PS/2 mouse controls
   - **`breakout`**: HD Breakout game with PS/2 mouse / keyboard controls, levels, lives, and PC Speaker SFX
-  - **`raycast`**: HD 3D Wolfenstein-style raycaster with colored minimap
-  - **`snake`**, **`piano`** (HD oscilloscope + synth), **`fire`** (HD DOOM fire), **`matrix`** (full-screen HD rain), **`gfx`**, **`graph <expr>`** (1280-point HD plotter)
+  - **`raycast`**: HD 3D Wolfenstein-style raycaster in pure **Q16.16 fixed-point** with colored minimap
+  - **`snake`**, **`piano`** (HD oscilloscope + **16-bit AC'97 stereo synth** / PC Speaker), **`fire`** (HD DOOM fire), **`matrix`** (full-screen HD rain), **`gfx`**, **`graph <expr>`** (1280-point HD plotter)
   - **`crunch`**: arbitrary-precision RAM BigInt Fibonacci (`0..=50000`, saved to `fib.txt`), Pi spigot, primes sieve, prime factorization, Collatz
   - **`cpuid`**, **`bench`** (RDTSC CPU/RAM benchmarks), **`fps`** (global FPS overlay toggle), **`panic`**
 
@@ -51,7 +55,7 @@ A freestanding 64-bit (`x86_64`) operating system written **100% in Rust**, boot
 | **Input** | PS/2 keyboard & mouse (or USB with BIOS Legacy Emulation) | PS/2 KB + Mouse |
 | **Storage** | *Optional* — runs fully in RAM | AHCI SATA or ATA PIO disk (`ARNSFS01`) |
 | **Network** | *Optional* | Intel `e1000` (`8086:100e`) or Realtek `RTL8168/8111` (`10ec:8168`) |
-| **Audio** | *Optional* | Legacy PC Speaker (`0x61` / PIT Ch. 2) |
+| **Audio** | *Optional* | Intel AC'97 16-bit Stereo DMA + Legacy PC Speaker (`0x61` / PIT Ch. 2) |
 
 ---
 
@@ -83,10 +87,10 @@ Flash the appropriate `.img` to a USB drive using **Rufus** (DD Image mode) or *
 
 | Category | Commands |
 | :--- | :--- |
-| **System** | `about`, `fetch`, `cpuid`, `lspci`, `lsblk`, `net`, `dhcp`, `ping`, `nslookup`, `curl`, `httpget`, `browse`, `httpd`, `speedtest`, `bench`, `mem`, `uptime`, `date`, `time`, `beep`, `sound`, `mute`, `clear`, `splash`, `panic`, `reboot` |
+| **System** | `about`, `fetch`, `cpuid`, `lspci`, `lsblk`, `service`, `net`, `dhcp`, `ping`, `nslookup`, `curl`, `httpget`, `browse`, `httpd`, `speedtest`, `bench`, `mem`, `uptime`, `date`, `time`, `audio`, `play`, `aaz`, `beep`, `sound`, `mute`, `clear`, `splash`, `panic`, `reboot` |
 | **Shell & Math** | `help [cat]`, `echo`, `set`, `unset`, `env`, `history`, `color`, `scale <1\|1.5\|2>`, `calc`, `crunch`, `graph` |
 | **Files & Scripts** | `ls`, `df`, `grep`, `cat`, `touch`, `write`, `append`, `rm`, `mkfile`, `sync`, `zip`, `unzip`, `getexif`, `edit`, `run` |
-| **GFX & WM** | `wm`, `browse`, `paint`, `view`, `mandel`, `matrix`, `fire`, `gfx`, `fps` |
+| **GFX & WM** | `wm`, `raster`, `browse`, `paint`, `view`, `mandel`, `matrix`, `fire`, `gfx`, `fps` |
 | **Games** | `sand`, `breakout`, `raycast`, `snake`, `piano` |
 
 ---
