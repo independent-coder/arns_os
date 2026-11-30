@@ -22,8 +22,8 @@ pub use apps::{
     breakout, browser, crunch, editor, exif, fire, gfx_demo, grapher, mandel, matrix, paint, piano, raster, raycast, sand,
     snake, viewer, wm,
 };
-pub use drivers::{ahci, ata, e1000, fb, mouse, pci, rtc, rtl8168, sound, vga_gfx};
-pub use fs::{arnszip, ramfs};
+pub use drivers::{ac97, ahci, ata, e1000, fb, mouse, pci, rtc, rtl8168, sound, vga_gfx};
+pub use fs::{arnsaaz, arnszip, ramfs};
 pub use net::{http, httpd};
 
 use core::panic::PanicInfo;
@@ -95,7 +95,7 @@ fn boot_splash_anim() {
         wait_ticks(2);
     }
 
-    let sub = "x86_64 Rust Kernel  |  v0.6.1";
+    let sub = "x86_64 Rust Kernel  |  v0.6.2";
     let sub_col = cols.saturating_sub(sub.len()) / 2;
     for (x, &b) in sub.as_bytes().iter().enumerate() {
         vga_buffer::write_char_at(start_row + 6, sub_col + x, b, Color::DarkGray, Color::Black);
@@ -131,6 +131,7 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
         fb::init(framebuffer);
     }
     ahci::init();
+    ac97::init();
     net::init();
     ramfs::init();
 
@@ -152,7 +153,7 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
     print_splash();
     vga_buffer::set_color(Color::White, Color::Black);
     let (fb_w, fb_h) = fb::dimensions();
-    println!("Welcome to ArnsOS v0.6.1 (x86_64 Rust Kernel | HD {}x{})", fb_w, fb_h);
+    println!("Welcome to ArnsOS v0.6.2 (x86_64 Rust Kernel | HD {}x{})", fb_w, fb_h);
     println!("Type 'help' for a list of commands.\n");
     shell::print_prompt();
 
@@ -175,6 +176,7 @@ pub fn hlt_loop() -> ! {
             sound::tick();
 
             services::poll();
+            ac97::poll();
 
             let matrix_on = matrix::is_active();
             let fire_on = fire::is_active();

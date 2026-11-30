@@ -39,7 +39,7 @@ dependencies = [
 
 [[package]]
 name = "arns_os"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "bootloader_api",
  "embedded-io",
@@ -47,6 +47,7 @@ dependencies = [
  "font8x8",
  "linked_list_allocator",
  "minipng",
+ "nanomp3",
  "pc-keyboard",
  "pic8259",
  "rand_core",
@@ -428,6 +429,12 @@ name = "minipng"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "44aaf824f3dbcc8a4ab8fd66964fed5200a632d5794775a2426e77e3833776a8"
+
+[[package]]
+name = "nanomp3"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f69bdf7e634dc76798adc292ebd4f6e8e125cde6843a264fe398c52c3f7e8541"
 
 [[package]]
 name = "opaque-debug"

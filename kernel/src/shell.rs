@@ -13,9 +13,9 @@ const PROMPT_LEN: usize = 6;    // "arns> "
 const BUFFER_SIZE: usize = 150; // Fits HD console width comfortably
 
 const COMMANDS: &[&str] = &[
-    "about", "append", "beep", "bench", "breakout", "browse", "calc", "cat", "clear", "color", "cpuid", "crunch", "curl",
+    "aaz", "about", "append", "audio", "beep", "bench", "breakout", "browse", "calc", "cat", "clear", "color", "cpuid", "crunch", "curl",
     "date", "df", "dhcp", "echo", "edit", "env", "fetch", "fire", "fps", "getexif", "gfx", "graph", "grep", "help", "history", "httpd", "httpget", "ls", "lsblk", "lspci", "mandel",
-    "matrix", "mem", "mkfile", "mute", "net", "nslookup", "paint", "panic", "piano", "ping", "raster", "raycast", "reboot", "rm", "run", "sand", "scale", "service", "set", "snake", "sound",
+    "matrix", "mem", "mkfile", "mute", "net", "nslookup", "paint", "panic", "piano", "ping", "play", "raster", "raycast", "reboot", "rm", "run", "sand", "scale", "service", "set", "snake", "sound",
     "speedtest", "splash", "sync", "time", "touch", "unset", "unzip", "uptime", "view", "wm", "write", "zip",
 ];
 
@@ -881,6 +881,134 @@ fn execute(line: &str) {
                 for (i, entry) in hist.iter().enumerate() {
                     println!("  {:>3}  {}", i + 1, entry);
                 }
+            }
+        }
+        "aaz" => {
+            if arg.is_empty() {
+                println!("Usage: aaz <input.wav> [output.aaz]");
+                return;
+            }
+            // Support quoted paths with spaces ("Bluish - Father Of Peace.wav") or unquoted names
+            let (src, dst_opt): (&str, Option<&str>) = if let Some(rest) = arg.strip_prefix('"') {
+                if let Some(end_q) = rest.find('"') {
+                    let s = &rest[..end_q];
+                    let after = rest[end_q + 1..].trim();
+                    let d = if after.is_empty() {
+                        None
+                    } else {
+                        Some(after.trim_matches('"'))
+                    };
+                    (s, d)
+                } else {
+                    (rest, None)
+                }
+            } else if crate::ramfs::read(arg).is_some() {
+                (arg, None)
+            } else {
+                let mut parts = arg.split_whitespace();
+                (parts.next().unwrap_or(""), parts.next())
+            };
+            let dst = match dst_opt {
+                Some(d) => d.to_string(),
+                None => {
+                    let base = src.strip_suffix(".wav").unwrap_or(src);
+                    alloc::format!("{}.aaz", base)
+                }
+            };
+            if let Some(wav_data) = crate::ramfs::read(src) {
+                match crate::arnsaaz::encode_wav_to_aaz(&wav_data) {
+                    Ok(aaz_data) => {
+                        let ratio = (aaz_data.len() as u64 * 100) / wav_data.len().max(1) as u64;
+                        crate::ramfs::write(&dst, &aaz_data);
+                        vga_buffer::set_color(Color::LightGreen, Color::Black);
+                        println!(
+                            "Encoded '{}' -> '{}' ({} KiB -> {} KiB, {}% of original)",
+                            src,
+                            dst,
+                            wav_data.len() / 1024,
+                            aaz_data.len() / 1024,
+                            ratio
+                        );
+                        vga_buffer::clear_color();
+                    }
+                    Err(e) => {
+                        vga_buffer::set_color(Color::LightRed, Color::Black);
+                        println!("AAZ encode error: {}", e);
+                        vga_buffer::clear_color();
+                    }
+                }
+            } else {
+                println!("File not found: '{}'", src);
+            }
+        }
+        "audio" => {
+            let mut parts = arg.split_whitespace();
+            let sub = parts.next().unwrap_or("status");
+            match sub {
+                "demo" => crate::ac97::play_synth_demo(),
+                "stop" => {
+                    crate::ac97::stop();
+                    println!("Audio playback stopped.");
+                }
+                "vol" | "volume" => {
+                    if let Some(v) = parts.next().and_then(|s| s.parse::<u8>().ok()) {
+                        let clamped = v.min(100);
+                        if crate::ac97::set_volume(clamped) {
+                            println!("AC'97 16-bit audio volume set to {}%.", clamped);
+                        } else {
+                            println!("No AC'97 16-bit audio controller detected.");
+                        }
+                    } else {
+                        println!("Usage: audio vol <0-100>");
+                    }
+                }
+                _ => {
+                    vga_buffer::set_color(Color::LightCyan, Color::Black);
+                    println!("=== ArnsOS Audio Subsystem ===");
+                    vga_buffer::clear_color();
+                    if crate::ac97::is_present() {
+                        println!(
+                            "  16-bit PCM : Intel AC'97 DMA (48 kHz Stereo, Volume: {}%)",
+                            crate::ac97::volume()
+                        );
+                    } else {
+                        println!("  16-bit PCM : Not detected");
+                    }
+                    if let Some(track) = crate::ac97::now_playing() {
+                        println!("  Now Playing: {} (background)", track);
+                    }
+                    println!(
+                        "  PC Speaker : Active (PIT Ch2, {})",
+                        if crate::sound::is_muted() { "Muted" } else { "Unmuted" }
+                    );
+                    println!("  Commands   : audio demo | audio vol <0-100> | audio stop | play <file>");
+                }
+            }
+        }
+        "play" => {
+            if arg.is_empty() {
+                println!("Usage: play <file.wav | file.mp3 | stop>");
+            } else if arg == "stop" {
+                crate::ac97::stop();
+                println!("Audio playback stopped.");
+            } else if let Some(data) = crate::ramfs::read(arg) {
+                let res = if data.len() >= 14 && &data[0..4] == b"AAZ1" {
+                    crate::ac97::start_aaz_bg(arg, &data)
+                } else if arg.to_ascii_lowercase().ends_with(".mp3")
+                    || (data.len() >= 3 && &data[0..3] == b"ID3")
+                    || (data.len() >= 2 && data[0] == 0xFF && (data[1] & 0xE0) == 0xE0)
+                {
+                    crate::ac97::start_mp3_bg(arg, data)
+                } else {
+                    crate::ac97::start_wav_bg(arg, &data)
+                };
+                if let Err(e) = res {
+                    vga_buffer::set_color(Color::LightRed, Color::Black);
+                    println!("Audio error: {}", e);
+                    vga_buffer::clear_color();
+                }
+            } else {
+                println!("File not found: '{}'", arg);
             }
         }
         "raster" => {

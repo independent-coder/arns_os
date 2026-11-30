@@ -5,7 +5,7 @@ use spin::Mutex;
 use x86_64::instructions::interrupts as cpu_interrupts;
 
 use crate::fb::{self, Framebuffer};
-use crate::sound;
+use crate::{ac97, sound};
 
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 
@@ -49,12 +49,16 @@ struct PianoState {
     octave: u8,
     active_key: Option<usize>,
     phase: u32,
+    waveform: u8, // 0 = Piano, 1 = Sine, 2 = Saw
+    use_ac97: bool,
 }
 
 static STATE: Mutex<PianoState> = Mutex::new(PianoState {
     octave: 4,
     active_key: None,
     phase: 0,
+    waveform: 0,
+    use_ac97: true,
 });
 
 fn note_freq(octave: u8, semitone: u8) -> u32 {
@@ -77,17 +81,21 @@ pub fn is_active() -> bool {
 }
 
 pub fn start() {
+    let has_ac97 = ac97::is_present();
     cpu_interrupts::without_interrupts(|| {
         let mut state = STATE.lock();
         state.octave = 4;
         state.active_key = None;
         state.phase = 0;
+        state.waveform = 0;
+        state.use_ac97 = has_ac97;
     });
     ACTIVE.store(true, Ordering::Relaxed);
 }
 
 pub fn stop() {
     sound::stop_tone();
+    ac97::stop();
     ACTIVE.store(false, Ordering::Relaxed);
 }
 
@@ -120,6 +128,21 @@ pub fn handle_event(event: KeyEvent) {
                 KeyCode::M => {
                     let muted = !sound::is_muted();
                     sound::set_muted(muted);
+                    if muted {
+                        ac97::stop();
+                    }
+                }
+                KeyCode::Spacebar => {
+                    state.waveform = (state.waveform + 1) % 3;
+                    if let Some(idx) = state.active_key {
+                        next_freq = Some(note_freq(state.octave, KEYS[idx].semitone));
+                    }
+                }
+                KeyCode::B => {
+                    if ac97::is_present() {
+                        state.use_ac97 = !state.use_ac97;
+                        silence = true;
+                    }
                 }
                 code => {
                     if let Some(idx) = find_key(code) {
@@ -142,12 +165,24 @@ pub fn handle_event(event: KeyEvent) {
         }
     });
 
+    let (use_ac97, wf) = cpu_interrupts::without_interrupts(|| {
+        let s = STATE.lock();
+        (s.use_ac97 && ac97::is_present(), s.waveform)
+    });
+
     if should_stop {
         stop();
     } else if silence {
         sound::stop_tone();
+        ac97::stop();
     } else if let Some(freq) = next_freq {
-        sound::start_tone(freq);
+        if use_ac97 && !sound::is_muted() {
+            sound::stop_tone();
+            ac97::start_synth_note(freq, wf);
+        } else {
+            ac97::stop();
+            sound::start_tone(freq);
+        }
     }
 }
 

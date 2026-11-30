@@ -45,6 +45,7 @@ fn main() {
             "-device", "ide-hd,drive=arnsdisk,bus=ahci.0",
             "-audiodev", "sdl,id=snd0",
             "-machine", "pcspk-audiodev=snd0",
+            "-device", "AC97,audiodev=snd0",
             "-accel", "whpx,kernel-irqchip=off",
         ]);
 

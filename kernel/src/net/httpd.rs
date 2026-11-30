@@ -309,6 +309,49 @@ impl HttpdServer {
                                 })
                                 .unwrap_or(0);
                         }
+                        if c.content_len > 0 {
+                            let (_, heap_free, _) = allocator::stats();
+                            let (disk_used, disk_total, _) = ramfs::disk_usage();
+                            let disk_free = disk_total.saturating_sub(disk_used);
+                            let max_ram = heap_free.saturating_sub(16 * 1024 * 1024) / 2;
+                            if c.content_len > max_ram || c.content_len > disk_free {
+                                let msg = format!(
+                                    "File too large ({} KiB). Free disk: {} KiB, max upload RAM: {} KiB.",
+                                    c.content_len / 1024,
+                                    disk_free / 1024,
+                                    max_ram / 1024
+                                );
+                                let resp = build_http_response(
+                                    "413 Payload Too Large",
+                                    "text/plain; charset=utf-8",
+                                    msg.as_bytes(),
+                                );
+                                let srv_seq = c.srv_seq;
+                                let srv_ack = c.srv_ack;
+                                let _ = send_tcp_segment(
+                                    client_ip,
+                                    port,
+                                    client_port,
+                                    srv_seq,
+                                    srv_ack,
+                                    0x18,
+                                    &resp,
+                                );
+                                let _ = send_tcp_segment(
+                                    client_ip,
+                                    port,
+                                    client_port,
+                                    srv_seq.wrapping_add(resp.len() as u32),
+                                    srv_ack,
+                                    0x11,
+                                    &[],
+                                );
+                                self.conn = None;
+                                continue;
+                            }
+                        }
+                        if false {
+                        }
                     }
                 }
 

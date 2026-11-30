@@ -748,10 +748,18 @@ pub fn run(filename: &str) {
         "JPEG / Exif / JFIF"
     } else if data.len() >= 4 && &data[0..4] == b"IAZ1" {
         "IAZ (Image ArnsZip)"
+    } else if data.len() >= 14 && &data[0..4] == b"AAZ1" {
+        "AAZ (ArnsAudioZip 4-bit ADPCM)"
     } else if data.len() >= 2 && &data[0..2] == b"BM" {
         "BMP (Windows Bitmap)"
     } else if data.len() >= 2 && &data[0..2] == b"P6" {
         "PPM (Netpbm P6)"
+    } else if data.len() >= 12 && &data[0..4] == b"RIFF" && &data[8..12] == b"WAVE" {
+        "WAV (RIFF WAVE Audio)"
+    } else if (data.len() >= 3 && &data[0..3] == b"ID3")
+        || (data.len() >= 2 && data[0] == 0xFF && (data[1] & 0xE0) == 0xE0)
+    {
+        "MP3 (MPEG Audio Layer III)"
     } else {
         "Raw / Unknown Binary"
     };
@@ -782,6 +790,27 @@ pub fn run(filename: &str) {
             raw_size,
             data.len() - 8
         );
+    } else if data.len() >= 14 && &data[0..4] == b"AAZ1" {
+        let sr = u32::from_le_bytes([data[4], data[5], data[6], data[7]]);
+        let ch = u16::from_le_bytes([data[8], data[9]]);
+        let frames = u32::from_le_bytes([data[10], data[11], data[12], data[13]]);
+        let raw_pcm = (frames as u64) * (ch as u64) * 2;
+        let dur_ms = if sr > 0 { (frames as u64 * 1000) / sr as u64 } else { 0 };
+        let pct = if raw_pcm > 0 { (data.len() as u64 * 100) / raw_pcm } else { 0 };
+        println!("  AAZ1 Codec : 4-bit IMA-ADPCM ({} Hz | {} ch)", sr, ch);
+        println!(
+            "  Duration   : {}:{:02}.{} ({} frames)",
+            dur_ms / 60_000,
+            (dur_ms / 1000) % 60,
+            (dur_ms % 1000) / 100,
+            frames
+        );
+        println!(
+            "  Ratio      : {} KiB PCM -> {} KiB AAZ ({}% of original, ~4:1)",
+            raw_pcm / 1024,
+            data.len() / 1024,
+            pct
+        );
     } else if data.len() >= 54 && &data[0..2] == b"BM" {
         let w = i32::from_le_bytes([data[18], data[19], data[20], data[21]]);
         let h = i32::from_le_bytes([data[22], data[23], data[24], data[25]]);
@@ -794,5 +823,186 @@ pub fn run(filename: &str) {
             bpp,
             off
         );
+    } else if data.len() >= 12 && &data[0..4] == b"RIFF" && &data[8..12] == b"WAVE" {
+        inspect_wav(&data);
+    } else if (data.len() >= 3 && &data[0..3] == b"ID3")
+        || (data.len() >= 2 && data[0] == 0xFF && (data[1] & 0xE0) == 0xE0)
+    {
+        inspect_mp3(&data);
+    }
+}
+
+fn inspect_wav(data: &[u8]) {
+    let mut pos = 12usize;
+    let mut audio_fmt = 0u16;
+    let mut channels = 0u16;
+    let mut sample_rate = 0u32;
+    let mut byte_rate = 0u32;
+    let mut bits = 0u16;
+    let mut data_bytes = 0usize;
+
+    while pos + 8 <= data.len() {
+        let id = &data[pos..pos + 4];
+        let size = u32::from_le_bytes([data[pos + 4], data[pos + 5], data[pos + 6], data[pos + 7]]) as usize;
+        pos += 8;
+        let end = (pos + size).min(data.len());
+
+        if id == b"fmt " && size >= 16 {
+            audio_fmt = u16::from_le_bytes([data[pos], data[pos + 1]]);
+            channels = u16::from_le_bytes([data[pos + 2], data[pos + 3]]);
+            sample_rate = u32::from_le_bytes([data[pos + 4], data[pos + 5], data[pos + 6], data[pos + 7]]);
+            byte_rate = u32::from_le_bytes([data[pos + 8], data[pos + 9], data[pos + 10], data[pos + 11]]);
+            bits = u16::from_le_bytes([data[pos + 14], data[pos + 15]]);
+        } else if id == b"data" {
+            data_bytes = end - pos;
+        } else if id == b"LIST" && end >= pos + 4 && &data[pos..pos + 4] == b"INFO" {
+            let mut ip = pos + 4;
+            while ip + 8 <= end {
+                let tid = &data[ip..ip + 4];
+                let tlen = u32::from_le_bytes([data[ip + 4], data[ip + 5], data[ip + 6], data[ip + 7]]) as usize;
+                ip += 8;
+                let tend = (ip + tlen).min(end);
+                let label = match tid {
+                    b"INAM" => Some("Title"),
+                    b"IART" => Some("Artist"),
+                    b"IPRD" => Some("Album"),
+                    b"ICRD" => Some("Year"),
+                    b"IGNR" => Some("Genre"),
+                    b"ISFT" => Some("Software"),
+                    b"ICMT" => Some("Comment"),
+                    _ => None,
+                };
+                if let Some(lbl) = label {
+                    let s = core::str::from_utf8(&data[ip..tend])
+                        .unwrap_or("")
+                        .trim_end_matches('\0')
+                        .trim();
+                    if !s.is_empty() {
+                        println!("  WAV {:<7}: {}", lbl, s);
+                    }
+                }
+                ip = tend + (tlen & 1);
+            }
+        }
+        pos = end + (size & 1);
+    }
+
+    let fmt_name = match audio_fmt {
+        1 => "PCM (Uncompressed)",
+        3 => "IEEE Float",
+        6 => "A-Law",
+        7 => "mu-Law",
+        _ => "Other",
+    };
+    let dur_ms = if byte_rate > 0 {
+        (data_bytes as u64 * 1000) / (byte_rate as u64)
+    } else {
+        0
+    };
+    let kbps = (byte_rate * 8) / 1000;
+    println!("  Format     : {} (tag {})", fmt_name, audio_fmt);
+    println!(
+        "  Audio      : {} Hz | {}-bit | {} ch | {} kbps",
+        sample_rate, channels, bits, kbps
+    );
+    println!(
+        "  Duration   : {}:{:02}.{} ({} B PCM data)",
+        dur_ms / 60_000,
+        (dur_ms / 1000) % 60,
+        (dur_ms % 1000) / 100,
+        data_bytes
+    );
+}
+
+fn inspect_mp3(data: &[u8]) {
+    // 1. Parse ID3v2 header if present
+    if data.len() >= 10 && &data[0..3] == b"ID3" {
+        let ver_maj = data[3];
+        let ver_min = data[4];
+        let tag_size = (((data[6] & 0x7F) as usize) << 21)
+            | (((data[7] & 0x7F) as usize) << 14)
+            | (((data[8] & 0x7F) as usize) << 7)
+            | ((data[9] & 0x7F) as usize);
+        println!("  ID3 Tag    : ID3v2.{}.{} ({} B)", ver_maj, ver_min, tag_size);
+
+        let end = (10 + tag_size).min(data.len());
+        let mut pos = 10usize;
+        while ver_maj >= 3 && pos + 10 <= end {
+            let fid = &data[pos..pos + 4];
+            if fid[0] == 0 {
+                break;
+            }
+            let fsize = if ver_maj == 4 {
+                (((data[pos + 4] & 0x7F) as usize) << 21)
+                    | (((data[pos + 5] & 0x7F) as usize) << 14)
+                    | (((data[pos + 6] & 0x7F) as usize) << 7)
+                    | ((data[pos + 7] & 0x7F) as usize)
+            } else {
+                u32::from_be_bytes([data[pos + 4], data[pos + 5], data[pos + 6], data[pos + 7]]) as usize
+            };
+            pos += 10;
+            if fsize == 0 || pos + fsize > end {
+                break;
+            }
+            let label = match fid {
+                b"TIT2" => Some("Title"),
+                b"TPE1" => Some("Artist"),
+                b"TALB" => Some("Album"),
+                b"TYER" | b"TDRC" => Some("Year"),
+                b"TCON" => Some("Genre"),
+                b"TRCK" => Some("Track"),
+                _ => None,
+            };
+            if let Some(lbl) = label {
+                let payload = &data[pos..pos + fsize];
+                if !payload.is_empty() && (payload[0] == 0 || payload[0] == 3) {
+                    let s = core::str::from_utf8(&payload[1..])
+                        .unwrap_or("")
+                        .trim_end_matches('\0')
+                        .trim();
+                    if !s.is_empty() {
+                        println!("  ID3 {:<7}: {}", lbl, s);
+                    }
+                }
+            }
+            pos += fsize;
+        }
+    } else if data.len() >= 128 && &data[data.len() - 128..data.len() - 125] == b"TAG" {
+        let t = &data[data.len() - 128..];
+        let title = core::str::from_utf8(&t[3..33]).unwrap_or("").trim_end_matches('\0').trim();
+        let artist = core::str::from_utf8(&t[33..63]).unwrap_or("").trim_end_matches('\0').trim();
+        let album = core::str::from_utf8(&t[63..93]).unwrap_or("").trim_end_matches('\0').trim();
+        let year = core::str::from_utf8(&t[93..97]).unwrap_or("").trim_end_matches('\0').trim();
+        if !title.is_empty() { println!("  ID3v1 Title: {}", title); }
+        if !artist.is_empty() { println!("  ID3v1 Art. : {}", artist); }
+        if !album.is_empty() { println!("  ID3v1 Album: {}", album); }
+        if !year.is_empty() { println!("  ID3v1 Year : {}", year); }
+    }
+
+    // 2. Probe first MPEG audio frame via nanomp3
+    let mut dec = nanomp3::Decoder::new();
+    let mut pcm = [0.0f32; nanomp3::MAX_SAMPLES_PER_FRAME];
+    let mut pos = 0usize;
+    while pos < data.len() {
+        let (consumed, info) = dec.decode(&data[pos..], &mut pcm);
+        if consumed == 0 {
+            break;
+        }
+        pos += consumed;
+        if let Some(info) = info {
+            let ch = match info.channels {
+                nanomp3::Channels::Mono => "Mono",
+                nanomp3::Channels::Stereo => "Stereo",
+            };
+            println!(
+                "  MPEG Audio : {} Hz | {} | {} kbps",
+                info.sample_rate, ch, info.bitrate
+            );
+            if info.bitrate > 0 {
+                let dur_s = (data.len() as u64 * 8) / (info.bitrate as u64 * 1000);
+                println!("  Est. Dur.  : {}:{:02}", dur_s / 60, dur_s % 60);
+            }
+            break;
+        }
     }
 }

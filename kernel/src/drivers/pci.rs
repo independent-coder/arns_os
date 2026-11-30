@@ -74,6 +74,26 @@ impl PciDevice {
         write_u32(self.bus, self.device, self.function, 0x04, new_val);
     }
 
+    /// Read an I/O-space BAR `index` (0..=5). Returns the 16-bit I/O port base.
+    pub fn read_bar_io(&self, index: u8) -> Option<u16> {
+        if index > 5 {
+            return None;
+        }
+        let offset = 0x10 + index * 4;
+        let lo = read_u32(self.bus, self.device, self.function, offset);
+        if lo == 0 || (lo & 1) == 0 {
+            return None;
+        }
+        Some((lo & 0xFFFC) as u16)
+    }
+
+    /// Enable PCI I/O Space (bit 0) and Bus Master DMA (bit 2) in the PCI Command register.
+    pub fn enable_bus_master_and_io(&self) {
+        let cmd_status = read_u32(self.bus, self.device, self.function, 0x04);
+        let new_val = (cmd_status & 0x0000_FFFF) | (1 << 0) | (1 << 2);
+        write_u32(self.bus, self.device, self.function, 0x04, new_val);
+    }
+
     pub fn class_name(&self) -> &'static str {
         match (self.class_code, self.subclass, self.prog_if) {
             (0x01, 0x01, _) => "IDE Controller",

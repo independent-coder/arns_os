@@ -1,3 +1,4 @@
+pub mod ac97;
 pub mod ahci;
 pub mod ata;
 pub mod e1000;

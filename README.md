@@ -1,4 +1,4 @@
-# ArnsOS v0.6.1
+# ArnsOS v0.6.2
 
 A freestanding 64-bit (`x86_64`) operating system written **100% in Rust**, booting on both **QEMU** and **real bare-metal hardware** via `bootloader 0.11` with a **100% native 32-bit HD double-buffered framebuffer**.
 

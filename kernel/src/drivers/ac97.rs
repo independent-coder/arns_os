@@ -1,0 +1,1070 @@
+use alloc::string::{String, ToString};
+use alloc::vec::Vec;
+use pc_keyboard::{DecodedKey, HandleControl, KeyCode, Keyboard, ScancodeSet1, layouts};
+use spin::Mutex;
+use x86_64::instructions::port::Port;
+
+use crate::{interrupts, memory, pci, println};
+
+const BDL_ENTRIES: usize = 32;
+const BUF_BYTES: usize = 4096;
+const BUF_SAMPLES: usize = BUF_BYTES / 2; // 2048 i16 samples = 1024 stereo frames (~21.3ms @ 48kHz)
+const SAMPLE_RATE: u32 = 48_000;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct BdlEntry {
+    addr: u32,
+    len_flags: u32,
+}
+
+struct Ac97Device {
+    nambar: u16,
+    nabmbar: u16,
+    bdl_phys: u32,
+    bdl_virt: *mut BdlEntry,
+    buf_phys: [u32; BDL_ENTRIES],
+    buf_virt: [*mut i16; BDL_ENTRIES],
+    volume_pct: u8,
+}
+
+unsafe impl Send for Ac97Device {}
+
+static AC97: Mutex<Option<Ac97Device>> = Mutex::new(None);
+
+impl Ac97Device {
+    unsafe fn mixer_write(&self, reg: u16, val: u16) {
+        let mut p = Port::<u16>::new(self.nambar + reg);
+        p.write(val);
+    }
+
+    unsafe fn bm_read_u8(&self, reg: u16) -> u8 {
+        Port::<u8>::new(self.nabmbar + reg).read()
+    }
+
+    unsafe fn bm_write_u8(&self, reg: u16, val: u8) {
+        Port::<u8>::new(self.nabmbar + reg).write(val);
+    }
+
+    unsafe fn bm_write_u16(&self, reg: u16, val: u16) {
+        Port::<u16>::new(self.nabmbar + reg).write(val);
+    }
+
+    unsafe fn bm_write_u32(&self, reg: u16, val: u32) {
+        Port::<u32>::new(self.nabmbar + reg).write(val);
+    }
+
+    fn apply_volume(&mut self, pct: u8) {
+        let pct = pct.min(100);
+        self.volume_pct = pct;
+        unsafe {
+            if pct == 0 {
+                // Bit 15 = Mute
+                self.mixer_write(0x02, 0x8000);
+                self.mixer_write(0x18, 0x8000);
+            } else {
+                // 0x00 = max (0 dB), 0x1F = min (-46.5 dB)
+                let atten = (((100 - pct) as u16) * 31) / 100;
+                let reg_val = (atten << 8) | atten;
+                self.mixer_write(0x02, reg_val); // Master volume
+                self.mixer_write(0x18, reg_val); // PCM Out volume
+            }
+        }
+    }
+
+    fn reset_pcm_out(&self) {
+        unsafe {
+            // Stop DMA and reset PCM Out channel (offset 0x10)
+            self.bm_write_u8(0x1B, 0x02);
+            for _ in 0..10_000 {
+                if (self.bm_read_u8(0x1B) & 0x02) == 0 {
+                    break;
+                }
+                core::hint::spin_loop();
+            }
+            // Clear status bits
+            self.bm_write_u16(0x16, 0x1C);
+            // Set BDL base address
+            self.bm_write_u32(0x10, self.bdl_phys);
+        }
+    }
+}
+
+pub fn init() {
+    let devices = pci::scan();
+    let Some(dev) = devices.into_iter().find(|d| {
+        (d.class_code == 0x04 && d.subclass == 0x01)
+            || (d.vendor_id == 0x8086 && d.device_id == 0x2415)
+    }) else {
+        return;
+    };
+
+    dev.enable_bus_master_and_io();
+    let Some(nambar) = dev.read_bar_io(0) else {
+        return;
+    };
+    let Some(nabmbar) = dev.read_bar_io(1) else {
+        return;
+    };
+
+    let Some((bdl_phys, bdl_virt)) = memory::alloc_dma_page() else {
+        return;
+    };
+
+    let mut buf_phys = [0u32; BDL_ENTRIES];
+    let mut buf_virt = [core::ptr::null_mut::<i16>(); BDL_ENTRIES];
+    for i in 0..BDL_ENTRIES {
+        let Some((p, v)) = memory::alloc_dma_page() else {
+            return;
+        };
+        buf_phys[i] = p as u32;
+        buf_virt[i] = v as *mut i16;
+    }
+
+    let mut ac97 = Ac97Device {
+        nambar,
+        nabmbar,
+        bdl_phys: bdl_phys as u32,
+        bdl_virt: bdl_virt as *mut BdlEntry,
+        buf_phys,
+        buf_virt,
+        volume_pct: 85,
+    };
+
+    unsafe {
+        // Cold reset deassert on Global Control (0x2C)
+        ac97.bm_write_u32(0x2C, 0x0000_0002);
+        for _ in 0..50_000 {
+            core::hint::spin_loop();
+        }
+        // Reset mixer
+        ac97.mixer_write(0x00, 0x0000);
+        // Set 48 kHz front DAC rate
+        ac97.mixer_write(0x2C, SAMPLE_RATE as u16);
+    }
+
+    ac97.apply_volume(85);
+    ac97.reset_pcm_out();
+
+    *AC97.lock() = Some(ac97);
+}
+
+pub fn is_present() -> bool {
+    AC97.lock().is_some()
+}
+
+pub fn volume() -> u8 {
+    AC97.lock().as_ref().map(|a| a.volume_pct).unwrap_or(0)
+}
+
+pub fn set_volume(pct: u8) -> bool {
+    let mut guard = AC97.lock();
+    if let Some(a) = guard.as_mut() {
+        a.apply_volume(pct);
+        true
+    } else {
+        false
+    }
+}
+
+/// Stream 16-bit signed stereo 48 kHz PCM samples to AC'97 DMA.
+/// Press Esc or Q to abort playback early.
+pub fn play_stereo_48k(stereo_samples: &[i16]) {
+    let mut guard = AC97.lock();
+    let Some(ac97) = guard.as_mut() else {
+        println!("No AC'97 16-bit audio controller detected.");
+        return;
+    };
+    if stereo_samples.is_empty() {
+        return;
+    }
+
+    ac97.reset_pcm_out();
+
+    let mut kb = Keyboard::new(
+        ScancodeSet1::new(),
+        layouts::Us104Key,
+        HandleControl::Ignore,
+    );
+
+    let mut offset = 0usize;
+    let total = stereo_samples.len();
+    let mut next_idx = 0usize;
+    let mut started = false;
+
+    // Pre-fill initial ring buffers
+    let prefill = BDL_ENTRIES.min((total + BUF_SAMPLES - 1) / BUF_SAMPLES).min(BDL_ENTRIES - 1);
+    for _ in 0..prefill {
+        let count = (total - offset).min(BUF_SAMPLES);
+        unsafe {
+            let dst = core::slice::from_raw_parts_mut(ac97.buf_virt[next_idx], BUF_SAMPLES);
+            dst[..count].copy_from_slice(&stereo_samples[offset..offset + count]);
+            if count < BUF_SAMPLES {
+                dst[count..].fill(0);
+            }
+            *ac97.bdl_virt.add(next_idx) = BdlEntry {
+                addr: ac97.buf_phys[next_idx],
+                len_flags: BUF_SAMPLES as u32,
+            };
+            ac97.bm_write_u8(0x15, next_idx as u8); // PO_LVI
+        }
+        offset += count;
+        next_idx = (next_idx + 1) % BDL_ENTRIES;
+    }
+
+    // Start DMA playback
+    unsafe {
+        ac97.bm_write_u8(0x1B, 0x01); // PO_CR = RUN
+    }
+    started = true;
+
+    let mut aborted = false;
+    while offset < total && !aborted {
+        // Check keyboard for Esc/Q abort
+        while let Some(sc) = interrupts::pop_scancode() {
+            if let Ok(Some(ev)) = kb.add_byte(sc) {
+                if let Some(key) = kb.process_keyevent(ev) {
+                    if matches!(
+                        key,
+                        DecodedKey::RawKey(KeyCode::Escape)
+                            | DecodedKey::Unicode('\x1b' | 'q' | 'Q')
+                    ) {
+                        aborted = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if aborted {
+            break;
+        }
+
+        let civ = unsafe { ac97.bm_read_u8(0x14) as usize };
+        // Keep at least 2 slots free ahead of CIV
+        if (next_idx + 1) % BDL_ENTRIES == civ {
+            x86_64::instructions::hlt();
+            continue;
+        }
+
+        let count = (total - offset).min(BUF_SAMPLES);
+        unsafe {
+            let dst = core::slice::from_raw_parts_mut(ac97.buf_virt[next_idx], BUF_SAMPLES);
+            dst[..count].copy_from_slice(&stereo_samples[offset..offset + count]);
+            if count < BUF_SAMPLES {
+                dst[count..].fill(0);
+            }
+            *ac97.bdl_virt.add(next_idx) = BdlEntry {
+                addr: ac97.buf_phys[next_idx],
+                len_flags: BUF_SAMPLES as u32,
+            };
+            ac97.bm_write_u8(0x15, next_idx as u8);
+        }
+        offset += count;
+        next_idx = (next_idx + 1) % BDL_ENTRIES;
+    }
+
+    // Wait for DMA to finish draining remaining buffers unless aborted
+    if started && !aborted {
+        let last_valid = (next_idx + BDL_ENTRIES - 1) % BDL_ENTRIES;
+        let wait_start = interrupts::ticks();
+        loop {
+            while let Some(sc) = interrupts::pop_scancode() {
+                if let Ok(Some(ev)) = kb.add_byte(sc) {
+                    if let Some(key) = kb.process_keyevent(ev) {
+                        if matches!(
+                            key,
+                            DecodedKey::RawKey(KeyCode::Escape)
+                                | DecodedKey::Unicode('\x1b' | 'q' | 'Q')
+                        ) {
+                            aborted = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            if aborted {
+                break;
+            }
+            let civ = unsafe { ac97.bm_read_u8(0x14) as usize };
+            let sr = unsafe { Port::<u16>::new(ac97.nabmbar + 0x16).read() };
+            if (civ == last_valid && (sr & 0x01) != 0)
+                || interrupts::ticks().wrapping_sub(wait_start) > interrupts::TIMER_HZ * 2
+            {
+                break;
+            }
+            x86_64::instructions::hlt();
+        }
+    }
+
+    // Stop DMA cleanly
+    unsafe {
+        ac97.bm_write_u8(0x1B, 0x00);
+    }
+}
+
+/// Parse and play a standard RIFF WAVE (.wav) file (PCM 8-bit unsigned or 16-bit signed, mono/stereo, any rate).
+pub fn play_wav(data: &[u8]) -> Result<(), &'static str> {
+    if !is_present() {
+        return Err("No AC'97 16-bit audio device detected.");
+    }
+    if data.len() < 44 || &data[0..4] != b"RIFF" || &data[8..12] != b"WAVE" {
+        return Err("Not a valid RIFF WAVE file.");
+    }
+
+    let mut pos = 12usize;
+    let mut audio_fmt = 0u16;
+    let mut channels = 0u16;
+    let mut sample_rate = 0u32;
+    let mut bits_per_sample = 0u16;
+    let mut pcm_data: Option<&[u8]> = None;
+
+    while pos + 8 <= data.len() {
+        let id = &data[pos..pos + 4];
+        let size = u32::from_le_bytes([data[pos + 4], data[pos + 5], data[pos + 6], data[pos + 7]]) as usize;
+        pos += 8;
+        let end = (pos + size).min(data.len());
+        if id == b"fmt " && size >= 16 {
+            audio_fmt = u16::from_le_bytes([data[pos], data[pos + 1]]);
+            channels = u16::from_le_bytes([data[pos + 2], data[pos + 3]]);
+            sample_rate = u32::from_le_bytes([data[pos + 4], data[pos + 5], data[pos + 6], data[pos + 7]]);
+            bits_per_sample = u16::from_le_bytes([data[pos + 14], data[pos + 15]]);
+        } else if id == b"data" {
+            pcm_data = Some(&data[pos..end]);
+            break;
+        }
+        pos = end + (size & 1);
+    }
+
+    if audio_fmt != 1 {
+        return Err("Only uncompressed PCM WAV (format 1) is supported.");
+    }
+    if channels != 1 && channels != 2 {
+        return Err("Only mono or stereo WAV files are supported.");
+    }
+    if bits_per_sample != 8 && bits_per_sample != 16 {
+        return Err("Only 8-bit or 16-bit PCM WAV files are supported.");
+    }
+    if sample_rate == 0 {
+        return Err("Invalid WAV sample rate.");
+    }
+    let raw = pcm_data.ok_or("WAV file missing 'data' chunk.")?;
+    let bytes_per_frame = (channels as usize) * (bits_per_sample as usize / 8);
+    let src_frames = raw.len() / bytes_per_frame.max(1);
+    if src_frames == 0 {
+        return Err("WAV file has 0 audio frames.");
+    }
+
+    let dur_ms = (src_frames as u64 * 1000) / (sample_rate as u64);
+    println!(
+        "Playing WAV: {} Hz, {}-bit {}, {}.{:01}s (Esc/Q to stop)...",
+        sample_rate,
+        bits_per_sample,
+        if channels == 2 { "stereo" } else { "mono" },
+        dur_ms / 1000,
+        (dur_ms % 1000) / 100
+    );
+
+    let dst_frames = ((src_frames as u64 * SAMPLE_RATE as u64) / sample_rate as u64) as usize;
+    let mut out = Vec::with_capacity(dst_frames * 2);
+
+    let read_frame = |fi: usize| -> (i16, i16) {
+        let off = fi * bytes_per_frame;
+        if bits_per_sample == 16 {
+            let l = i16::from_le_bytes([raw[off], raw[off + 1]]);
+            let r = if channels == 2 {
+                i16::from_le_bytes([raw[off + 2], raw[off + 3]])
+            } else {
+                l
+            };
+            (l, r)
+        } else {
+            let l = ((raw[off] as i16) - 128) << 8;
+            let r = if channels == 2 {
+                ((raw[off + 1] as i16) - 128) << 8
+            } else {
+                l
+            };
+            (l, r)
+        }
+    };
+
+    for di in 0..dst_frames {
+        let si = ((di as u64 * sample_rate as u64) / SAMPLE_RATE as u64) as usize;
+        let (l, r) = read_frame(si.min(src_frames - 1));
+        out.push(l);
+        out.push(r);
+    }
+
+    play_stereo_48k(&out);
+    Ok(())
+}
+
+/// Stream-decode and play an MP3 file directly into the AC'97 16-bit 48 kHz stereo DMA ring.
+/// Uses almost zero extra RAM (decodes frame-by-frame on the fly!). Press Esc or Q to stop.
+pub fn play_mp3(data: &[u8]) -> Result<(), &'static str> {
+    let mut guard = AC97.lock();
+    let Some(ac97) = guard.as_mut() else {
+        return Err("No AC'97 16-bit audio device detected.");
+    };
+
+    let mut decoder = nanomp3::Decoder::new();
+    let mut pcm_f32 = [0.0f32; nanomp3::MAX_SAMPLES_PER_FRAME];
+    let mut pos = 0usize;
+    ac97.reset_pcm_out();
+
+    let mut kb = Keyboard::new(
+        ScancodeSet1::new(),
+        layouts::Us104Key,
+        HandleControl::Ignore,
+    );
+
+    let mut next_idx = 0usize;
+    let mut started = false;
+    let mut aborted = false;
+    let mut printed_info = false;
+    let mut pending: Vec<i16> = Vec::with_capacity(BUF_SAMPLES * 2);
+
+    while !aborted && pos < data.len() {
+        // Check keyboard for Esc/Q abort
+        while let Some(sc) = interrupts::pop_scancode() {
+            if let Ok(Some(ev)) = kb.add_byte(sc) {
+                if let Some(key) = kb.process_keyevent(ev) {
+                    if matches!(
+                        key,
+                        DecodedKey::RawKey(KeyCode::Escape)
+                            | DecodedKey::Unicode('\x1b' | 'q' | 'Q')
+                    ) {
+                        aborted = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if aborted {
+            break;
+        }
+
+        // Decode next MP3 audio frame (100% pure Rust no_std!)
+        let (consumed, info) = decoder.decode(&data[pos..], &mut pcm_f32);
+        if consumed == 0 {
+            break;
+        }
+        pos += consumed;
+        let Some(info) = info else {
+            continue;
+        };
+
+        let sr = info.sample_rate;
+        let ch: usize = match info.channels {
+            nanomp3::Channels::Mono => 1,
+            nanomp3::Channels::Stereo => 2,
+        };
+        let src_frames = info.samples_produced;
+        if sr == 0 || src_frames == 0 {
+            continue;
+        }
+
+        if !printed_info {
+            println!(
+                "Playing MP3: {} Hz, {} ch, {} kbps (streaming 16-bit AC'97 DMA, Esc/Q to stop)...",
+                sr, ch, info.bitrate
+            );
+            printed_info = true;
+        }
+
+        // Resample frame to 48 kHz stereo i16 and append to `pending`
+        let dst_frames = ((src_frames as u64 * SAMPLE_RATE as u64) / sr as u64) as usize;
+        for di in 0..dst_frames {
+            let si = (((di as u64 * sr as u64) / SAMPLE_RATE as u64) as usize).min(src_frames - 1);
+            if ch == 2 {
+                let l = (pcm_f32[si * 2].clamp(-1.0, 1.0) * 32767.0) as i16;
+                let r = (pcm_f32[si * 2 + 1].clamp(-1.0, 1.0) * 32767.0) as i16;
+                pending.push(l);
+                pending.push(r);
+            } else {
+                let s = (pcm_f32[si].clamp(-1.0, 1.0) * 32767.0) as i16;
+                pending.push(s);
+                pending.push(s);
+            }
+        }
+
+        // Flush full 4 KiB chunks into the AC'97 DMA ring
+        while pending.len() >= BUF_SAMPLES && !aborted {
+            if started {
+                loop {
+                    while let Some(sc) = interrupts::pop_scancode() {
+                        if let Ok(Some(ev)) = kb.add_byte(sc) {
+                            if let Some(key) = kb.process_keyevent(ev) {
+                                if matches!(
+                                    key,
+                                    DecodedKey::RawKey(KeyCode::Escape)
+                                        | DecodedKey::Unicode('\x1b' | 'q' | 'Q')
+                                ) {
+                                    aborted = true;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    if aborted {
+                        break;
+                    }
+                    let civ = unsafe { ac97.bm_read_u8(0x14) as usize };
+                    if (next_idx + 1) % BDL_ENTRIES != civ {
+                        break;
+                    }
+                    x86_64::instructions::hlt();
+                }
+                if aborted {
+                    break;
+                }
+            }
+
+            unsafe {
+                let dst = core::slice::from_raw_parts_mut(ac97.buf_virt[next_idx], BUF_SAMPLES);
+                dst.copy_from_slice(&pending[..BUF_SAMPLES]);
+                *ac97.bdl_virt.add(next_idx) = BdlEntry {
+                    addr: ac97.buf_phys[next_idx],
+                    len_flags: BUF_SAMPLES as u32,
+                };
+                ac97.bm_write_u8(0x15, next_idx as u8);
+            }
+            pending.drain(..BUF_SAMPLES);
+            next_idx = (next_idx + 1) % BDL_ENTRIES;
+
+            // Start DMA once we have 4 buffers pre-filled (~85ms)
+            if !started && next_idx >= 4 {
+                unsafe {
+                    ac97.bm_write_u8(0x1B, 0x01);
+                }
+                started = true;
+            }
+        }
+    }
+
+    // Stop DMA cleanly
+    unsafe {
+        ac97.bm_write_u8(0x1B, 0x00);
+    }
+
+    if !printed_info && !aborted {
+        return Err("No valid MP3 audio frames found.");
+    }
+    Ok(())
+}
+
+// --- Non-blocking Background Audio Player (fed at 60 Hz from hlt_loop) ---
+
+enum BgTrack {
+    Pcm {
+        samples: Vec<i16>,
+        offset: usize,
+    },
+    Mp3 {
+        data: Vec<u8>,
+        pos: usize,
+        decoder: nanomp3::Decoder,
+        pending: Vec<i16>,
+    },
+    Synth {
+        freq: u32,
+        phase: u32,
+        waveform: u8, // 0 = Piano (warm harmonics), 1 = Sine, 2 = Saw
+    },
+}
+
+struct BgPlayer {
+    name: String,
+    track: BgTrack,
+    next_idx: usize,
+    started: bool,
+}
+
+static BG_PLAYER: Mutex<Option<BgPlayer>> = Mutex::new(None);
+
+pub fn now_playing() -> Option<String> {
+    BG_PLAYER.lock().as_ref().map(|p| p.name.clone())
+}
+
+pub fn stop() {
+    *BG_PLAYER.lock() = None;
+    if let Some(ac97) = AC97.lock().as_mut() {
+        unsafe {
+            ac97.bm_write_u8(0x1B, 0x00);
+        }
+    }
+}
+
+/// Start playing a WAV file in the background (returns immediately to the shell!).
+pub fn start_wav_bg(name: &str, data: &[u8]) -> Result<(), &'static str> {
+    if !is_present() {
+        return Err("No AC'97 16-bit audio device detected.");
+    }
+    if data.len() < 44 || &data[0..4] != b"RIFF" || &data[8..12] != b"WAVE" {
+        return Err("Not a valid RIFF WAVE file.");
+    }
+
+    let mut pos = 12usize;
+    let mut audio_fmt = 0u16;
+    let mut channels = 0u16;
+    let mut sample_rate = 0u32;
+    let mut bits_per_sample = 0u16;
+    let mut pcm_data: Option<&[u8]> = None;
+
+    while pos + 8 <= data.len() {
+        let id = &data[pos..pos + 4];
+        let size = u32::from_le_bytes([data[pos + 4], data[pos + 5], data[pos + 6], data[pos + 7]]) as usize;
+        pos += 8;
+        let end = (pos + size).min(data.len());
+        if id == b"fmt " && size >= 16 {
+            audio_fmt = u16::from_le_bytes([data[pos], data[pos + 1]]);
+            channels = u16::from_le_bytes([data[pos + 2], data[pos + 3]]);
+            sample_rate = u32::from_le_bytes([data[pos + 4], data[pos + 5], data[pos + 6], data[pos + 7]]);
+            bits_per_sample = u16::from_le_bytes([data[pos + 14], data[pos + 15]]);
+        } else if id == b"data" {
+            pcm_data = Some(&data[pos..end]);
+            break;
+        }
+        pos = end + (size & 1);
+    }
+
+    if audio_fmt != 1 {
+        return Err("Only uncompressed PCM WAV (format 1) is supported.");
+    }
+    if channels != 1 && channels != 2 {
+        return Err("Only mono or stereo WAV files are supported.");
+    }
+    if bits_per_sample != 8 && bits_per_sample != 16 {
+        return Err("Only 8-bit or 16-bit PCM WAV files are supported.");
+    }
+    if sample_rate == 0 {
+        return Err("Invalid WAV sample rate.");
+    }
+    let raw = pcm_data.ok_or("WAV file missing 'data' chunk.")?;
+    let bytes_per_frame = (channels as usize) * (bits_per_sample as usize / 8);
+    let src_frames = raw.len() / bytes_per_frame.max(1);
+    if src_frames == 0 {
+        return Err("WAV file has 0 audio frames.");
+    }
+
+    let dur_ms = (src_frames as u64 * 1000) / (sample_rate as u64);
+    println!(
+        "Playing WAV in background: {} ({} Hz, {}-bit {}, {}.{:01}s) — 'audio stop' to stop.",
+        name,
+        sample_rate,
+        bits_per_sample,
+        if channels == 2 { "stereo" } else { "mono" },
+        dur_ms / 1000,
+        (dur_ms % 1000) / 100
+    );
+
+    stop();
+
+    let dst_frames = ((src_frames as u64 * SAMPLE_RATE as u64) / sample_rate as u64) as usize;
+    let mut out = Vec::with_capacity(dst_frames * 2);
+    for di in 0..dst_frames {
+        let si = (((di as u64 * sample_rate as u64) / SAMPLE_RATE as u64) as usize).min(src_frames - 1);
+        let off = si * bytes_per_frame;
+        if bits_per_sample == 16 {
+            let l = i16::from_le_bytes([raw[off], raw[off + 1]]);
+            let r = if channels == 2 {
+                i16::from_le_bytes([raw[off + 2], raw[off + 3]])
+            } else {
+                l
+            };
+            out.push(l);
+            out.push(r);
+        } else {
+            let l = ((raw[off] as i16) - 128) << 8;
+            let r = if channels == 2 {
+                ((raw[off + 1] as i16) - 128) << 8
+            } else {
+                l
+            };
+            out.push(l);
+            out.push(r);
+        }
+    }
+
+    if let Some(ac97) = AC97.lock().as_mut() {
+        ac97.reset_pcm_out();
+    }
+
+    *BG_PLAYER.lock() = Some(BgPlayer {
+        name: name.to_string(),
+        track: BgTrack::Pcm {
+            samples: out,
+            offset: 0,
+        },
+        next_idx: 0,
+        started: false,
+    });
+    poll();
+    Ok(())
+}
+
+/// Start playing an `AAZ1` (ArnsAudioZip) file in the background!
+pub fn start_aaz_bg(name: &str, data: &[u8]) -> Result<(), &'static str> {
+    if !is_present() {
+        return Err("No AC'97 16-bit audio device detected.");
+    }
+    let (sr, ch, frames, out) = crate::arnsaaz::decode_aaz_to_48k(data)?;
+    let dur_ms = (frames as u64 * 1000) / (sr as u64);
+    println!(
+        "Playing AAZ1 in background: {} ({} Hz, {} ch, {}.{:01}s, 4-bit ADPCM) — 'audio stop' to stop.",
+        name,
+        sr,
+        ch,
+        dur_ms / 1000,
+        (dur_ms % 1000) / 100
+    );
+    stop();
+    if let Some(ac97) = AC97.lock().as_mut() {
+        ac97.reset_pcm_out();
+    }
+    *BG_PLAYER.lock() = Some(BgPlayer {
+        name: name.to_string(),
+        track: BgTrack::Pcm {
+            samples: out,
+            offset: 0,
+        },
+        next_idx: 0,
+        started: false,
+    });
+    poll();
+    Ok(())
+}
+
+/// Start streaming an MP3 file in the background (returns immediately to the shell!).
+pub fn start_mp3_bg(name: &str, data: Vec<u8>) -> Result<(), &'static str> {
+    if !is_present() {
+        return Err("No AC'97 16-bit audio device detected.");
+    }
+    stop();
+    if let Some(ac97) = AC97.lock().as_mut() {
+        ac97.reset_pcm_out();
+    }
+    println!(
+        "Streaming MP3 in background: {} — 'audio stop' to stop.",
+        name
+    );
+    *BG_PLAYER.lock() = Some(BgPlayer {
+        name: name.to_string(),
+        track: BgTrack::Mp3 {
+            data,
+            pos: 0,
+            decoder: nanomp3::Decoder::new(),
+            pending: Vec::with_capacity(BUF_SAMPLES * 2),
+        },
+        next_idx: 0,
+        started: false,
+    });
+    poll();
+    Ok(())
+}
+
+/// Start a continuous real-time 16-bit stereo synth note (used by `piano`).
+pub fn start_synth_note(freq: u32, waveform: u8) {
+    if !is_present() || freq < 20 {
+        return;
+    }
+    // If already running a synth, just update freq/waveform seamlessly (zero click!)
+    {
+        let mut guard = BG_PLAYER.lock();
+        if let Some(p) = guard.as_mut() {
+            if let BgTrack::Synth {
+                freq: ref mut f,
+                waveform: ref mut w,
+                ..
+            } = p.track
+            {
+                *f = freq;
+                *w = waveform;
+                return;
+            }
+        }
+    }
+    stop();
+    if let Some(ac97) = AC97.lock().as_mut() {
+        ac97.reset_pcm_out();
+    }
+    *BG_PLAYER.lock() = Some(BgPlayer {
+        name: String::from("16-bit Synth"),
+        track: BgTrack::Synth {
+            freq,
+            phase: 0,
+            waveform,
+        },
+        next_idx: 0,
+        started: false,
+    });
+    poll();
+}
+
+/// Non-blocking 60 Hz background feeder called from `hlt_loop()`.
+pub fn poll() {
+    let Some(mut p_guard) = BG_PLAYER.try_lock() else {
+        return;
+    };
+    let Some(player) = p_guard.as_mut() else {
+        return;
+    };
+    let Some(mut a_guard) = AC97.try_lock() else {
+        return;
+    };
+    let Some(ac97) = a_guard.as_mut() else {
+        return;
+    };
+
+    let mut finished = false;
+    // Feed up to 8 DMA buffers per tick (~170ms headroom) without blocking UI
+    for _ in 0..8 {
+        if player.started {
+            let civ = unsafe { ac97.bm_read_u8(0x14) as usize };
+            if (player.next_idx + 1) % BDL_ENTRIES == civ {
+                break;
+            }
+        } else if player.next_idx >= 16 {
+            unsafe {
+                ac97.bm_write_u8(0x1B, 0x01);
+            }
+            player.started = true;
+            break;
+        }
+
+        match &mut player.track {
+            BgTrack::Pcm { samples, offset } => {
+                if *offset >= samples.len() {
+                    finished = true;
+                    break;
+                }
+                let count = (samples.len() - *offset).min(BUF_SAMPLES);
+                unsafe {
+                    let dst = core::slice::from_raw_parts_mut(ac97.buf_virt[player.next_idx], BUF_SAMPLES);
+                    dst[..count].copy_from_slice(&samples[*offset..*offset + count]);
+                    if count < BUF_SAMPLES {
+                        dst[count..].fill(0);
+                    }
+                    *ac97.bdl_virt.add(player.next_idx) = BdlEntry {
+                        addr: ac97.buf_phys[player.next_idx],
+                        len_flags: BUF_SAMPLES as u32,
+                    };
+                    ac97.bm_write_u8(0x15, player.next_idx as u8);
+                }
+                *offset += count;
+                player.next_idx = (player.next_idx + 1) % BDL_ENTRIES;
+            }
+            BgTrack::Mp3 {
+                data,
+                pos,
+                decoder,
+                pending,
+            } => {
+                let mut pcm_f32 = [0.0f32; nanomp3::MAX_SAMPLES_PER_FRAME];
+                while pending.len() < BUF_SAMPLES && *pos < data.len() {
+                    let (consumed, info) = decoder.decode(&data[*pos..], &mut pcm_f32);
+                    if consumed == 0 {
+                        *pos = data.len();
+                        break;
+                    }
+                    *pos += consumed;
+                    let Some(info) = info else {
+                        continue;
+                    };
+                    let sr = info.sample_rate;
+                    let ch: usize = match info.channels {
+                        nanomp3::Channels::Mono => 1,
+                        nanomp3::Channels::Stereo => 2,
+                    };
+                    let src_frames = info.samples_produced;
+                    if sr == 0 || src_frames == 0 {
+                        continue;
+                    }
+                    let dst_frames = ((src_frames as u64 * SAMPLE_RATE as u64) / sr as u64) as usize;
+                    for di in 0..dst_frames {
+                        let si = (((di as u64 * sr as u64) / SAMPLE_RATE as u64) as usize).min(src_frames - 1);
+                        if ch == 2 {
+                            pending.push((pcm_f32[si * 2].clamp(-1.0, 1.0) * 32767.0) as i16);
+                            pending.push((pcm_f32[si * 2 + 1].clamp(-1.0, 1.0) * 32767.0) as i16);
+                        } else {
+                            let s = (pcm_f32[si].clamp(-1.0, 1.0) * 32767.0) as i16;
+                            pending.push(s);
+                            pending.push(s);
+                        }
+                    }
+                }
+
+                if pending.is_empty() && *pos >= data.len() {
+                    finished = true;
+                    break;
+                }
+                let count = pending.len().min(BUF_SAMPLES);
+                unsafe {
+                    let dst = core::slice::from_raw_parts_mut(ac97.buf_virt[player.next_idx], BUF_SAMPLES);
+                    dst[..count].copy_from_slice(&pending[..count]);
+                    if count < BUF_SAMPLES {
+                        dst[count..].fill(0);
+                    }
+                    *ac97.bdl_virt.add(player.next_idx) = BdlEntry {
+                        addr: ac97.buf_phys[player.next_idx],
+                        len_flags: BUF_SAMPLES as u32,
+                    };
+                    ac97.bm_write_u8(0x15, player.next_idx as u8);
+                }
+                pending.drain(..count);
+                player.next_idx = (player.next_idx + 1) % BDL_ENTRIES;
+            }
+            BgTrack::Synth {
+                freq,
+                phase,
+                waveform,
+            } => {
+                // Keep only 3 buffers (~64ms) ahead for snappy real-time piano latency
+                if player.started {
+                    let civ = unsafe { ac97.bm_read_u8(0x14) as usize };
+                    let ahead = (player.next_idx + BDL_ENTRIES - civ) % BDL_ENTRIES;
+                    if ahead >= 3 {
+                        break;
+                    }
+                }
+                let step = ((*freq as u64 * (1u64 << 32)) / SAMPLE_RATE as u64) as u32;
+                let wf = *waveform;
+                unsafe {
+                    let dst = core::slice::from_raw_parts_mut(ac97.buf_virt[player.next_idx], BUF_SAMPLES);
+                    for f in 0..(BUF_SAMPLES / 2) {
+                        let p = *phase;
+                        let s = match wf {
+                            1 => sin_q15(p),
+                            2 => ((p >> 16) as i16 as i32) / 2,
+                            _ => {
+                                // Warm electric piano: fundamental + 2nd + 3rd harmonic
+                                let h1 = sin_q15(p);
+                                let h2 = sin_q15(p.wrapping_mul(2)) >> 2;
+                                let h3 = sin_q15(p.wrapping_mul(3)) >> 4;
+                                (h1 * 3 / 5) + (h2 * 3 / 5) + h3
+                            }
+                        };
+                        *phase = p.wrapping_add(step);
+                        let sample = (s / 2).clamp(-32767, 32767) as i16;
+                        dst[f * 2] = sample;
+                        dst[f * 2 + 1] = sample;
+                    }
+                    *ac97.bdl_virt.add(player.next_idx) = BdlEntry {
+                        addr: ac97.buf_phys[player.next_idx],
+                        len_flags: BUF_SAMPLES as u32,
+                    };
+                    ac97.bm_write_u8(0x15, player.next_idx as u8);
+                }
+                player.next_idx = (player.next_idx + 1) % BDL_ENTRIES;
+                if !player.started && player.next_idx >= 2 {
+                    unsafe {
+                        ac97.bm_write_u8(0x1B, 0x01);
+                    }
+                    player.started = true;
+                    break;
+                }
+            }
+        }
+    }
+
+    if !player.started && player.next_idx > 0 {
+        unsafe {
+            ac97.bm_write_u8(0x1B, 0x01);
+        }
+        player.started = true;
+    }
+
+    if finished {
+        let civ = unsafe { ac97.bm_read_u8(0x14) as usize };
+        let last_valid = (player.next_idx + BDL_ENTRIES - 1) % BDL_ENTRIES;
+        let sr = unsafe { Port::<u16>::new(ac97.nabmbar + 0x16).read() };
+        if civ == last_valid && (sr & 0x01) != 0 {
+            unsafe {
+                ac97.bm_write_u8(0x1B, 0x00);
+            }
+            *p_guard = None;
+        }
+    }
+}
+
+// Quarter-wave sine table in Q15 (-32767..32767) for pure-integer 16-bit synth
+const QSIN15: [i16; 65] = [
+    0, 804, 1608, 2410, 3212, 4011, 4808, 5602,
+    6393, 7179, 7962, 8739, 9512, 10278, 11039, 11793,
+    12539, 13279, 14010, 14732, 15446, 16151, 16846, 17530,
+    18204, 18868, 19519, 20159, 20787, 21403, 22005, 22594,
+    23170, 23731, 24279, 24811, 25329, 25832, 26319, 26790,
+    27245, 27683, 28105, 28510, 28898, 29268, 29621, 29956,
+    30273, 30571, 30852, 31113, 31356, 31580, 31785, 31971,
+    32137, 32285, 32412, 32521, 32609, 32678, 32728, 32757,
+    32767,
+];
+
+#[inline]
+fn sin_q15(phase: u32) -> i32 {
+    let idx8 = ((phase >> 24) & 0xFF) as usize;
+    let q = idx8 >> 6;
+    let i = idx8 & 63;
+    match q {
+        0 => QSIN15[i] as i32,
+        1 => QSIN15[64 - i] as i32,
+        2 => -(QSIN15[i] as i32),
+        _ => -(QSIN15[64 - i] as i32),
+    }
+}
+
+/// Play a warm 16-bit stereo polyphonic synth chord progression via AC'97 DMA!
+pub fn play_synth_demo() {
+    if !is_present() {
+        println!("No AC'97 16-bit audio controller detected (falling back to PC speaker).");
+        crate::sound::play_boot_chime();
+        return;
+    }
+
+    println!("Playing 16-bit 48 kHz stereo polyphonic synth demo (Esc/Q to stop)...");
+    // 4 chords x 0.75s = 3.0 seconds: Cmaj7 -> Am7 -> Fmaj7 -> G7
+    let chords: [[u32; 4]; 4] = [
+        [131, 262, 330, 392], // C major
+        [110, 220, 262, 330], // A minor
+        [175, 220, 262, 349], // F major
+        [196, 247, 294, 392], // G major
+    ];
+    let chord_frames = (SAMPLE_RATE as usize * 3) / 4; // 36,000 frames = 0.75s
+    let mut out = Vec::with_capacity(chords.len() * chord_frames * 2);
+
+    for freqs in chords {
+        let mut phases = [0u32; 4];
+        let mut steps = [0u32; 4];
+        for v in 0..4 {
+            steps[v] = ((freqs[v] as u64 * (1u64 << 32)) / SAMPLE_RATE as u64) as u32;
+        }
+        for i in 0..chord_frames {
+            // Smooth attack (20ms) and release (120ms) envelope
+            let env = if i < 960 {
+                (i * 256) / 960
+            } else if i > chord_frames - 5760 {
+                ((chord_frames - i) * 256) / 5760
+            } else {
+                256
+            } as i32;
+
+            let mut left = 0i32;
+            let mut right = 0i32;
+            for v in 0..4 {
+                let s = sin_q15(phases[v]);
+                phases[v] = phases[v].wrapping_add(steps[v]);
+                // Subtle stereo spread across voices
+                let pan_l = if v % 2 == 0 { 220 } else { 140 };
+                let pan_r = if v % 2 == 0 { 140 } else { 220 };
+                left += (s * pan_l) >> 10;
+                right += (s * pan_r) >> 10;
+            }
+            let l16 = ((left * env) >> 8).clamp(-32767, 32767) as i16;
+            let r16 = ((right * env) >> 8).clamp(-32767, 32767) as i16;
+            out.push(l16);
+            out.push(r16);
+        }
+    }
+
+    play_stereo_48k(&out);
+}
