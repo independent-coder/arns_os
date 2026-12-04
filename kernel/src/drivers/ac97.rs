@@ -30,7 +30,99 @@ struct Ac97Device {
 
 unsafe impl Send for Ac97Device {}
 
-static AC97: Mutex<Option<Ac97Device>> = Mutex::new(None);
+enum AudioBackend {
+    Ac97(Ac97Device),
+    Hda(crate::hda::HdaDevice),
+}
+
+impl AudioBackend {
+    fn name(&self) -> &'static str {
+        match self {
+            AudioBackend::Ac97(_) => "Intel AC'97",
+            AudioBackend::Hda(_) => "Intel HD Audio",
+        }
+    }
+
+    fn volume_pct(&self) -> u8 {
+        match self {
+            AudioBackend::Ac97(a) => a.volume_pct,
+            AudioBackend::Hda(h) => h.volume_pct,
+        }
+    }
+
+    fn apply_volume(&mut self, pct: u8) {
+        match self {
+            AudioBackend::Ac97(a) => a.apply_volume(pct),
+            AudioBackend::Hda(h) => h.apply_volume(pct),
+        }
+    }
+
+    fn reset_pcm_out(&mut self) {
+        match self {
+            AudioBackend::Ac97(a) => a.reset_pcm_out(),
+            AudioBackend::Hda(h) => h.reset_pcm_out(),
+        }
+    }
+
+    fn start_dma(&mut self) {
+        match self {
+            AudioBackend::Ac97(a) => unsafe { a.bm_write_u8(0x1B, 0x01) },
+            AudioBackend::Hda(h) => h.start_dma(),
+        }
+    }
+
+    fn stop_dma(&mut self) {
+        match self {
+            AudioBackend::Ac97(a) => unsafe { a.bm_write_u8(0x1B, 0x00) },
+            AudioBackend::Hda(h) => h.stop_dma(),
+        }
+    }
+
+    fn current_index(&self) -> usize {
+        match self {
+            AudioBackend::Ac97(a) => unsafe { a.bm_read_u8(0x14) as usize },
+            AudioBackend::Hda(h) => h.current_index(),
+        }
+    }
+
+    fn is_drain_done(&self, last_valid: usize) -> bool {
+        match self {
+            AudioBackend::Ac97(a) => {
+                let civ = unsafe { a.bm_read_u8(0x14) as usize };
+                let sr = unsafe { Port::<u16>::new(a.nabmbar + 0x16).read() };
+                civ == last_valid && (sr & 0x01) != 0
+            }
+            AudioBackend::Hda(h) => h.current_index() == (last_valid + 1) % BDL_ENTRIES,
+        }
+    }
+
+    fn buf_slice_mut(&mut self, idx: usize) -> &mut [i16] {
+        match self {
+            AudioBackend::Ac97(a) => unsafe {
+                core::slice::from_raw_parts_mut(a.buf_virt[idx % BDL_ENTRIES], BUF_SAMPLES)
+            },
+            AudioBackend::Hda(h) => h.buf_slice_mut(idx),
+        }
+    }
+
+    fn commit_buffer(&mut self, idx: usize) {
+        let idx = idx % BDL_ENTRIES;
+        match self {
+            AudioBackend::Ac97(a) => unsafe {
+                *a.bdl_virt.add(idx) = BdlEntry {
+                    addr: a.buf_phys[idx],
+                    len_flags: BUF_SAMPLES as u32,
+                };
+                a.bm_write_u8(0x15, idx as u8);
+            },
+            AudioBackend::Hda(_) => {
+                core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+            }
+        }
+    }
+}
+
+static AC97: Mutex<Option<AudioBackend>> = Mutex::new(None);
 
 impl Ac97Device {
     unsafe fn mixer_write(&self, reg: u16, val: u16) {
@@ -91,6 +183,12 @@ impl Ac97Device {
 }
 
 pub fn init() {
+    // Prefer Intel HD Audio (bare-metal laptops/desktops & QEMU intel-hda)
+    if let Some(hda_dev) = crate::hda::probe() {
+        *AC97.lock() = Some(AudioBackend::Hda(hda_dev));
+        return;
+    }
+
     let devices = pci::scan();
     let Some(dev) = devices.into_iter().find(|d| {
         (d.class_code == 0x04 && d.subclass == 0x01)
@@ -146,15 +244,19 @@ pub fn init() {
     ac97.apply_volume(85);
     ac97.reset_pcm_out();
 
-    *AC97.lock() = Some(ac97);
+    *AC97.lock() = Some(AudioBackend::Ac97(ac97));
 }
 
 pub fn is_present() -> bool {
     AC97.lock().is_some()
 }
 
+pub fn backend_name() -> &'static str {
+    AC97.lock().as_ref().map(|a| a.name()).unwrap_or("None")
+}
+
 pub fn volume() -> u8 {
-    AC97.lock().as_ref().map(|a| a.volume_pct).unwrap_or(0)
+    AC97.lock().as_ref().map(|a| a.volume_pct()).unwrap_or(0)
 }
 
 pub fn set_volume(pct: u8) -> bool {
@@ -196,26 +298,18 @@ pub fn play_stereo_48k(stereo_samples: &[i16]) {
     let prefill = BDL_ENTRIES.min((total + BUF_SAMPLES - 1) / BUF_SAMPLES).min(BDL_ENTRIES - 1);
     for _ in 0..prefill {
         let count = (total - offset).min(BUF_SAMPLES);
-        unsafe {
-            let dst = core::slice::from_raw_parts_mut(ac97.buf_virt[next_idx], BUF_SAMPLES);
-            dst[..count].copy_from_slice(&stereo_samples[offset..offset + count]);
-            if count < BUF_SAMPLES {
-                dst[count..].fill(0);
-            }
-            *ac97.bdl_virt.add(next_idx) = BdlEntry {
-                addr: ac97.buf_phys[next_idx],
-                len_flags: BUF_SAMPLES as u32,
-            };
-            ac97.bm_write_u8(0x15, next_idx as u8); // PO_LVI
+        let dst = ac97.buf_slice_mut(next_idx);
+        dst[..count].copy_from_slice(&stereo_samples[offset..offset + count]);
+        if count < BUF_SAMPLES {
+            dst[count..].fill(0);
         }
+        ac97.commit_buffer(next_idx);
         offset += count;
         next_idx = (next_idx + 1) % BDL_ENTRIES;
     }
 
     // Start DMA playback
-    unsafe {
-        ac97.bm_write_u8(0x1B, 0x01); // PO_CR = RUN
-    }
+    ac97.start_dma();
     started = true;
 
     let mut aborted = false;
@@ -239,7 +333,7 @@ pub fn play_stereo_48k(stereo_samples: &[i16]) {
             break;
         }
 
-        let civ = unsafe { ac97.bm_read_u8(0x14) as usize };
+        let civ = ac97.current_index();
         // Keep at least 2 slots free ahead of CIV
         if (next_idx + 1) % BDL_ENTRIES == civ {
             x86_64::instructions::hlt();
@@ -247,24 +341,20 @@ pub fn play_stereo_48k(stereo_samples: &[i16]) {
         }
 
         let count = (total - offset).min(BUF_SAMPLES);
-        unsafe {
-            let dst = core::slice::from_raw_parts_mut(ac97.buf_virt[next_idx], BUF_SAMPLES);
-            dst[..count].copy_from_slice(&stereo_samples[offset..offset + count]);
-            if count < BUF_SAMPLES {
-                dst[count..].fill(0);
-            }
-            *ac97.bdl_virt.add(next_idx) = BdlEntry {
-                addr: ac97.buf_phys[next_idx],
-                len_flags: BUF_SAMPLES as u32,
-            };
-            ac97.bm_write_u8(0x15, next_idx as u8);
+        let dst = ac97.buf_slice_mut(next_idx);
+        dst[..count].copy_from_slice(&stereo_samples[offset..offset + count]);
+        if count < BUF_SAMPLES {
+            dst[count..].fill(0);
         }
+        ac97.commit_buffer(next_idx);
         offset += count;
         next_idx = (next_idx + 1) % BDL_ENTRIES;
     }
 
     // Wait for DMA to finish draining remaining buffers unless aborted
     if started && !aborted {
+        // Zero the next buffer after last_valid so cyclic HDA plays silence while draining
+        ac97.buf_slice_mut(next_idx).fill(0);
         let last_valid = (next_idx + BDL_ENTRIES - 1) % BDL_ENTRIES;
         let wait_start = interrupts::ticks();
         loop {
@@ -285,9 +375,7 @@ pub fn play_stereo_48k(stereo_samples: &[i16]) {
             if aborted {
                 break;
             }
-            let civ = unsafe { ac97.bm_read_u8(0x14) as usize };
-            let sr = unsafe { Port::<u16>::new(ac97.nabmbar + 0x16).read() };
-            if (civ == last_valid && (sr & 0x01) != 0)
+            if ac97.is_drain_done(last_valid)
                 || interrupts::ticks().wrapping_sub(wait_start) > interrupts::TIMER_HZ * 2
             {
                 break;
@@ -297,9 +385,7 @@ pub fn play_stereo_48k(stereo_samples: &[i16]) {
     }
 
     // Stop DMA cleanly
-    unsafe {
-        ac97.bm_write_u8(0x1B, 0x00);
-    }
+    ac97.stop_dma();
 }
 
 /// Parse and play a standard RIFF WAVE (.wav) file (PCM 8-bit unsigned or 16-bit signed, mono/stereo, any rate).
@@ -509,7 +595,7 @@ pub fn play_mp3(data: &[u8]) -> Result<(), &'static str> {
                     if aborted {
                         break;
                     }
-                    let civ = unsafe { ac97.bm_read_u8(0x14) as usize };
+                    let civ = ac97.current_index();
                     if (next_idx + 1) % BDL_ENTRIES != civ {
                         break;
                     }
@@ -520,32 +606,22 @@ pub fn play_mp3(data: &[u8]) -> Result<(), &'static str> {
                 }
             }
 
-            unsafe {
-                let dst = core::slice::from_raw_parts_mut(ac97.buf_virt[next_idx], BUF_SAMPLES);
-                dst.copy_from_slice(&pending[..BUF_SAMPLES]);
-                *ac97.bdl_virt.add(next_idx) = BdlEntry {
-                    addr: ac97.buf_phys[next_idx],
-                    len_flags: BUF_SAMPLES as u32,
-                };
-                ac97.bm_write_u8(0x15, next_idx as u8);
-            }
+            let dst = ac97.buf_slice_mut(next_idx);
+            dst.copy_from_slice(&pending[..BUF_SAMPLES]);
+            ac97.commit_buffer(next_idx);
             pending.drain(..BUF_SAMPLES);
             next_idx = (next_idx + 1) % BDL_ENTRIES;
 
             // Start DMA once we have 4 buffers pre-filled (~85ms)
             if !started && next_idx >= 4 {
-                unsafe {
-                    ac97.bm_write_u8(0x1B, 0x01);
-                }
+                ac97.start_dma();
                 started = true;
             }
         }
     }
 
     // Stop DMA cleanly
-    unsafe {
-        ac97.bm_write_u8(0x1B, 0x00);
-    }
+    ac97.stop_dma();
 
     if !printed_info && !aborted {
         return Err("No valid MP3 audio frames found.");
@@ -589,9 +665,7 @@ pub fn now_playing() -> Option<String> {
 pub fn stop() {
     *BG_PLAYER.lock() = None;
     if let Some(ac97) = AC97.lock().as_mut() {
-        unsafe {
-            ac97.bm_write_u8(0x1B, 0x00);
-        }
+        ac97.stop_dma();
     }
 }
 
@@ -820,14 +894,12 @@ pub fn poll() {
     // Feed up to 8 DMA buffers per tick (~170ms headroom) without blocking UI
     for _ in 0..8 {
         if player.started {
-            let civ = unsafe { ac97.bm_read_u8(0x14) as usize };
+            let civ = ac97.current_index();
             if (player.next_idx + 1) % BDL_ENTRIES == civ {
                 break;
             }
         } else if player.next_idx >= 16 {
-            unsafe {
-                ac97.bm_write_u8(0x1B, 0x01);
-            }
+            ac97.start_dma();
             player.started = true;
             break;
         }
@@ -839,18 +911,12 @@ pub fn poll() {
                     break;
                 }
                 let count = (samples.len() - *offset).min(BUF_SAMPLES);
-                unsafe {
-                    let dst = core::slice::from_raw_parts_mut(ac97.buf_virt[player.next_idx], BUF_SAMPLES);
-                    dst[..count].copy_from_slice(&samples[*offset..*offset + count]);
-                    if count < BUF_SAMPLES {
-                        dst[count..].fill(0);
-                    }
-                    *ac97.bdl_virt.add(player.next_idx) = BdlEntry {
-                        addr: ac97.buf_phys[player.next_idx],
-                        len_flags: BUF_SAMPLES as u32,
-                    };
-                    ac97.bm_write_u8(0x15, player.next_idx as u8);
+                let dst = ac97.buf_slice_mut(player.next_idx);
+                dst[..count].copy_from_slice(&samples[*offset..*offset + count]);
+                if count < BUF_SAMPLES {
+                    dst[count..].fill(0);
                 }
+                ac97.commit_buffer(player.next_idx);
                 *offset += count;
                 player.next_idx = (player.next_idx + 1) % BDL_ENTRIES;
             }
@@ -899,18 +965,12 @@ pub fn poll() {
                     break;
                 }
                 let count = pending.len().min(BUF_SAMPLES);
-                unsafe {
-                    let dst = core::slice::from_raw_parts_mut(ac97.buf_virt[player.next_idx], BUF_SAMPLES);
-                    dst[..count].copy_from_slice(&pending[..count]);
-                    if count < BUF_SAMPLES {
-                        dst[count..].fill(0);
-                    }
-                    *ac97.bdl_virt.add(player.next_idx) = BdlEntry {
-                        addr: ac97.buf_phys[player.next_idx],
-                        len_flags: BUF_SAMPLES as u32,
-                    };
-                    ac97.bm_write_u8(0x15, player.next_idx as u8);
+                let dst = ac97.buf_slice_mut(player.next_idx);
+                dst[..count].copy_from_slice(&pending[..count]);
+                if count < BUF_SAMPLES {
+                    dst[count..].fill(0);
                 }
+                ac97.commit_buffer(player.next_idx);
                 pending.drain(..count);
                 player.next_idx = (player.next_idx + 1) % BDL_ENTRIES;
             }
@@ -921,7 +981,7 @@ pub fn poll() {
             } => {
                 // Keep only 3 buffers (~64ms) ahead for snappy real-time piano latency
                 if player.started {
-                    let civ = unsafe { ac97.bm_read_u8(0x14) as usize };
+                    let civ = ac97.current_index();
                     let ahead = (player.next_idx + BDL_ENTRIES - civ) % BDL_ENTRIES;
                     if ahead >= 3 {
                         break;
@@ -929,8 +989,8 @@ pub fn poll() {
                 }
                 let step = ((*freq as u64 * (1u64 << 32)) / SAMPLE_RATE as u64) as u32;
                 let wf = *waveform;
-                unsafe {
-                    let dst = core::slice::from_raw_parts_mut(ac97.buf_virt[player.next_idx], BUF_SAMPLES);
+                {
+                    let dst = ac97.buf_slice_mut(player.next_idx);
                     for f in 0..(BUF_SAMPLES / 2) {
                         let p = *phase;
                         let s = match wf {
@@ -949,17 +1009,11 @@ pub fn poll() {
                         dst[f * 2] = sample;
                         dst[f * 2 + 1] = sample;
                     }
-                    *ac97.bdl_virt.add(player.next_idx) = BdlEntry {
-                        addr: ac97.buf_phys[player.next_idx],
-                        len_flags: BUF_SAMPLES as u32,
-                    };
-                    ac97.bm_write_u8(0x15, player.next_idx as u8);
                 }
+                ac97.commit_buffer(player.next_idx);
                 player.next_idx = (player.next_idx + 1) % BDL_ENTRIES;
                 if !player.started && player.next_idx >= 2 {
-                    unsafe {
-                        ac97.bm_write_u8(0x1B, 0x01);
-                    }
+                    ac97.start_dma();
                     player.started = true;
                     break;
                 }
@@ -968,20 +1022,15 @@ pub fn poll() {
     }
 
     if !player.started && player.next_idx > 0 {
-        unsafe {
-            ac97.bm_write_u8(0x1B, 0x01);
-        }
+        ac97.start_dma();
         player.started = true;
     }
 
     if finished {
-        let civ = unsafe { ac97.bm_read_u8(0x14) as usize };
+        ac97.buf_slice_mut(player.next_idx).fill(0);
         let last_valid = (player.next_idx + BDL_ENTRIES - 1) % BDL_ENTRIES;
-        let sr = unsafe { Port::<u16>::new(ac97.nabmbar + 0x16).read() };
-        if civ == last_valid && (sr & 0x01) != 0 {
-            unsafe {
-                ac97.bm_write_u8(0x1B, 0x00);
-            }
+        if ac97.is_drain_done(last_valid) {
+            ac97.stop_dma();
             *p_guard = None;
         }
     }

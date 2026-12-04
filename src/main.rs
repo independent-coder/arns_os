@@ -1,10 +1,12 @@
 use std::fs::OpenOptions;
-use std::io::Write;
+use std::io::{Seek, SeekFrom, Write};
 use std::path::Path;
 use std::process::Command;
 
 const DISK_IMG: &str = "arns_disk.img";
 const DISK_SIZE: u64 = 128 * 1024 * 1024; // 128 MiB persistent ArnsFS disk
+const FAT32_IMG: &str = "fat32_disk.img";
+const FAT32_SECTORS: u32 = 131_072; // 64 MiB persistent FAT32 test disk
 
 fn ensure_disk_image() {
     if !Path::new(DISK_IMG).exists() {
@@ -29,8 +31,111 @@ fn ensure_disk_image() {
     }
 }
 
+fn ensure_fat32_image() {
+    if Path::new(FAT32_IMG).exists() {
+        return;
+    }
+    let mut f = OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .open(FAT32_IMG)
+        .expect("Failed to create fat32_disk.img");
+    f.set_len((FAT32_SECTORS as u64) * 512)
+        .expect("Failed to size fat32_disk.img");
+
+    let part_lba: u32 = 2048;
+    let part_sectors: u32 = FAT32_SECTORS - part_lba; // 129,024 sectors
+    let reserved: u16 = 32;
+    let num_fats: u8 = 2;
+    let fat_size: u32 = 1008; // 1008 * 128 = 129,024 entries (> 65,525 clusters -> spec FAT32)
+
+    // 1. MBR at LBA 0 with 1 FAT32 LBA partition (type 0x0C)
+    let mut mbr = [0u8; 512];
+    mbr[446 + 4] = 0x0C;
+    mbr[446 + 8..446 + 12].copy_from_slice(&part_lba.to_le_bytes());
+    mbr[446 + 12..446 + 16].copy_from_slice(&part_sectors.to_le_bytes());
+    mbr[510] = 0x55;
+    mbr[511] = 0xAA;
+    f.seek(SeekFrom::Start(0)).unwrap();
+    f.write_all(&mbr).unwrap();
+
+    // 2. FAT32 VBR at LBA 2048 (and backup at +6)
+    let mut vbr = [0u8; 512];
+    vbr[0..3].copy_from_slice(&[0xEB, 0x58, 0x90]);
+    vbr[3..11].copy_from_slice(b"ARNSOS  ");
+    vbr[11..13].copy_from_slice(&512u16.to_le_bytes());
+    vbr[13] = 1; // 1 sector per cluster (512 B)
+    vbr[14..16].copy_from_slice(&reserved.to_le_bytes());
+    vbr[16] = num_fats;
+    vbr[21] = 0xF8;
+    vbr[24..26].copy_from_slice(&63u16.to_le_bytes());
+    vbr[26..28].copy_from_slice(&255u16.to_le_bytes());
+    vbr[28..32].copy_from_slice(&part_lba.to_le_bytes());
+    vbr[32..36].copy_from_slice(&part_sectors.to_le_bytes());
+    vbr[36..40].copy_from_slice(&fat_size.to_le_bytes());
+    vbr[44..48].copy_from_slice(&2u32.to_le_bytes()); // root_cluster = 2
+    vbr[48..50].copy_from_slice(&1u16.to_le_bytes()); // fs_info = 1
+    vbr[50..52].copy_from_slice(&6u16.to_le_bytes()); // backup_boot = 6
+    vbr[64] = 0x80;
+    vbr[66] = 0x29;
+    vbr[67..71].copy_from_slice(&0x4152_4E53u32.to_le_bytes());
+    vbr[71..82].copy_from_slice(b"ARNSFAT32  ");
+    vbr[82..90].copy_from_slice(b"FAT32   ");
+    vbr[510] = 0x55;
+    vbr[511] = 0xAA;
+    f.seek(SeekFrom::Start((part_lba as u64) * 512)).unwrap();
+    f.write_all(&vbr).unwrap();
+    f.seek(SeekFrom::Start(((part_lba + 6) as u64) * 512)).unwrap();
+    f.write_all(&vbr).unwrap();
+
+    // 3. FSInfo at LBA 2049
+    let mut fsinfo = [0u8; 512];
+    fsinfo[0..4].copy_from_slice(&0x4161_5252u32.to_le_bytes());
+    fsinfo[484..488].copy_from_slice(&0x6141_7272u32.to_le_bytes());
+    fsinfo[488..492].copy_from_slice(&0xFFFF_FFFFu32.to_le_bytes());
+    fsinfo[492..496].copy_from_slice(&4u32.to_le_bytes());
+    fsinfo[508..512].copy_from_slice(&0xAA55_0000u32.to_le_bytes());
+    f.seek(SeekFrom::Start(((part_lba + 1) as u64) * 512)).unwrap();
+    f.write_all(&fsinfo).unwrap();
+
+    // 4. FAT1 and FAT2 first sector (clusters 0, 1, 2=root, 3=HELLO.TXT)
+    let mut fat0 = [0u8; 512];
+    fat0[0..4].copy_from_slice(&0x0FFF_FFF8u32.to_le_bytes());
+    fat0[4..8].copy_from_slice(&0x0FFF_FFFFu32.to_le_bytes());
+    fat0[8..12].copy_from_slice(&0x0FFF_FFFFu32.to_le_bytes());
+    fat0[12..16].copy_from_slice(&0x0FFF_FFFFu32.to_le_bytes());
+    let fat1_lba = part_lba + (reserved as u32);
+    let fat2_lba = fat1_lba + fat_size;
+    f.seek(SeekFrom::Start((fat1_lba as u64) * 512)).unwrap();
+    f.write_all(&fat0).unwrap();
+    f.seek(SeekFrom::Start((fat2_lba as u64) * 512)).unwrap();
+    f.write_all(&fat0).unwrap();
+
+    // 5. Root directory (cluster 2) + HELLO.TXT (cluster 3)
+    let data_lba = fat2_lba + fat_size;
+    let hello = b"Welcome to ArnsOS FAT32 on AHCI SATA DMA!\nYou can read, write, mkdir, and copy files between ArnsFS and FAT32.\n";
+    let mut root = [0u8; 512];
+    // Entry 0: Volume label
+    root[0..11].copy_from_slice(b"ARNSFAT32  ");
+    root[11] = 0x08;
+    // Entry 1: HELLO.TXT -> cluster 3
+    root[32..43].copy_from_slice(b"HELLO   TXT");
+    root[32 + 11] = 0x20;
+    root[32 + 26..32 + 28].copy_from_slice(&3u16.to_le_bytes());
+    root[32 + 28..32 + 32].copy_from_slice(&(hello.len() as u32).to_le_bytes());
+    f.seek(SeekFrom::Start((data_lba as u64) * 512)).unwrap();
+    f.write_all(&root).unwrap();
+
+    let mut cluster3 = [0u8; 512];
+    cluster3[..hello.len()].copy_from_slice(hello);
+    f.seek(SeekFrom::Start(((data_lba + 1) as u64) * 512)).unwrap();
+    f.write_all(&cluster3).unwrap();
+}
+
 fn main() {
     ensure_disk_image();
+    ensure_fat32_image();
 
     let bios_path = env!("BIOS_PATH");
     let mut cmd = Command::new("qemu-system-x86_64");
@@ -39,10 +144,13 @@ fn main() {
         .args(["-device", "ich9-ahci,id=ahci"])
         .arg("-drive")
         .arg(format!("id=arnsdisk,file={},format=raw,if=none", DISK_IMG))
+        .arg("-drive")
+        .arg(format!("id=fatdisk,file={},format=raw,if=none", FAT32_IMG))
         .args([
             "-m", "512M",
             "-nic", "user,model=e1000,hostfwd=tcp::8080-:80",
             "-device", "ide-hd,drive=arnsdisk,bus=ahci.0",
+            "-device", "ide-hd,drive=fatdisk,bus=ahci.1",
             "-audiodev", "sdl,id=snd0",
             "-machine", "pcspk-audiodev=snd0",
             "-device", "AC97,audiodev=snd0",

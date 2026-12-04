@@ -3,6 +3,7 @@ pub mod ahci;
 pub mod ata;
 pub mod e1000;
 pub mod fb;
+pub mod hda;
 pub mod mouse;
 pub mod pci;
 pub mod rtc;

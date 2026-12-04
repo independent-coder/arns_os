@@ -14,7 +14,7 @@ const BUFFER_SIZE: usize = 150; // Fits HD console width comfortably
 
 const COMMANDS: &[&str] = &[
     "aaz", "about", "append", "audio", "beep", "bench", "breakout", "browse", "calc", "cat", "clear", "color", "cpuid", "crunch", "curl",
-    "date", "df", "dhcp", "echo", "edit", "env", "fetch", "fire", "fps", "getexif", "gfx", "graph", "grep", "help", "history", "httpd", "httpget", "ls", "lsblk", "lspci", "mandel",
+    "date", "df", "dhcp", "echo", "edit", "env", "fat32", "fetch", "fire", "fps", "getexif", "gfx", "graph", "grep", "help", "history", "httpd", "httpget", "ls", "lsblk", "lspci", "mandel",
     "matrix", "mem", "mkfile", "mute", "net", "nslookup", "paint", "panic", "piano", "ping", "play", "raster", "raycast", "reboot", "rm", "run", "sand", "scale", "service", "set", "snake", "sound",
     "speedtest", "splash", "sync", "time", "touch", "unset", "unzip", "uptime", "view", "wm", "write", "zip",
 ];
@@ -424,6 +424,7 @@ fn execute(line: &str) {
                 println!("  rm <f>          - Delete a file");
                 println!("  edit <f>        - Full-screen editor (F2 save, Esc quit)");
                 println!("  mkfile <f> <kb> - Create a <kb> KiB file in RAMFS");
+                println!("  fat32 <cmd>     - FAT32 disk access (info|mount|ls|cat|write|mkdir|rm|import|export)");
                 println!("  run <file.as>   - Run an ArnsScript program (see script_doc.txt)");
                 println!("  zip / unzip <f> - ArnsZip (.az) LZ77 compression + CRC32");
                 println!("  getexif <file>  - Extensive EXIF/TIFF/JFIF/PNG/BMP/IAZ metadata inspector");
@@ -467,7 +468,7 @@ fn execute(line: &str) {
                 vga_buffer::set_color(Color::Yellow, Color::Black);
                 print!("  files : ");
                 vga_buffer::clear_color();
-                println!("ls df grep cat touch write append rm edit mkfile run sync zip unzip getexif");
+                println!("ls df grep cat touch write append rm edit mkfile run sync zip unzip getexif fat32");
                 vga_buffer::set_color(Color::Yellow, Color::Black);
                 print!("  gfx   : ");
                 vga_buffer::clear_color();
@@ -968,7 +969,8 @@ fn execute(line: &str) {
                     vga_buffer::clear_color();
                     if crate::ac97::is_present() {
                         println!(
-                            "  16-bit PCM : Intel AC'97 DMA (48 kHz Stereo, Volume: {}%)",
+                            "  16-bit PCM : {} DMA (48 kHz Stereo, Volume: {}%)",
+                            crate::ac97::backend_name(),
                             crate::ac97::volume()
                         );
                     } else {
@@ -1189,6 +1191,162 @@ fn execute(line: &str) {
             }
             if hits == 0 {
                 println!("(no matches for /{}/)", pat);
+            }
+        }
+        "fat32" => {
+            let mut parts = arg.splitn(2, ' ');
+            let sub = parts.next().unwrap_or("").trim();
+            let rest = parts.next().unwrap_or("").trim();
+            match sub {
+                "" | "info" => {
+                    let vols = crate::fat32::list_volumes();
+                    vga_buffer::set_color(Color::LightCyan, Color::Black);
+                    println!("=== FAT32 Volumes ({}) ===", vols.len());
+                    vga_buffer::clear_color();
+                    if vols.is_empty() {
+                        println!("  No FAT32 partitions detected on AHCI/ATA drives.");
+                        println!("  Run 'fat32 rescan' to probe again.");
+                    } else {
+                        for v in &vols {
+                            let mark = if v.active { "*" } else { " " };
+                            println!(
+                                " {} [{}] {} @ LBA {}  '{}'  {} MiB ({} KiB/cluster)",
+                                mark,
+                                v.index,
+                                v.device,
+                                v.part_lba,
+                                v.label,
+                                v.total_bytes / (1024 * 1024),
+                                (v.sectors_per_cluster as u32 * 512) / 1024
+                            );
+                        }
+                        if let Some(free) = crate::fat32::active_free_bytes() {
+                            println!("  Active volume free space: {} MiB", free / (1024 * 1024));
+                        }
+                    }
+                    println!("  Usage: fat32 info|rescan|mount <n>|ls [path]|cat <path>|write <path> <text>|mkdir <path>|rm <path>|import <fat> [arns]|export <arns> [fat]");
+                }
+                "rescan" => {
+                    let n = crate::fat32::rescan();
+                    println!("FAT32 rescan complete: {} volume(s) found.", n);
+                }
+                "mount" => match rest.parse::<usize>() {
+                    Ok(idx) => match crate::fat32::mount(idx) {
+                        Ok(desc) => println!("Mounted FAT32 [{}]: {}", idx, desc),
+                        Err(e) => println!("fat32 mount error: {}", e),
+                    },
+                    Err(_) => println!("Usage: fat32 mount <volume_index>"),
+                },
+                "ls" => {
+                    let path = if rest.is_empty() { "/" } else { rest };
+                    match crate::fat32::list_dir(path) {
+                        Ok(entries) => {
+                            let mut count = 0usize;
+                            for e in entries {
+                                if e.is_dir {
+                                    vga_buffer::set_color(Color::LightCyan, Color::Black);
+                                    println!("  <DIR>          {}/", e.name);
+                                    vga_buffer::clear_color();
+                                } else {
+                                    println!("  {:>10} B   {}", e.size, e.name);
+                                }
+                                count += 1;
+                            }
+                            if count == 0 {
+                                println!("  (empty directory)");
+                            }
+                        }
+                        Err(e) => println!("fat32 ls error: {}", e),
+                    }
+                }
+                "cat" => {
+                    if rest.is_empty() {
+                        println!("Usage: fat32 cat <path>");
+                    } else {
+                        match crate::fat32::read_file(rest) {
+                            Ok(data) => match core::str::from_utf8(&data) {
+                                Ok(s) => println!("{}", s),
+                                Err(_) => println!("<binary FAT32 file, {} bytes>", data.len()),
+                            },
+                            Err(e) => println!("fat32 cat error: {}", e),
+                        }
+                    }
+                }
+                "write" => {
+                    let mut wp = rest.splitn(2, ' ');
+                    let path = wp.next().unwrap_or("").trim();
+                    let text = wp.next().unwrap_or("");
+                    if path.is_empty() {
+                        println!("Usage: fat32 write <path> <text>");
+                    } else {
+                        match crate::fat32::write_file(path, text.as_bytes()) {
+                            Ok(()) => println!("Wrote {} bytes to FAT32 '{}'.", text.len(), path),
+                            Err(e) => println!("fat32 write error: {}", e),
+                        }
+                    }
+                }
+                "mkdir" => {
+                    if rest.is_empty() {
+                        println!("Usage: fat32 mkdir <path>");
+                    } else {
+                        match crate::fat32::mkdir(rest) {
+                            Ok(()) => println!("Created FAT32 directory '{}'.", rest),
+                            Err(e) => println!("fat32 mkdir error: {}", e),
+                        }
+                    }
+                }
+                "rm" => {
+                    if rest.is_empty() {
+                        println!("Usage: fat32 rm <path>");
+                    } else {
+                        match crate::fat32::remove(rest) {
+                            Ok(()) => println!("Removed FAT32 '{}'.", rest),
+                            Err(e) => println!("fat32 rm error: {}", e),
+                        }
+                    }
+                }
+                "import" => {
+                    let mut ip = rest.splitn(2, ' ');
+                    let fat_path = ip.next().unwrap_or("").trim();
+                    let arns_name = ip.next().map(|s| s.trim()).filter(|s| !s.is_empty());
+                    if fat_path.is_empty() {
+                        println!("Usage: fat32 import <fat_path> [arns_name]");
+                    } else {
+                        let dst = arns_name.unwrap_or_else(|| {
+                            fat_path
+                                .rsplit(|c| c == '/' || c == '\\')
+                                .next()
+                                .unwrap_or(fat_path)
+                        });
+                        match crate::fat32::read_file(fat_path) {
+                            Ok(data) => {
+                                let len = data.len();
+                                crate::ramfs::write(dst, &data);
+                                println!("Imported '{}' -> ArnsFS '{}' ({} bytes).", fat_path, dst, len);
+                            }
+                            Err(e) => println!("fat32 import error: {}", e),
+                        }
+                    }
+                }
+                "export" => {
+                    let mut ep = rest.splitn(2, ' ');
+                    let arns_name = ep.next().unwrap_or("").trim();
+                    let fat_path = ep.next().map(|s| s.trim()).filter(|s| !s.is_empty());
+                    if arns_name.is_empty() {
+                        println!("Usage: fat32 export <arns_name> [fat_path]");
+                    } else if let Some(data) = crate::ramfs::read(arns_name) {
+                        let dst = fat_path.unwrap_or(arns_name);
+                        match crate::fat32::write_file(dst, &data) {
+                            Ok(()) => println!("Exported ArnsFS '{}' -> FAT32 '{}' ({} bytes).", arns_name, dst, data.len()),
+                            Err(e) => println!("fat32 export error: {}", e),
+                        }
+                    } else {
+                        println!("ArnsFS file not found: {}", arns_name);
+                    }
+                }
+                _ => {
+                    println!("Unknown fat32 subcommand '{}'. Run 'fat32 info' for usage.", sub);
+                }
             }
         }
         "df" => {

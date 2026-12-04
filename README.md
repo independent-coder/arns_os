@@ -1,4 +1,4 @@
-# ArnsOS v0.6.2
+# ArnsOS v0.6.3
 
 A freestanding 64-bit (`x86_64`) operating system written **100% in Rust**, booting on both **QEMU** and **real bare-metal hardware** via `bootloader 0.11` with a **100% native 32-bit HD double-buffered framebuffer**.
 
@@ -10,7 +10,7 @@ A freestanding 64-bit (`x86_64`) operating system written **100% in Rust**, boot
   - Freestanding `#![no_std]` `x86_64` Rust kernel (`bootloader_api 0.11`) with PII-free builds (`strip = "debuginfo"` + dynamic `--remap-path-prefix`)
   - **100% native 24/32-bit RGB/BGR HD linear framebuffer** (`kernel/src/drivers/fb.rs`) with **PAT Write-Combining (WC)** on VRAM, `u32`-aligned RAM double-buffering (zero flicker), and automatic max-resolution detection
   - **256 MiB kernel heap** (`linked_list_allocator`) + **4-level Paging MMIO mapper & physical DMA frame allocator** (`kernel/src/memory.rs`)
-  - **16-bit 48 kHz Stereo Audio (Intel AC'97 DMA)** (`kernel/src/drivers/ac97.rs`) + **PC Speaker** (`sound.rs`): non-blocking background playback (`play`, `audio stop|vol|demo`), **WAV**, streaming pure-Rust **MP3** (`nanomp3`), and custom **`AAZ1` (ArnsAudioZip 4:1 IMA-ADPCM)** codec (`aaz`)
+  - **16-bit 48 kHz Stereo Audio (Intel HDA + Intel AC'97 DMA)** (`kernel/src/drivers/hda.rs`, `kernel/src/drivers/ac97.rs`) + **PC Speaker** (`sound.rs`): non-blocking background playback (`play`, `audio stop|vol|demo`), **WAV**, streaming pure-Rust **MP3** (`nanomp3`), and custom **`AAZ1` (ArnsAudioZip 4:1 IMA-ADPCM)** codec (`aaz`)
   - **Cooperative Service Manager** (`kernel/src/services.rs`, `service list|start|stop|restart|status`): run `httpd`, `netd`, and `autosave` in the background while using the shell or `ArnsWM 2.0`
   - **PCI Bus Scanner** (`kernel/src/drivers/pci.rs`, `lspci`) + **100% Rust AHCI SATA DMA driver** (`kernel/src/drivers/ahci.rs`, `lsblk`) with `IDENTIFY DEVICE` & 4 KiB burst LBA48 `READ/WRITE_DMA_EXT`
   - **Custom Networking Stack + TLS 1.3 + Web Server** (`kernel/src/drivers/e1000.rs`, `kernel/src/drivers/rtl8168.rs`, `kernel/src/net/`): Intel e1000 & Realtek RTL8168/8111 Gigabit DMA drivers, Ethernet II, ARP, IPv4, ICMP (`ping`), UDP/DNS (`nslookup`), **DHCP** (`dhcp`), **TCP + HTTP/HTTPS (TLS 1.3 `AES-128-GCM-SHA256`)** (`curl`, `speedtest`), and built-in **HTTP Web Server** (`httpd`, accessible from host browser at `http://localhost:8080`)
@@ -23,6 +23,7 @@ A freestanding 64-bit (`x86_64`) operating system written **100% in Rust**, boot
   - Native HD console with **`scale <1|1.5|2>`** (defaults to `1.5`: `106×40` in 720p)
   - Dynamic command history (`ArrowUp`/`ArrowDown`, `history`), `Tab` auto-completion, `$VAR` environment variables (`set`, `unset`, `env`), and **`fetch`** (Neofetch-style system info)
   - **Persistent 128 MiB AHCI SATA DMA / ATA PIO Disk (`ArnsFS`)**: auto-synced 128 MiB `arns_disk.img` under QEMU ICH9-AHCI (`ls`, `df`, `cat`, `touch`, `write`, `append`, `rm`, `mkfile`, `sync`, protected by `ARNSFS01` magic check on bare-metal) + Windows host CLI **`arnsfs`** (`cargo run --bin arnsfs -- ls|cat|put|get|rm`, extracts to `exports/`)
+  - **FAT32 Read/Write Filesystem (`fat32`)** (`kernel/src/fs/fat32.rs`): full MBR/GPT + Long File Names (LFN) support over AHCI SATA & ATA (`fat32 info|rescan|mount|ls|cat|write|mkdir|rm|import|export`) with automatic 64 MiB `fat32_disk.img` on `ahci.1` in QEMU
   - **ArnsZip (`.az`)**: custom LZ77+RLE lossless compression with CRC32 verification (`zip` / `unzip`)
   - **ArnsScript (`run <file.as>`)**: built-in interpreted programming language with `f64` decimals & strings, `\n`/`\t` escapes, `input`, `rand(min, max)`, `if/else`, `for`, `while`, `fn/call`, `beep`, `sleep` — see [ARNSSCRIPT.md](ARNSSCRIPT.md)
   - **ArnsEdit (`edit <file>`)**: full-screen HD text editor with `.as` syntax highlighting, **`F5` Save & Run** mini-IDE workflow, live RTC clock, and unsaved-changes confirmation on `Esc`
@@ -89,7 +90,7 @@ Flash the appropriate `.img` to a USB drive using **Rufus** (DD Image mode) or *
 | :--- | :--- |
 | **System** | `about`, `fetch`, `cpuid`, `lspci`, `lsblk`, `service`, `net`, `dhcp`, `ping`, `nslookup`, `curl`, `httpget`, `browse`, `httpd`, `speedtest`, `bench`, `mem`, `uptime`, `date`, `time`, `audio`, `play`, `aaz`, `beep`, `sound`, `mute`, `clear`, `splash`, `panic`, `reboot` |
 | **Shell & Math** | `help [cat]`, `echo`, `set`, `unset`, `env`, `history`, `color`, `scale <1\|1.5\|2>`, `calc`, `crunch`, `graph` |
-| **Files & Scripts** | `ls`, `df`, `grep`, `cat`, `touch`, `write`, `append`, `rm`, `mkfile`, `sync`, `zip`, `unzip`, `getexif`, `edit`, `run` |
+| **Files & Scripts** | `ls`, `df`, `fat32`, `grep`, `cat`, `touch`, `write`, `append`, `rm`, `mkfile`, `sync`, `zip`, `unzip`, `getexif`, `edit`, `run` |
 | **GFX & WM** | `wm`, `raster`, `browse`, `paint`, `view`, `mandel`, `matrix`, `fire`, `gfx`, `fps` |
 | **Games** | `sand`, `breakout`, `raycast`, `snake`, `piano` |
 
