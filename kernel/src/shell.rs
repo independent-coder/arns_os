@@ -13,9 +13,9 @@ const PROMPT_LEN: usize = 6;    // "arns> "
 const BUFFER_SIZE: usize = 150; // Fits HD console width comfortably
 
 const COMMANDS: &[&str] = &[
-    "aaz", "about", "append", "audio", "beep", "bench", "breakout", "browse", "calc", "cat", "clear", "color", "cpuid", "crunch", "curl",
-    "date", "df", "dhcp", "echo", "edit", "env", "fat32", "fetch", "fire", "fps", "getexif", "gfx", "graph", "grep", "help", "history", "httpd", "httpget", "ls", "lsblk", "lspci", "mandel",
-    "matrix", "mem", "mkfile", "mute", "net", "nslookup", "paint", "panic", "piano", "ping", "play", "raster", "raycast", "reboot", "rm", "run", "sand", "scale", "service", "set", "snake", "sound",
+    "aaz", "about", "append", "audio", "beep", "bench", "breakout", "browse", "calc", "cat", "cd", "clear", "color", "cpuid", "crunch", "curl",
+    "date", "df", "dhcp", "echo", "edit", "env", "fat32", "fetch", "fire", "fps", "ftpd", "getexif", "gfx", "graph", "grep", "help", "history", "httpd", "httpget", "ls", "lsblk", "lspci", "lsusb", "mandel",
+    "matrix", "mem", "mkdir", "mkfile", "mute", "net", "nslookup", "paint", "panic", "piano", "ping", "play", "pwd", "raster", "raycast", "reboot", "rm", "run", "sand", "scale", "service", "set", "snake", "sound",
     "speedtest", "splash", "sync", "time", "touch", "unset", "unzip", "uptime", "view", "wm", "write", "zip",
 ];
 
@@ -31,6 +31,9 @@ struct Shell {
     history: Vec<String>,
     history_nav: Option<usize>,
     env: BTreeMap<String, String>,
+    in_fat32: bool,
+    fat_cwd: String,
+    fat_prefix: &'static str,
 }
 
 impl Shell {
@@ -96,9 +99,89 @@ static SHELL: Mutex<Shell> = Mutex::new(Shell {
     history: Vec::new(),
     history_nav: None,
     env: BTreeMap::new(),
+    in_fat32: false,
+    fat_cwd: String::new(),
+    fat_prefix: "fat",
 });
 
+fn prompt_string(shell: &Shell) -> String {
+    if !shell.in_fat32 {
+        String::from("arns> ")
+    } else if shell.fat_cwd.is_empty() || shell.fat_cwd == "/" {
+        alloc::format!("arns:/{}> ", shell.fat_prefix)
+    } else {
+        // Keep prompt compact so it never wraps and breaks redraw_input on 800x600 screens
+        let cwd = shell.fat_cwd.as_str();
+        if cwd.len() <= 24 {
+            alloc::format!("arns:/{}{}> ", shell.fat_prefix, cwd)
+        } else {
+            let tail = &cwd[cwd.len() - 21..];
+            alloc::format!("arns:/{}/...{}> ", shell.fat_prefix, tail)
+        }
+    }
+}
+
+fn current_prompt_len() -> usize {
+    prompt_string(&SHELL.lock()).len()
+}
+
+fn resolve_fat_path(cwd: &str, arg: &str) -> String {
+    let raw = if arg.starts_with('/') {
+        arg.to_string()
+    } else if cwd.is_empty() || cwd == "/" {
+        alloc::format!("/{}", arg)
+    } else {
+        alloc::format!("{}/{}", cwd.trim_end_matches('/'), arg)
+    };
+    let mut parts: Vec<&str> = Vec::new();
+    for seg in raw.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            s => parts.push(s),
+        }
+    }
+    if parts.is_empty() {
+        String::from("/")
+    } else {
+        let mut out = String::new();
+        for p in parts {
+            out.push('/');
+            out.push_str(p);
+        }
+        out
+    }
+}
+
+fn cwd_is_fat32() -> (bool, String) {
+    let s = SHELL.lock();
+    if s.in_fat32 {
+        let p = if s.fat_cwd.is_empty() {
+            String::from("/")
+        } else {
+            s.fat_cwd.clone()
+        };
+        (true, p)
+    } else {
+        (false, String::new())
+    }
+}
+
 pub fn print_prompt() {
+    READY.store(true, Ordering::Relaxed);
+    let (prompt, text_color) = {
+        let s = SHELL.lock();
+        (prompt_string(&s), s.text_color)
+    };
+    vga_buffer::set_color(Color::LightGreen, Color::Black);
+    print!("{}", prompt);
+    vga_buffer::set_color(text_color, Color::Black);
+}
+
+#[allow(dead_code)]
+fn _old_print_prompt_unused() {
     READY.store(true, Ordering::Relaxed);
     let text_color = SHELL.lock().text_color;
     vga_buffer::set_color(Color::LightGreen, Color::Black);
@@ -158,17 +241,46 @@ pub fn handle_key(key: DecodedKey) {
                     let prev_len = shell.len;
                     let completed: Option<String> = if let Some((cmd_part, arg_part)) = current.split_once(' ') {
                         let prefix = arg_part.trim_start();
-                        let files = crate::ramfs::list();
+                        let prefix_low = prefix.to_ascii_lowercase();
+                        let files: Vec<(String, usize)> = if shell.in_fat32 {
+                            let dir = if shell.fat_cwd.is_empty() { "/" } else { shell.fat_cwd.as_str() };
+                            crate::fat32::list_dir(dir)
+                                .unwrap_or_default()
+                                .into_iter()
+                                .map(|e| (e.name, e.size as usize))
+                                .collect()
+                        } else {
+                            crate::ramfs::list()
+                        };
                         let matches: Vec<&str> = files
                             .iter()
                             .map(|(n, _)| n.as_str())
-                            .filter(|n| n.starts_with(prefix))
+                            .filter(|n| n.to_ascii_lowercase().starts_with(&prefix_low))
                             .collect();
                         if matches.len() == 1 {
                             let mut s = String::from(cmd_part);
                             s.push(' ');
                             s.push_str(matches[0]);
                             Some(s)
+                        } else if matches.len() > 1 {
+                            let first = matches[0].as_bytes();
+                            let mut lcp = first.len();
+                            for m in &matches[1..] {
+                                let mb = m.as_bytes();
+                                let mut k = 0;
+                                while k < lcp && k < mb.len() && first[k].eq_ignore_ascii_case(&mb[k]) {
+                                    k += 1;
+                                }
+                                lcp = k;
+                            }
+                            if lcp > prefix.len() {
+                                let mut s = String::from(cmd_part);
+                                s.push(' ');
+                                s.push_str(&matches[0][..lcp]);
+                                Some(s)
+                            } else {
+                                None
+                            }
                         } else {
                             None
                         }
@@ -196,7 +308,7 @@ pub fn handle_key(key: DecodedKey) {
                 }
             }
             if let Some((len, cursor, prev_len)) = redraw {
-                vga_buffer::redraw_input(PROMPT_LEN, &snapshot[..len], cursor, prev_len);
+                vga_buffer::redraw_input(current_prompt_len(), &snapshot[..len], cursor, prev_len);
             }
         }
         DecodedKey::Unicode('\x08') => {
@@ -216,7 +328,7 @@ pub fn handle_key(key: DecodedKey) {
                 }
             }
             if let Some((len, cursor, prev_len)) = redraw {
-                vga_buffer::redraw_input(PROMPT_LEN, &snapshot[..len], cursor, prev_len);
+                vga_buffer::redraw_input(current_prompt_len(), &snapshot[..len], cursor, prev_len);
             }
         }
         DecodedKey::Unicode('\x7f') | DecodedKey::RawKey(KeyCode::Delete) => {
@@ -235,7 +347,7 @@ pub fn handle_key(key: DecodedKey) {
                 }
             }
             if let Some((len, cursor, prev_len)) = redraw {
-                vga_buffer::redraw_input(PROMPT_LEN, &snapshot[..len], cursor, prev_len);
+                vga_buffer::redraw_input(current_prompt_len(), &snapshot[..len], cursor, prev_len);
             }
         }
         DecodedKey::RawKey(KeyCode::ArrowLeft) => {
@@ -250,7 +362,7 @@ pub fn handle_key(key: DecodedKey) {
                 }
             }
             if let Some((len, cursor)) = redraw {
-                vga_buffer::redraw_input(PROMPT_LEN, &snapshot[..len], cursor, len);
+                vga_buffer::redraw_input(current_prompt_len(), &snapshot[..len], cursor, len);
             }
         }
         DecodedKey::RawKey(KeyCode::ArrowRight) => {
@@ -265,7 +377,7 @@ pub fn handle_key(key: DecodedKey) {
                 }
             }
             if let Some((len, cursor)) = redraw {
-                vga_buffer::redraw_input(PROMPT_LEN, &snapshot[..len], cursor, len);
+                vga_buffer::redraw_input(current_prompt_len(), &snapshot[..len], cursor, len);
             }
         }
         DecodedKey::RawKey(KeyCode::Home) => {
@@ -276,7 +388,7 @@ pub fn handle_key(key: DecodedKey) {
                 snapshot[..shell.len].copy_from_slice(&shell.buffer[..shell.len]);
                 (shell.len, shell.cursor)
             };
-            vga_buffer::redraw_input(PROMPT_LEN, &snapshot[..len], cursor, len);
+            vga_buffer::redraw_input(current_prompt_len(), &snapshot[..len], cursor, len);
         }
         DecodedKey::RawKey(KeyCode::End) => {
             let mut snapshot = [0u8; BUFFER_SIZE];
@@ -286,7 +398,7 @@ pub fn handle_key(key: DecodedKey) {
                 snapshot[..shell.len].copy_from_slice(&shell.buffer[..shell.len]);
                 (shell.len, shell.cursor)
             };
-            vga_buffer::redraw_input(PROMPT_LEN, &snapshot[..len], cursor, len);
+            vga_buffer::redraw_input(current_prompt_len(), &snapshot[..len], cursor, len);
         }
         DecodedKey::RawKey(KeyCode::ArrowUp) => {
             let mut snapshot = [0u8; BUFFER_SIZE];
@@ -307,7 +419,7 @@ pub fn handle_key(key: DecodedKey) {
                 }
             }
             if let Some((len, cursor, prev_len)) = redraw {
-                vga_buffer::redraw_input(PROMPT_LEN, &snapshot[..len], cursor, prev_len);
+                vga_buffer::redraw_input(current_prompt_len(), &snapshot[..len], cursor, prev_len);
             }
         }
         DecodedKey::RawKey(KeyCode::ArrowDown) => {
@@ -331,7 +443,7 @@ pub fn handle_key(key: DecodedKey) {
                 }
             }
             if let Some((len, cursor, prev_len)) = redraw {
-                vga_buffer::redraw_input(PROMPT_LEN, &snapshot[..len], cursor, prev_len);
+                vga_buffer::redraw_input(current_prompt_len(), &snapshot[..len], cursor, prev_len);
             }
         }
         DecodedKey::Unicode(c) if c.is_ascii() && !c.is_ascii_control() => {
@@ -352,7 +464,7 @@ pub fn handle_key(key: DecodedKey) {
                 }
             }
             if let Some((len, cursor, prev_len)) = redraw {
-                vga_buffer::redraw_input(PROMPT_LEN, &snapshot[..len], cursor, prev_len);
+                vga_buffer::redraw_input(current_prompt_len(), &snapshot[..len], cursor, prev_len);
             }
         }
         _ => {}
@@ -551,7 +663,12 @@ fn execute(line: &str) {
             if arg.is_empty() {
                 println!("Usage: view <file> (supports PNG, JPEG, BMP, IAZ, PPM)");
             } else {
-                crate::viewer::start(arg);
+                let (in_fat, cwd) = cwd_is_fat32();
+                if in_fat {
+                    crate::viewer::start_from_fat32(&cwd, arg);
+                } else {
+                    crate::viewer::start(arg);
+                }
             }
         }
         "mandel" => {
@@ -749,6 +866,59 @@ fn execute(line: &str) {
             if crate::ata::probe_slave() {
                 println!("  ata0  (slave  )  PIO    legacy ATA slave present");
             }
+            let usb_drives = crate::usb::list_drives();
+            if !usb_drives.is_empty() {
+                vga_buffer::set_color(Color::LightCyan, Color::Black);
+                println!(
+                    "USB Mass Storage ({} EHCI controller(s)):",
+                    crate::usb::controller_count()
+                );
+                vga_buffer::clear_color();
+                for u in usb_drives {
+                    let size_mib = (u.sectors * u.block_size as u64) / (1024 * 1024);
+                    println!(
+                        "  usb{}  (addr {:>2})  USB2   {:>7} MiB  {} [{:04x}:{:04x}]",
+                        u.index, u.addr, size_mib, u.model, u.vid, u.pid
+                    );
+                }
+            }
+            if false {
+            }
+        }
+        "lsusb" => {
+            if arg == "rescan" {
+                crate::usb::init();
+                let fat_n = crate::fat32::rescan();
+                println!("Rescanned USB EHCI ports ({} FAT32 volume(s) total).", fat_n);
+            }
+            let ctrls = crate::usb::controller_count();
+            let drives = crate::usb::list_drives();
+            vga_buffer::set_color(Color::Yellow, Color::Black);
+            println!(
+                "USB 2.0 EHCI Controllers: {} | Mass Storage Drives: {}",
+                ctrls,
+                drives.len()
+            );
+            vga_buffer::clear_color();
+            if drives.is_empty() {
+                println!("  (no High-Speed USB Mass Storage devices detected)");
+            } else {
+                for u in drives {
+                    let size_mib = (u.sectors * u.block_size as u64) / (1024 * 1024);
+                    println!(
+                        "  usb{}  addr={}  [{:04x}:{:04x}]  {} MiB ({} sectors)  {}",
+                        u.index, u.addr, u.vid, u.pid, size_mib, u.sectors, u.model
+                    );
+                }
+            }
+            let diag = crate::usb::diagnostics();
+            if !diag.is_empty() {
+                vga_buffer::set_color(Color::DarkGray, Color::Black);
+                for line in diag {
+                    println!("  [diag] {}", line);
+                }
+                vga_buffer::clear_color();
+            }
         }
         "net" | "ifconfig" => {
             crate::net::print_info();
@@ -764,6 +934,10 @@ fn execute(line: &str) {
         }
         "browse" | "web" => {
             crate::browser::start(arg);
+        }
+        "ftpd" => {
+            let port = arg.trim().parse::<u16>().unwrap_or(21);
+            crate::ftpd::run(port);
         }
         "httpd" => {
             let port = arg.parse::<u16>().unwrap_or(80);
@@ -993,24 +1167,32 @@ fn execute(line: &str) {
             } else if arg == "stop" {
                 crate::ac97::stop();
                 println!("Audio playback stopped.");
-            } else if let Some(data) = crate::ramfs::read(arg) {
-                let res = if data.len() >= 14 && &data[0..4] == b"AAZ1" {
-                    crate::ac97::start_aaz_bg(arg, &data)
-                } else if arg.to_ascii_lowercase().ends_with(".mp3")
-                    || (data.len() >= 3 && &data[0..3] == b"ID3")
-                    || (data.len() >= 2 && data[0] == 0xFF && (data[1] & 0xE0) == 0xE0)
-                {
-                    crate::ac97::start_mp3_bg(arg, data)
-                } else {
-                    crate::ac97::start_wav_bg(arg, &data)
-                };
-                if let Err(e) = res {
-                    vga_buffer::set_color(Color::LightRed, Color::Black);
-                    println!("Audio error: {}", e);
-                    vga_buffer::clear_color();
-                }
             } else {
-                println!("File not found: '{}'", arg);
+                let (in_fat, cwd) = cwd_is_fat32();
+                let data_opt = if in_fat {
+                    crate::fat32::read_file(&resolve_fat_path(&cwd, arg)).ok()
+                } else {
+                    crate::ramfs::read(arg)
+                };
+                if let Some(data) = data_opt {
+                    let res = if data.len() >= 14 && &data[0..4] == b"AAZ1" {
+                        crate::ac97::start_aaz_bg(arg, &data)
+                    } else if arg.to_ascii_lowercase().ends_with(".mp3")
+                        || (data.len() >= 3 && &data[0..3] == b"ID3")
+                        || (data.len() >= 2 && data[0] == 0xFF && (data[1] & 0xE0) == 0xE0)
+                    {
+                        crate::ac97::start_mp3_bg(arg, data)
+                    } else {
+                        crate::ac97::start_wav_bg(arg, &data)
+                    };
+                    if let Err(e) = res {
+                        vga_buffer::set_color(Color::LightRed, Color::Black);
+                        println!("Audio error: {}", e);
+                        vga_buffer::clear_color();
+                    }
+                } else {
+                    println!("File not found: '{}'", arg);
+                }
             }
         }
         "raster" => {
@@ -1128,26 +1310,144 @@ fn execute(line: &str) {
                 }
             }
         }
-        "ls" => {
-            let files = crate::ramfs::list();
-            let filtered: Vec<(String, usize)> = if arg.is_empty() {
-                files
-            } else {
-                files
-                    .into_iter()
-                    .filter(|(n, _)| match_pattern(arg, n))
-                    .collect()
-            };
-            if filtered.is_empty() {
-                println!("(no matching files)");
-            } else {
-                let mut total_b = 0usize;
-                for (name, size) in &filtered {
-                    total_b += *size;
-                    println!("  {:>8} B  {}", size, name);
+        "cd" => {
+            let target = arg.trim();
+            if target.is_empty() || target == "/" || target == "/arns" || target == "~" {
+                let mut s = SHELL.lock();
+                s.in_fat32 = false;
+                s.fat_cwd.clear();
+            } else if target == "/usb" || target.starts_with("/usb/") {
+                let vols = crate::fat32::list_volumes();
+                let usb_vol = vols.iter().find(|v| v.device.starts_with("usb"));
+                if let Some(v) = usb_vol {
+                    let _ = crate::fat32::mount(v.index);
+                    let sub = target.strip_prefix("/usb").unwrap_or("");
+                    let path = if sub.is_empty() { String::from("/") } else { resolve_fat_path("/", sub) };
+                    if crate::fat32::list_dir(&path).is_ok() {
+                        let mut s = SHELL.lock();
+                        s.in_fat32 = true;
+                        s.fat_prefix = "usb";
+                        s.fat_cwd = path;
+                    } else {
+                        println!("Directory not found on USB: '{}'", path);
+                    }
+                } else {
+                    println!("No USB FAT32 volume found. Try 'lsusb rescan'.");
                 }
-                if !arg.is_empty() {
-                    println!("  -- {} file(s), {} KiB --", filtered.len(), total_b / 1024);
+            } else if target == "/fat" || target.starts_with("/fat/") {
+                let vols = crate::fat32::list_volumes();
+                if vols.is_empty() {
+                    println!("No FAT32 volume found. Try 'fat32 rescan'.");
+                } else {
+                    let sub = target.strip_prefix("/fat").unwrap_or("");
+                    let path = if sub.is_empty() { String::from("/") } else { resolve_fat_path("/", sub) };
+                    if crate::fat32::list_dir(&path).is_ok() {
+                        let mut s = SHELL.lock();
+                        s.in_fat32 = true;
+                        s.fat_prefix = "fat";
+                        s.fat_cwd = path;
+                    } else {
+                        println!("Directory not found on FAT32: '{}'", path);
+                    }
+                }
+            } else {
+                let (in_fat, cwd) = cwd_is_fat32();
+                if !in_fat {
+                    println!("ArnsFS is flat. Use 'cd /usb' or 'cd /fat' to browse USB/FAT32 drives.");
+                } else if target == ".." && (cwd == "/" || cwd.is_empty()) {
+                    let mut s = SHELL.lock();
+                    s.in_fat32 = false;
+                    s.fat_cwd.clear();
+                } else {
+                    let next = resolve_fat_path(&cwd, target);
+                    if crate::fat32::list_dir(&next).is_ok() {
+                        SHELL.lock().fat_cwd = next;
+                    } else {
+                        println!("Directory not found: '{}'", target);
+                    }
+                }
+            }
+        }
+        "pwd" => {
+            let s = SHELL.lock();
+            if !s.in_fat32 {
+                println!("/ (ArnsFS)");
+            } else if s.fat_cwd.is_empty() || s.fat_cwd == "/" {
+                println!("/{}", s.fat_prefix);
+            } else {
+                println!("/{}{}", s.fat_prefix, s.fat_cwd);
+            }
+        }
+        "mkdir" => {
+            let (in_fat, cwd) = cwd_is_fat32();
+            if arg.is_empty() {
+                println!("Usage: mkdir <dir>");
+            } else if in_fat {
+                let p = resolve_fat_path(&cwd, arg);
+                match crate::fat32::mkdir(&p) {
+                    Ok(()) => println!("Created directory '{}'.", p),
+                    Err(e) => println!("mkdir error: {}", e),
+                }
+            } else {
+                println!("mkdir is supported on FAT32/USB (use 'cd /usb' or 'cd /fat' first).");
+            }
+        }
+        "ls" => {
+            let (in_fat, cwd) = cwd_is_fat32();
+            if in_fat {
+                let path = if arg.is_empty() {
+                    cwd
+                } else if !is_pattern(arg) {
+                    resolve_fat_path(&cwd, arg)
+                } else {
+                    cwd
+                };
+                let pat = if !arg.is_empty() && is_pattern(arg) { Some(arg) } else { None };
+                match crate::fat32::list_dir(&path) {
+                    Ok(entries) => {
+                        let mut count = 0usize;
+                        for e in entries {
+                            if let Some(p) = pat {
+                                if !match_pattern(p, &e.name) {
+                                    continue;
+                                }
+                            }
+                            if e.is_dir {
+                                vga_buffer::set_color(Color::LightCyan, Color::Black);
+                                println!("  <DIR>          {}/", e.name);
+                                vga_buffer::clear_color();
+                            } else {
+                                println!("  {:>10} B   {}", e.size, e.name);
+                            }
+                            count += 1;
+                        }
+                        if count == 0 {
+                            println!("  (empty directory)");
+                        }
+                    }
+                    Err(e) => println!("ls error: {}", e),
+                }
+            } else {
+                let files = crate::ramfs::list();
+                let filtered: Vec<(String, usize)> = if arg.is_empty() {
+                    files
+                } else {
+                    files
+                        .into_iter()
+                        .filter(|(n, _)| match_pattern(arg, n))
+                        .collect()
+                };
+                if filtered.is_empty() {
+                    println!("(no matching files)");
+                } else {
+                    let mut total_b = 0usize;
+                    for (name, size) in &filtered {
+                        total_b += *size;
+                        println!("  {:>8} B  {}", size, name);
+                    }
+                    if !arg.is_empty() {
+                        println!("  -- {} file(s), {} KiB --", filtered.len(), total_b / 1024);
+                    }
                 }
             }
         }
@@ -1394,6 +1694,20 @@ fn execute(line: &str) {
         "cat" => {
             if arg.is_empty() {
                 println!("Usage: cat <filename>");
+            } else if cwd_is_fat32().0 {
+                let (_, cwd) = cwd_is_fat32();
+                match crate::fat32::read_file(&resolve_fat_path(&cwd, arg)) {
+                    Ok(data) => match core::str::from_utf8(&data) {
+                        Ok(text) => {
+                            print!("{}", text);
+                            if !text.ends_with('\n') {
+                                println!();
+                            }
+                        }
+                        Err(_) => println!("<binary FAT32 file: {} bytes>", data.len()),
+                    },
+                    Err(e) => println!("cat error: {}", e),
+                }
             } else if let Some(data) = crate::ramfs::read(arg) {
                 match core::str::from_utf8(&data) {
                     Ok(text) => {
@@ -1410,6 +1724,15 @@ fn execute(line: &str) {
         }
         "write" => {
             if let Some((name, content)) = arg.split_once(' ') {
+                let (in_fat, cwd) = cwd_is_fat32();
+                if in_fat {
+                    let p = resolve_fat_path(&cwd, name.trim());
+                    match crate::fat32::write_file(&p, content.as_bytes()) {
+                        Ok(()) => println!("Wrote {} bytes to '{}'.", content.len(), p),
+                        Err(e) => println!("write error: {}", e),
+                    }
+                    return;
+                }
                 crate::ramfs::write(name.trim(), content.as_bytes());
                 println!("Wrote {} bytes to '{}'.", content.len(), name.trim());
             } else {
@@ -1433,8 +1756,15 @@ fn execute(line: &str) {
             }
         }
         "rm" => {
+            let (in_fat, cwd) = cwd_is_fat32();
             if arg.is_empty() {
                 println!("Usage: rm <filename | glob | /regex/>  (e.g. rm *.jpg)");
+            } else if in_fat {
+                let p = resolve_fat_path(&cwd, arg);
+                match crate::fat32::remove(&p) {
+                    Ok(()) => println!("Removed '{}'.", p),
+                    Err(e) => println!("rm error: {}", e),
+                }
             } else if is_pattern(arg) {
                 let targets = expand_files(arg);
                 if targets.is_empty() {

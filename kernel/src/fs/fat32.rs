@@ -4,7 +4,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 use spin::Mutex;
 
-use crate::{ahci, ata};
+use crate::{ahci, ata, usb};
 
 const ATTR_READ_ONLY: u8 = 0x01;
 const ATTR_HIDDEN: u8 = 0x02;
@@ -20,6 +20,7 @@ const FAT32_EOC: u32 = 0x0FFF_FFFF;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FatBlockDev {
     Ahci(usize),
+    Usb(usize),
     AtaSlave,
 }
 
@@ -27,6 +28,7 @@ impl FatBlockDev {
     pub fn label(&self) -> String {
         match self {
             FatBlockDev::Ahci(i) => format!("ahci{}", i),
+            FatBlockDev::Usb(i) => format!("usb{}", i),
             FatBlockDev::AtaSlave => String::from("ata1"),
         }
     }
@@ -34,6 +36,7 @@ impl FatBlockDev {
     fn read_sector(&self, lba: u64, buf: &mut [u8; 512]) -> bool {
         match *self {
             FatBlockDev::Ahci(idx) => ahci::read_sector(idx, lba, buf),
+            FatBlockDev::Usb(idx) => usb::read_sector(idx, lba, buf),
             FatBlockDev::AtaSlave => {
                 if lba > u32::MAX as u64 {
                     false
@@ -47,6 +50,7 @@ impl FatBlockDev {
     fn write_sector(&self, lba: u64, buf: &[u8; 512]) -> bool {
         match *self {
             FatBlockDev::Ahci(idx) => ahci::write_sector(idx, lba, buf),
+            FatBlockDev::Usb(idx) => usb::write_sector(idx, lba, buf),
             FatBlockDev::AtaSlave => {
                 if lba > u32::MAX as u64 {
                     false
@@ -1075,6 +1079,10 @@ pub fn init() {
     let drives = ahci::list_drives();
     for i in 0..drives.len() {
         scan_device(FatBlockDev::Ahci(i), &mut found);
+    }
+    let usb_drives = usb::list_drives();
+    for i in 0..usb_drives.len() {
+        scan_device(FatBlockDev::Usb(i), &mut found);
     }
     if ata::probe_slave() {
         scan_device(FatBlockDev::AtaSlave, &mut found);

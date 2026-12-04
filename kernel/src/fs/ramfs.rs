@@ -443,3 +443,21 @@ pub fn remove_many(names: &[String]) -> usize {
     }
     count
 }
+
+/// Insert a file into RAM immediately without blocking on a full AHCI disk flush.
+/// Caller should call `ramfs::sync()` when a batch/session finishes.
+pub fn write_nosync(name: &str, data: Vec<u8>) {
+    let mut fs = FS.lock();
+    fs.insert(name.to_string(), data);
+}
+
+/// Zero-copy rename inside RAM without blocking on disk flush.
+pub fn rename_nosync(old: &str, new: &str) -> bool {
+    let mut fs = FS.lock();
+    if let Some(data) = fs.remove(old) {
+        fs.insert(new.to_string(), data);
+        true
+    } else {
+        false
+    }
+}

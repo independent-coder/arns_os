@@ -1,3 +1,4 @@
+pub mod ftpd;
 pub mod http;
 pub mod httpd;
 

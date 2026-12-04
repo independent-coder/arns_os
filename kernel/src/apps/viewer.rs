@@ -23,6 +23,7 @@ struct DecodedImage {
 
 struct ViewerState {
     filename: String,
+    fat_dir: Option<String>,
     img: DecodedImage,
     fit_mode: bool,
     zoom_pct: usize,
@@ -305,6 +306,22 @@ pub fn decode_thumbnail(
 }
 
 pub fn start_from_bytes(label: &str, data: &[u8]) {
+    start_from_bytes_in(label, data, None);
+}
+
+pub fn start_from_fat32(dir: &str, name: &str) {
+    let full = if dir == "/" || dir.is_empty() {
+        format!("/{}", name)
+    } else {
+        format!("{}/{}", dir.trim_end_matches('/'), name)
+    };
+    match crate::fat32::read_file(&full) {
+        Ok(data) => start_from_bytes_in(name, &data, Some(dir.to_string())),
+        Err(e) => crate::println!("ArnsView FAT32 error: {}", e),
+    }
+}
+
+fn start_from_bytes_in(label: &str, data: &[u8], fat_dir: Option<String>) {
     // Free any previously open image buffer BEFORE allocating the new decoded image
     *STATE.lock() = None;
     let img = match decode_auto(data) {
@@ -317,6 +334,7 @@ pub fn start_from_bytes(label: &str, data: &[u8]) {
 
     *STATE.lock() = Some(ViewerState {
         filename: label.to_string(),
+        fat_dir,
         img,
         fit_mode: true,
         zoom_pct: 100,
@@ -353,6 +371,7 @@ pub fn start(filename: &str) {
 
     *STATE.lock() = Some(ViewerState {
         filename: filename.to_string(),
+        fat_dir: None,
         img,
         fit_mode: true,
         zoom_pct: 100,
@@ -375,27 +394,38 @@ fn is_image_file(name: &str) -> bool {
 }
 
 fn cycle_image(step: isize) {
-    let cur_name = match STATE.lock().as_ref() {
-        Some(st) => st.filename.clone(),
+    let (cur_name, fat_dir) = match STATE.lock().as_ref() {
+        Some(st) => (st.filename.clone(), st.fat_dir.clone()),
         None => return,
     };
-    let imgs: Vec<String> = ramfs::list()
-        .into_iter()
-        .map(|(n, _)| n)
-        .filter(|n| is_image_file(n))
-        .collect();
+    let imgs: Vec<String> = if let Some(ref dir) = fat_dir {
+        crate::fat32::list_dir(dir)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|e| !e.is_dir && is_image_file(&e.name))
+            .map(|e| e.name)
+            .collect()
+    } else {
+        ramfs::list()
+            .into_iter()
+            .map(|(n, _)| n)
+            .filter(|n| is_image_file(n))
+            .collect()
+    };
     if imgs.len() <= 1 {
         return;
     }
     let idx = imgs
         .iter()
-        .position(|n| n == &cur_name)
+        .position(|n| n.eq_ignore_ascii_case(&cur_name))
         .unwrap_or(0) as isize;
     let next_idx = (idx + step).rem_euclid(imgs.len() as isize) as usize;
     let next_name = imgs[next_idx].clone();
     // Free current full-res image BEFORE reading & decoding the next one
     *STATE.lock() = None;
-    if let Some(data) = ramfs::read(&next_name) {
+    if let Some(dir) = fat_dir {
+        start_from_fat32(&dir, &next_name);
+    } else if let Some(data) = ramfs::read(&next_name) {
         start_from_bytes(&next_name, &data);
     }
 }

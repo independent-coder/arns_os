@@ -9,6 +9,7 @@ pub mod pci;
 pub mod rtc;
 pub mod rtl8168;
 pub mod sound;
+pub mod usb;
 pub mod vga_gfx;
 
 /// Trait implemented by Ethernet NIC drivers (see `e1000.rs` and `rtl8168.rs`).

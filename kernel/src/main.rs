@@ -22,9 +22,9 @@ pub use apps::{
     breakout, browser, crunch, editor, exif, fire, gfx_demo, grapher, mandel, matrix, paint, piano, raster, raycast, sand,
     snake, viewer, wm,
 };
-pub use drivers::{ac97, ahci, ata, e1000, fb, hda, mouse, pci, rtc, rtl8168, sound, vga_gfx};
+pub use drivers::{ac97, ahci, ata, e1000, fb, hda, mouse, pci, rtc, rtl8168, sound, usb, vga_gfx};
 pub use fs::{arnsaaz, arnszip, fat32, ramfs};
-pub use net::{http, httpd};
+pub use net::{ftpd, http, httpd};
 
 use core::panic::PanicInfo;
 use vga_buffer::Color;
@@ -134,7 +134,6 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
     ac97::init();
     net::init();
     ramfs::init();
-    fat32::init();
 
     interrupts::init_idt();
     unsafe {
@@ -146,6 +145,8 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
     interrupts::init_pit(interrupts::TIMER_HZ as u32);
     mouse::init();
     x86_64::instructions::interrupts::enable();
+    usb::init();
+    fat32::init();
 
     sound::play_boot_chime();
     boot_splash_anim();

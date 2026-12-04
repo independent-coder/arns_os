@@ -2,8 +2,22 @@ use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
 
+fn watch_dir(dir: &std::path::Path) {
+    println!("cargo:rerun-if-changed={}", dir.display());
+    if let Ok(entries) = fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                watch_dir(&p);
+            } else {
+                println!("cargo:rerun-if-changed={}", p.display());
+            }
+        }
+    }
+}
+
 fn main() {
-    println!("cargo:rerun-if-changed=kernel/src");
+    watch_dir(std::path::Path::new("kernel/src"));
     println!("cargo:rerun-if-changed=kernel/Cargo.toml");
 
     let profile = std::env::var("PROFILE").unwrap_or_else(|_| "debug".to_string());
@@ -34,7 +48,12 @@ fn main() {
     let bios_path = out_dir.join("bios.img");
     let uefi_path = out_dir.join("uefi.img");
 
+    let mut boot_cfg = bootloader::BootConfig::default();
+    boot_cfg.frame_buffer.minimum_framebuffer_width = Some(1024);
+    boot_cfg.frame_buffer.minimum_framebuffer_height = Some(768);
+
     bootloader::BiosBoot::new(&kernel)
+        .set_boot_config(&boot_cfg)
         .create_disk_image(&bios_path)
         .expect("Failed to create BIOS disk image");
 
@@ -53,6 +72,7 @@ fn main() {
     }
 
     bootloader::UefiBoot::new(&kernel)
+        .set_boot_config(&boot_cfg)
         .create_disk_image(&uefi_path)
         .expect("Failed to create UEFI disk image");
 
