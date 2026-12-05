@@ -417,6 +417,10 @@ impl Framebuffer {
 
 static FB: Mutex<Option<Framebuffer>> = Mutex::new(None);
 
+pub fn is_locked() -> bool {
+    FB.is_locked()
+}
+
 pub fn init(fb: &'static mut FrameBuffer) {
     let info = fb.info();
     let vram = fb.buffer_mut().as_mut_ptr();

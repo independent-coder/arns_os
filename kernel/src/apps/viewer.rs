@@ -303,6 +303,15 @@ fn decode_auto(data: &[u8], no_limit: bool) -> Result<DecodedImage, &'static str
     }
 }
 
+/// Decode an image at its full native resolution `(width, height, format_name, rgb888)`.
+pub fn decode_full(
+    data: &[u8],
+    no_limit: bool,
+) -> Result<(usize, usize, &'static str, Vec<u8>), &'static str> {
+    let img = decode_auto(data, no_limit)?;
+    Ok((img.width, img.height, img.format, img.rgb))
+}
+
 /// Decode an image into a compact anti-aliased thumbnail `(orig_w, orig_h, thumb_w, thumb_h, format_name, rgb888)`
 /// so ArnsWM 2.0's preview window uses < 600 KiB instead of keeping 70 MiB full-res buffers on the heap.
 pub fn decode_thumbnail(

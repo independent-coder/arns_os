@@ -39,7 +39,7 @@ dependencies = [
 
 [[package]]
 name = "arns_os"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "aes",
  "bootloader_api",

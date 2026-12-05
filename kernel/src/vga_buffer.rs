@@ -619,6 +619,10 @@ pub fn set_color(fg: Color, bg: Color) {
     });
 }
 
+pub fn is_locked() -> bool {
+    WRITER.is_locked()
+}
+
 pub fn clear_color() {
     interrupts::without_interrupts(|| {
         WRITER.lock().set_color(Color::White, Color::Black);

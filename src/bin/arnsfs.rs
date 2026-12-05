@@ -5,7 +5,7 @@ use std::io::Write;
 use std::path::Path;
 
 const DISK_IMG: &str = "arns_disk.img";
-const DISK_SIZE: usize = 256 * 1024 * 1024;
+const DISK_SIZE: usize = 1024 * 1024 * 1024;
 const MAGIC: &[u8; 8] = b"ARNSFS01";
 
 fn load_disk(path: &str) -> BTreeMap<String, Vec<u8>> {

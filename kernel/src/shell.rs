@@ -13,10 +13,10 @@ const PROMPT_LEN: usize = 6;    // "arns> "
 const BUFFER_SIZE: usize = 150; // Fits HD console width comfortably
 
 const COMMANDS: &[&str] = &[
-    "aaz", "about", "append", "audio", "beep", "bench", "breakout", "browse", "calc", "cat", "cd", "clear", "color", "cpuid", "crunch", "curl",
-    "date", "df", "dhcp", "echo", "edit", "env", "excel", "fat32", "fetch", "fire", "fps", "ftpd", "getexif", "gfx", "graph", "grep", "help", "hex", "hexdump", "history", "htop", "httpd", "httpget", "ls", "lsblk", "lspci", "lsusb", "mandel",
-    "matrix", "mem", "mkdir", "mkfile", "mute", "mv", "net", "nslookup", "paint", "panic", "piano", "ping", "play", "pwd", "raster", "raycast", "reboot", "ren", "rename", "rm", "rmdir", "run", "sand", "scale", "service", "set", "snake", "sound",
-    "speedtest", "splash", "sshd", "sync", "table", "time", "top", "touch", "unset", "unzip", "uptime", "view", "wm", "write", "zip",
+    "aaz", "about", "append", "audio", "beep", "bench", "bg", "breakout", "browse", "calc", "cat", "cd", "clear", "color", "cpuid", "crunch", "curl",
+    "date", "df", "dhcp", "echo", "edit", "env", "excel", "fat32", "fetch", "fire", "fps", "ftpd", "getexif", "gfx", "graph", "grep", "help", "hex", "hexdump", "history", "htop", "httpd", "httpget", "kill", "ls", "lsblk", "lspci", "lsusb", "mandel",
+    "matrix", "mem", "mkdir", "mkfile", "mute", "mv", "net", "nslookup", "paint", "panic", "piano", "ping", "play", "ps", "pwd", "raster", "raycast", "reboot", "ren", "rename", "rm", "rmdir", "run", "sand", "scale", "service", "set", "snake", "sort", "sortviz", "sound", "spawn",
+    "speedtest", "splash", "sshd", "sync", "table", "time", "top", "touch", "unset", "unzip", "uptime", "video", "view", "wm", "write", "zip",
     "sheet",
 ];
 
@@ -274,6 +274,8 @@ pub fn handle_key(key: DecodedKey) {
                 && !crate::viewer::is_active()
                 && !crate::browser::is_active()
                 && !crate::htop::is_active()
+                && !crate::sortviz::is_active()
+                && !crate::video::is_active()
             {
                 print_prompt();
             }
@@ -557,6 +559,10 @@ pub fn exec_remote(line: &str) -> String {
             | "hexdump"
             | "htop"
             | "top"
+            | "sort"
+            | "sortviz"
+            | "video"
+            | "playvid"
             | "view"
             | "raster"
             | "graph"
@@ -715,6 +721,41 @@ fn parse_quoted_args(s: &str) -> Vec<String> {
 }
 
 fn execute(line: &str) {
+    let line = line.trim();
+    // Background thread execution: `<cmd> &` or `bg <cmd>`
+    let bg_cmd: Option<&str> = if let Some(rest) = line.strip_suffix(" &") {
+        Some(rest.trim())
+    } else if let Some(rest) = line.strip_prefix("bg ") {
+        Some(rest.trim())
+    } else {
+        None
+    };
+    if let Some(inner) = bg_cmd {
+        if inner.is_empty() {
+            println!("Usage: bg <command>  or  <command> &");
+            return;
+        }
+        let first = inner.split_once(' ').map(|(c, _)| c).unwrap_or(inner);
+        if matches!(
+            first,
+            "wm" | "snake" | "breakout" | "paint" | "mandel" | "fire" | "matrix"
+                | "raycast" | "sand" | "piano" | "edit" | "sheet" | "excel"
+                | "hex" | "hexdump" | "htop" | "top" | "sort" | "sortviz" | "video" | "playvid" | "view" | "raster"
+                | "graph" | "browse" | "web" | "gfx" | "clear" | "reboot" | "panic"
+        ) {
+            println!("'{}' is an interactive/fullscreen app and cannot run in a background thread.", first);
+            return;
+        }
+        let cmd_owned = inner.to_string();
+        let label = if inner.len() > 28 { &inner[..28] } else { inner };
+        let tid = crate::sched::spawn(label, move || {
+            execute(&cmd_owned);
+        });
+        vga_buffer::set_color(Color::LightGreen, Color::Black);
+        println!("[bg] Started TID {} ('{}')", tid, inner);
+        vga_buffer::clear_color();
+        return;
+    }
     if line.is_empty() {
         return;
     }
@@ -745,6 +786,8 @@ fn execute(line: &str) {
                     &[
                         ("about / fetch", "System info / Neofetch summary"),
                         ("htop / top", "ArnsTop live HD CPU/RAM/Disk & service monitor"),
+                        ("ps / kill <tid>", "List live kernel threads / terminate thread"),
+                        ("bg <cmd> / & / spawn", "Run command in background thread / spawn demo"),
                         ("cpuid / lspci", "CPU brand & features / PCI bus scan"),
                         ("lsblk / lsusb", "AHCI SATA, ATA & USB 2.0 EHCI drives"),
                         ("service <cmd>", "Background services (httpd|ftpd|sshd|netd|autosave)"),
@@ -817,6 +860,8 @@ fn execute(line: &str) {
                     &[
                         ("wm", "ArnsWM 2.0 native HD desktop environment"),
                         ("sheet / excel", "ArnsSheet HD spreadsheet (formulas + CSV)"),
+                        ("sort [image]", "ArnsSortViz HD numbers & image sorting visualizer"),
+                        ("video <file.avi>", "ArnsVideo HD MJPEG + 16-bit stereo audio player"),
                         ("view [-f] <file>", "ArnsView 2.0 HD image viewer (drag/zoom/rot)"),
                         ("paint [file]", "ArnsPaint HD pixel-art (.iaz & .bmp)"),
                         ("browse [url]", "ArnsWeb HD HTML/HTTPS browser"),
@@ -1093,6 +1138,139 @@ fn execute(line: &str) {
         }
         "htop" | "top" => {
             crate::htop::start();
+        }
+        "video" | "playvid" => {
+            if arg.is_empty() {
+                println!("Usage: video <file.avi | file.mjpg>  (MJPEG video + PCM 16-bit stereo audio)");
+            } else {
+                let (in_fat, cwd) = cwd_is_fat32();
+                if in_fat {
+                    let p = resolve_fat_path(&cwd, arg);
+                    crate::video::start_in_fat32(arg, &p);
+                } else {
+                    let p = resolve_arns_path(arg);
+                    crate::video::start(&p);
+                }
+            }
+        }
+        "sort" | "sortviz" => {
+            let mut no_limit = false;
+            let mut target = arg.trim();
+            for flag in ["-no_limit", "--no_limit", "-no-limit", "--no-limit", "-f"] {
+                if let Some(rest) = target.strip_prefix(flag) {
+                    if rest.is_empty() || rest.starts_with(' ') {
+                        no_limit = true;
+                        target = rest.trim();
+                        break;
+                    }
+                } else if let Some(rest) = target.strip_suffix(flag) {
+                    if rest.ends_with(' ') {
+                        no_limit = true;
+                        target = rest.trim();
+                        break;
+                    }
+                }
+            }
+            let (in_fat, cwd) = cwd_is_fat32();
+            if in_fat && !target.is_empty() {
+                let p = resolve_fat_path(&cwd, target);
+                crate::sortviz::start_in_fat32(target, &p, no_limit);
+            } else if target.is_empty() {
+                crate::sortviz::start("", no_limit);
+            } else {
+                let p = resolve_arns_path(target);
+                crate::sortviz::start(&p, no_limit);
+            }
+        }
+        "ps" => {
+            let (threads, switches) = crate::sched::snapshot();
+            vga_buffer::set_color(Color::LightCyan, Color::Black);
+            println!(
+                "=== Kernel Threads ({} active | {} context switches) ===",
+                threads.len(),
+                switches
+            );
+            vga_buffer::clear_color();
+            let rows: Vec<Vec<String>> = threads
+                .into_iter()
+                .map(|t| {
+                    alloc::vec![
+                        alloc::format!("{}", t.tid),
+                        t.state.to_string(),
+                        alloc::format!("{}", t.cpu_ticks),
+                        if t.stack_kib == 0 {
+                            String::from("boot")
+                        } else {
+                            alloc::format!("{} KiB", t.stack_kib)
+                        },
+                        alloc::format!("{}s", t.uptime_secs),
+                        t.name,
+                    ]
+                })
+                .collect();
+            print_table(&["TID", "State", "Ticks", "Stack", "Uptime", "Name"], &rows);
+        }
+        "kill" => {
+            match arg.trim().parse::<u32>() {
+                Ok(tid) => match crate::sched::kill(tid) {
+                    Ok(name) => {
+                        vga_buffer::set_color(Color::Yellow, Color::Black);
+                        println!("Terminated TID {} ('{}').", tid, name);
+                        vga_buffer::clear_color();
+                    }
+                    Err(e) => println!("kill error: {}", e),
+                },
+                Err(_) => println!("Usage: kill <tid>  (run 'ps' to see thread IDs)"),
+            }
+        }
+        "spawn" => {
+            let mut parts = arg.split_whitespace();
+            let mode = parts.next().unwrap_or("demo");
+            match mode {
+                "demo" => {
+                    let count = parts
+                        .next()
+                        .and_then(|s| s.parse::<usize>().ok())
+                        .unwrap_or(3)
+                        .clamp(1, 8);
+                    for i in 1..=count {
+                        let name = alloc::format!("worker_{}", i);
+                        let tid = crate::sched::spawn(&name, move || {
+                            let end = interrupts::ticks() + interrupts::TIMER_HZ * 15;
+                            let mut acc: u64 = i as u64;
+                            while interrupts::ticks() < end {
+                                for k in 0..80_000u64 {
+                                    acc = acc.wrapping_mul(6364136223846793005).wrapping_add(k);
+                                }
+                                core::hint::black_box(acc);
+                                crate::sched::sleep_ticks(3);
+                            }
+                        });
+                        println!("Spawned TID {} ('{}', 15s).", tid, name);
+                    }
+                    println!("Tip: run 'ps' or 'htop' to watch them run preemptively!");
+                }
+                "burn" => {
+                    let secs = parts
+                        .next()
+                        .and_then(|s| s.parse::<u64>().ok())
+                        .unwrap_or(10)
+                        .clamp(1, 60);
+                    let name = alloc::format!("cpu_burn_{}s", secs);
+                    let tid = crate::sched::spawn(&name, move || {
+                        let end = interrupts::ticks() + interrupts::TIMER_HZ * secs;
+                        let mut x: u64 = 1;
+                        while interrupts::ticks() < end {
+                            x = x.wrapping_mul(2862933555777941757).wrapping_add(3037000493);
+                            core::hint::black_box(x);
+                        }
+                    });
+                    println!("Spawned heavy CPU thread TID {} ('{}'). Shell & htop stay responsive!", tid, name);
+                }
+                _ => {
+                    println!("Usage: spawn <demo [1-8] | burn [secs]>");
+                }
+            }
         }
         "fetch" => {
             print_fetch();

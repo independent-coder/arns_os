@@ -5,7 +5,7 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use pc_keyboard::{DecodedKey, KeyCode};
 use spin::Mutex;
 
-use crate::{ac97, allocator, fat32, fb, interrupts, mouse, net, ramfs, rtc, services};
+use crate::{ac97, allocator, fat32, fb, interrupts, mouse, net, ramfs, rtc, sched, services};
 
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 
@@ -42,8 +42,9 @@ impl SortBy {
 struct TaskRow {
     pid: u16,
     user: &'static str,
-    state: &'static str, // "RUN", "IDLE", "STOP"
+    state: &'static str, // "RUN", "RDY", "SLP", "IDLE", "STOP"
     service_name: Option<&'static str>,
+    kill_tid: Option<u32>,
     uptime_secs: u64,
     mem_str: String,
     command: String,
@@ -128,6 +129,7 @@ fn collect_tasks(sort_by: SortBy) -> Vec<TaskRow> {
         user: "root",
         state: "RUN",
         service_name: None,
+        kill_tid: None,
         uptime_secs: up_sys,
         mem_str: format!("{} MiB", h_used / (1024 * 1024)),
         command: format!("arns_kernel v{} (x86_64 ring-0)", env!("CARGO_PKG_VERSION")),
@@ -138,9 +140,10 @@ fn collect_tasks(sort_by: SortBy) -> Vec<TaskRow> {
         user: "kern",
         state: "RUN",
         service_name: None,
+        kill_tid: None,
         uptime_secs: up_sys,
         mem_str: format!("{} ticks", interrupts::ticks()),
-        command: String::from("pit_timer (60 Hz IRQ 0)"),
+        command: String::from("pit_timer (60 Hz IRQ 0 preemptive)"),
     });
 
     rows.push(TaskRow {
@@ -148,6 +151,7 @@ fn collect_tasks(sort_by: SortBy) -> Vec<TaskRow> {
         user: "kern",
         state: "RUN",
         service_name: None,
+        kill_tid: None,
         uptime_secs: up_sys,
         mem_str: format!("{}K/{}M", interrupts::kbd_irqs(), interrupts::mouse_irqs()),
         command: String::from("ps2_hid (keyboard IRQ 1 + mouse IRQ 12)"),
@@ -158,6 +162,7 @@ fn collect_tasks(sort_by: SortBy) -> Vec<TaskRow> {
         user: "kern",
         state: "RUN",
         service_name: None,
+        kill_tid: None,
         uptime_secs: up_sys,
         mem_str: format!("{} MiB", fs_used / (1024 * 1024)),
         command: format!("arnsfs_d ({} | {} files)", ramfs::backend_name(), fs_count),
@@ -177,20 +182,29 @@ fn collect_tasks(sort_by: SortBy) -> Vec<TaskRow> {
         user: "audio",
         state: audio_state,
         service_name: None,
+        kill_tid: None,
         uptime_secs: up_sys,
         mem_str: format!("vol {}%", ac97::volume()),
         command: audio_cmd,
     });
 
-    rows.push(TaskRow {
-        pid: 6,
-        user: "arns",
-        state: "RUN",
-        service_name: None,
-        uptime_secs: up_sys,
-        mem_str: String::from("HD fb"),
-        command: String::from("arns_shell (interactive console + ArnsTop)"),
-    });
+    // Live preemptive kernel threads from sched.rs
+    let (threads, _) = sched::snapshot();
+    for t in threads {
+        if t.tid == 0 {
+            continue;
+        }
+        rows.push(TaskRow {
+            pid: 100 + (t.tid as u16),
+            user: "thrd",
+            state: t.state,
+            service_name: None,
+            kill_tid: Some(t.tid),
+            uptime_secs: t.uptime_secs,
+            mem_str: format!("{}t/{}K", t.cpu_ticks, t.stack_kib),
+            command: format!("[TID {}] {}", t.tid, t.name),
+        });
+    }
 
     let svcs = services::snapshot();
     for (idx, s) in svcs.into_iter().enumerate() {
@@ -199,6 +213,7 @@ fn collect_tasks(sort_by: SortBy) -> Vec<TaskRow> {
             user: "svc",
             state: if s.running { "RUN" } else { "STOP" },
             service_name: Some(s.name),
+            kill_tid: None,
             uptime_secs: s.uptime_secs,
             mem_str: if s.running {
                 String::from("active")
@@ -216,6 +231,7 @@ fn collect_tasks(sort_by: SortBy) -> Vec<TaskRow> {
             user: "kern",
             state: "IDLE",
             service_name: None,
+            kill_tid: None,
             uptime_secs: up_sys,
             mem_str: format!("{} vol(s)", vols.len()),
             command: String::from("fat32_vfs (/usb & /fat mount driver)"),
@@ -316,6 +332,28 @@ pub fn handle_key(key: DecodedKey) {
                 }
             } else if let Some(st) = STATE.lock().as_mut() {
                 set_status(st, String::from("Select a service (httpd/ftpd/sshd/netd/autosave) to start/stop."));
+            }
+        }
+        DecodedKey::Unicode('x') | DecodedKey::Unicode('X') => {
+            let tid_opt = {
+                let st_guard = STATE.lock();
+                if let Some(st) = st_guard.as_ref() {
+                    let tasks = collect_tasks(st.sort_by);
+                    tasks.get(st.selected).and_then(|t| t.kill_tid)
+                } else {
+                    None
+                }
+            };
+            if let Some(tid) = tid_opt {
+                let res = sched::kill(tid);
+                if let Some(st) = STATE.lock().as_mut() {
+                    match res {
+                        Ok(name) => set_status(st, format!("Killed TID {} ('{}').", tid, name)),
+                        Err(e) => set_status(st, format!("Kill error: {}", e)),
+                    }
+                }
+            } else if let Some(st) = STATE.lock().as_mut() {
+                set_status(st, String::from("Select a spawned [TID] thread to kill with X."));
             }
         }
         DecodedKey::Unicode('r') | DecodedKey::Unicode('R') => {
@@ -582,13 +620,14 @@ fn render() {
             String::from("PC Speaker")
         };
 
+        let (th_list, switches) = sched::snapshot();
         let info_rows = [
-            ("Tasks  :", format!("{} total, {} running, {} stopped", tasks.len(), running_cnt, stopped_cnt)),
+            ("Tasks  :", format!("{} total | {} thr ({} ctx sw) | {} run", tasks.len(), th_list.len(), switches, running_cnt)),
             ("RAM    :", format!("{} MiB Physical | {} MiB Dynamic Heap", phys_mib, h_total / (1024 * 1024))),
             ("IRQs   :", format!("PIT {} | KBD {} | MSE {}", now, interrupts::kbd_irqs(), interrupts::mouse_irqs())),
             ("Net    :", net_str),
             ("Audio  :", audio_str),
-            ("Display:", format!("{}x{} 32bpp | Sort: {}", fb_w, fb_h, st.sort_by.label())),
+            ("Display:", format!("{}x{} 32bpp | Sort: {} | Stopped: {}", fb_w, fb_h, st.sort_by.label(), stopped_cnt)),
         ];
         let max_val_chars = half_w.saturating_sub(88) / 8;
         for (i, (k, v)) in info_rows.iter().enumerate() {
@@ -652,7 +691,8 @@ fn render() {
 
             let (sr, sg, sb) = match task.state {
                 "RUN" => (158, 206, 106),
-                "IDLE" => (125, 207, 255),
+                "RDY" => (224, 175, 104),
+                "SLP" | "IDLE" => (125, 207, 255),
                 _ => (115, 122, 155),
             };
             f.draw_str_8x8(col_st, ty, task.state, sr, sg, sb, 1);
@@ -696,7 +736,7 @@ fn render() {
         let by = fb_h - bot_h;
         f.fill_rect(0, by, fb_w, bot_h, 22, 26, 42);
         f.fill_rect(0, by, fb_w, 1, 56, 66, 98);
-        let hints = "Up/Dn:Select  Enter/Space:Start/Stop Service  R:Restart  S:Sort  D:Sync FS  Q/Esc:Quit";
+        let hints = "Up/Dn:Select  Enter:Start/Stop Svc  R:Restart  X:Kill Thread  S:Sort  D:Sync FS  Q/Esc:Quit";
         f.draw_str_8x8(pad, by + 8, hints, 165, 178, 215, 1);
 
         f.present();

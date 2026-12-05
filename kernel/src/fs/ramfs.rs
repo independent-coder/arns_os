@@ -8,7 +8,7 @@ use spin::Mutex;
 use crate::{ahci, ata};
 
 const MAGIC: &[u8; 8] = b"ARNSFS01";
-pub const MAX_DISK_BYTES: usize = 256 * 1024 * 1024; // 256 MiB
+pub const MAX_DISK_BYTES: usize = 1024 * 1024 * 1024; // 1 GiB
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum DiskBackend {
@@ -20,6 +20,10 @@ enum DiskBackend {
 static FS: Mutex<BTreeMap<String, Vec<u8>>> = Mutex::new(BTreeMap::new());
 static BACKEND: Mutex<DiskBackend> = Mutex::new(DiskBackend::None);
 static PERSISTENT: AtomicBool = AtomicBool::new(false);
+
+pub fn is_locked() -> bool {
+    FS.is_locked() || BACKEND.is_locked()
+}
 
 pub fn is_persistent() -> bool {
     PERSISTENT.load(Ordering::Relaxed)

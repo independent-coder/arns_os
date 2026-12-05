@@ -17,5 +17,7 @@ pub mod raycast;
 pub mod sand;
 pub mod sheet;
 pub mod snake;
+pub mod sortviz;
+pub mod video;
 pub mod viewer;
 pub mod wm;

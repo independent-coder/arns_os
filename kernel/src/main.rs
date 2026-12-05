@@ -12,6 +12,7 @@ mod fs;
 mod interrupts;
 mod memory;
 mod net;
+mod sched;
 mod script;
 mod services;
 mod shell;
@@ -20,7 +21,7 @@ mod vga_buffer;
 
 pub use apps::{
     breakout, browser, crunch, editor, exif, fire, gfx_demo, grapher, hex, htop, mandel, matrix, paint, piano, raster, raycast, sand,
-    sheet, snake, viewer, wm,
+    sheet, snake, sortviz, video, viewer, wm,
 };
 pub use drivers::{ac97, ahci, ata, e1000, fb, hda, mouse, pci, rtc, rtl8168, sound, usb};
 pub use fs::{arnsaaz, arnszip, fat32, ramfs};
@@ -201,6 +202,7 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
     println!("Type 'help' for a list of commands.\n");
     shell::print_prompt();
 
+    sched::init();
     interrupts::drain_scancodes();
     hlt_loop();
 }
@@ -228,6 +230,7 @@ pub fn hlt_loop() -> ! {
                 let busy_cycles = total_cycles.saturating_sub(idle_cycles);
                 let permille = busy_cycles.saturating_mul(1000) / total_cycles;
                 interrupts::set_cpu_load_permille(permille);
+                interrupts::set_tsc_per_ms((total_cycles / 250).max(1));
                 win_start_tick = now;
                 win_start_tsc = t1;
                 idle_cycles = 0;
@@ -236,6 +239,7 @@ pub fn hlt_loop() -> ! {
 
             services::poll();
             ac97::poll();
+            sched::reap_finished();
 
             let matrix_on = matrix::is_active();
             let fire_on = fire::is_active();
@@ -256,8 +260,10 @@ pub fn hlt_loop() -> ! {
             let sheet_on = sheet::is_active();
             let hex_on = hex::is_active();
             let htop_on = htop::is_active();
+            let sort_on = sortviz::is_active();
+            let video_on = video::is_active();
 
-            if matrix_on || fire_on || snake_on || piano_on || gfx_on || raycast_on || grapher_on || editor_on || sand_on || wm_on || mandel_on || breakout_on || paint_on || viewer_on || browser_on || raster_on || sheet_on || hex_on || htop_on {
+            if matrix_on || fire_on || snake_on || piano_on || gfx_on || raycast_on || grapher_on || editor_on || sand_on || wm_on || mandel_on || breakout_on || paint_on || viewer_on || browser_on || raster_on || sheet_on || hex_on || htop_on || sort_on || video_on {
                 was_active = true;
                 if matrix_on {
                     matrix::update();
@@ -297,6 +303,10 @@ pub fn hlt_loop() -> ! {
                     hex::update();
                 } else if htop_on {
                     htop::update();
+                } else if sort_on {
+                    sortviz::update();
+                } else if video_on {
+                    video::update();
                 }
             } else if was_active {
                 was_active = false;
