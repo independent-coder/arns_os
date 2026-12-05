@@ -15,7 +15,7 @@ const BUFFER_SIZE: usize = 150; // Fits HD console width comfortably
 const COMMANDS: &[&str] = &[
     "aaz", "about", "append", "audio", "beep", "bench", "bg", "breakout", "browse", "calc", "cat", "cd", "clear", "color", "cpuid", "crunch", "curl",
     "date", "df", "dhcp", "echo", "edit", "env", "excel", "fat32", "fetch", "fire", "fps", "ftpd", "getexif", "gfx", "graph", "grep", "help", "hex", "hexdump", "history", "htop", "httpd", "httpget", "kill", "ls", "lsblk", "lspci", "lsusb", "mandel",
-    "matrix", "mem", "mkdir", "mkfile", "mute", "mv", "net", "nslookup", "paint", "panic", "piano", "ping", "play", "ps", "pwd", "raster", "raycast", "reboot", "ren", "rename", "rm", "rmdir", "run", "sand", "scale", "service", "set", "snake", "sort", "sortviz", "sound", "spawn",
+    "matrix", "mem", "mkdir", "mkfile", "mute", "mv", "net", "nslookup", "paint", "panic", "piano", "ping", "play", "ps", "pwd", "raster", "raycast", "reboot", "ren", "rename", "rm", "rmdir", "run", "sand", "scale", "seigneurie", "service", "set", "snake", "sort", "sortviz", "sound", "spawn",
     "speedtest", "splash", "sshd", "sync", "table", "time", "top", "touch", "unset", "unzip", "uptime", "video", "view", "wm", "write", "zip",
     "sheet",
 ];
@@ -276,6 +276,7 @@ pub fn handle_key(key: DecodedKey) {
                 && !crate::htop::is_active()
                 && !crate::sortviz::is_active()
                 && !crate::video::is_active()
+                && !crate::seigneurie::is_active()
             {
                 print_prompt();
             }
@@ -569,6 +570,7 @@ pub fn exec_remote(line: &str) -> String {
             | "matrix"
             | "raycast"
             | "sand"
+            | "seigneurie"
             | "piano"
             | "edit"
             | "sheet"
@@ -757,7 +759,7 @@ fn execute(line: &str) {
         if matches!(
             first,
             "wm" | "snake" | "breakout" | "paint" | "mandel" | "fire" | "matrix"
-                | "raycast" | "sand" | "piano" | "edit" | "sheet" | "excel"
+                | "raycast" | "sand" | "seigneurie" | "piano" | "edit" | "sheet" | "excel"
                 | "hex" | "hexdump" | "htop" | "top" | "sort" | "sortviz" | "video" | "playvid" | "view" | "raster"
                 | "graph" | "browse" | "web" | "gfx" | "clear" | "reboot" | "panic"
         ) {
@@ -896,6 +898,7 @@ fn execute(line: &str) {
                         ("breakout", "HD Breakout (PS/2 Mouse / A-D)"),
                         ("raycast", "3D Wolfenstein raycaster (Q16.16 fixed-point)"),
                         ("sand", "HD Falling Sand physics sandbox"),
+                        ("seigneurie", "La Seigneurie — Nouvelle-France (1665) sim"),
                         ("piano", "HD oscilloscope + 16-bit stereo synth piano"),
                     ],
                 ),
@@ -930,7 +933,7 @@ fn execute(line: &str) {
                         ],
                         alloc::vec![
                             String::from("games"),
-                            String::from("snake breakout raycast sand piano"),
+                            String::from("snake breakout raycast sand seigneurie piano"),
                         ],
                     ];
                     print_table(&["Category", "Commands"], &rows);
@@ -1852,6 +1855,10 @@ fn execute(line: &str) {
         crate::piano::start();
         }
         "reboot" => {
+            if crate::ramfs::is_dirty() {
+                println!("Syncing ArnsFS before reboot...");
+                crate::ramfs::sync_if_dirty();
+            }
             println!("Rebooting...");
             unsafe {
                 let mut port = Port::<u8>::new(0x64);
@@ -2822,6 +2829,9 @@ fn execute(line: &str) {
                 let p = resolve_arns_path(src);
                 crate::hex::start(&p);
             }
+        }
+        "seigneurie" => {
+            crate::seigneurie::start();
         }
         "sheet" | "excel" => {
             let (in_fat, cwd) = cwd_is_fat32();

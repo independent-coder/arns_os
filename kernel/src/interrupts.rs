@@ -276,6 +276,8 @@ pub fn process_keyboard_events() {
                     crate::sortviz::handle_key(key);
                 } else if crate::video::is_active() {
                     crate::video::handle_key(key);
+                } else if crate::seigneurie::is_active() {
+                    crate::seigneurie::handle_key(key);
                 } else {
                     crate::shell::handle_key(key);
                 }

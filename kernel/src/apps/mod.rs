@@ -15,6 +15,7 @@ pub mod piano;
 pub mod raster;
 pub mod raycast;
 pub mod sand;
+pub mod seigneurie;
 pub mod sheet;
 pub mod snake;
 pub mod sortviz;

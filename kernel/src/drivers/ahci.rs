@@ -55,8 +55,8 @@ pub struct AhciDriveInfo {
     pub sectors: u64,
 }
 
-pub const MAX_BURST_SECTORS: usize = 128; // 16 x 4 KiB PRDT pages = 64 KiB per DMA command
-const DMA_PAGES: usize = 16;
+pub const MAX_BURST_SECTORS: usize = 896; // 112 x 4 KiB PRDT pages = 448 KiB per DMA command
+const DMA_PAGES: usize = 112;
 
 struct AhciPort {
     port_num: u8,

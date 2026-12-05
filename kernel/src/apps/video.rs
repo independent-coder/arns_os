@@ -157,12 +157,16 @@ fn parse_avi_list(
             *in_audio_strl = &data[payload_start..payload_start + 4] == b"auds";
         } else if fourcc == b"strf" && *in_audio_strl && size >= 16 {
             let fmt_tag = rd_u16_le(data, payload_start);
-            if fmt_tag == 1 || fmt_tag == 0x0055 {
-                // 1 = PCM, 0x0055 = MP3 (MPEG-1 Layer 3)
+            if fmt_tag == 1 || fmt_tag == 0xFFFE || fmt_tag == 0x0055 {
+                // 1 / 0xFFFE = PCM, 0x0055 = MP3 (MPEG-1 Layer 3)
                 *aud_is_mp3 = fmt_tag == 0x0055;
                 *aud_ch = rd_u16_le(data, payload_start + 2);
                 *aud_sr = rd_u32_le(data, payload_start + 4);
                 *aud_bits = if *aud_is_mp3 { 16 } else { rd_u16_le(data, payload_start + 14) };
+            } else {
+                // Unsupported audio codec (e.g. 0x0050 MP2 or AAC): mark bits = 0 so we don't play raw noise as PCM
+                *aud_is_mp3 = false;
+                *aud_bits = 0;
             }
         } else if fourcc.len() == 4 && (&fourcc[2..4] == b"dc" || &fourcc[2..4] == b"db") {
             if size >= 2 && payload_end > payload_start {
@@ -394,15 +398,17 @@ fn build_wav_from_offset(raw: &[u8], aud: &AudioTrack, byte_offset: usize) -> Op
         return None;
     }
     let rem = aud.total_bytes - aligned_off;
-    // Guard against OOM: ensure free heap can fit this WAV buffer + 32 MiB safety headroom
     let (_, free, _) = crate::allocator::stats();
-    if rem.saturating_add(32 * 1024 * 1024) > free {
+    // Reserve 6 MiB headroom; cap WAV copy to half of remaining free heap (since AC'97 resamples a copy)
+    let avail = free.saturating_sub(6 * 1024 * 1024) / 2;
+    let take_total = (rem.min(avail) / block_align) * block_align;
+    if take_total < block_align * 1024 {
         return None;
     }
-    let data_len = rem as u32;
+    let data_len = take_total as u32;
     let byte_rate = aud.sample_rate * (block_align as u32);
 
-    let mut wav = Vec::with_capacity(44 + rem);
+    let mut wav = Vec::with_capacity(44 + take_total);
     wav.extend_from_slice(b"RIFF");
     wav.extend_from_slice(&(36u32.wrapping_add(data_len)).to_le_bytes());
     wav.extend_from_slice(b"WAVE");
@@ -418,14 +424,20 @@ fn build_wav_from_offset(raw: &[u8], aud: &AudioTrack, byte_offset: usize) -> Op
     wav.extend_from_slice(&data_len.to_le_bytes());
 
     let mut cursor = 0usize;
+    let mut copied = 0usize;
     for &(off, len) in &aud.chunks {
+        if copied >= take_total {
+            break;
+        }
         let end = cursor + len;
         if end > aligned_off {
             let skip = aligned_off.saturating_sub(cursor);
             let slice_start = off + skip;
             let slice_end = (off + len).min(raw.len());
             if slice_start < slice_end {
-                wav.extend_from_slice(&raw[slice_start..slice_end]);
+                let want = (slice_end - slice_start).min(take_total - copied);
+                wav.extend_from_slice(&raw[slice_start..slice_start + want]);
+                copied += want;
             }
         }
         cursor = end;
@@ -439,29 +451,36 @@ fn build_mp3_from_offset(raw: &[u8], aud: &AudioTrack, byte_offset: usize) -> Op
     }
     let rem = aud.total_bytes - byte_offset;
     let (_, free, _) = crate::allocator::stats();
-    if rem.saturating_add(16 * 1024 * 1024) > free {
+    // Cap MP3 buffer to available free heap minus 4 MiB headroom (never silently drop audio!)
+    let avail = free.saturating_sub(4 * 1024 * 1024);
+    let take_total = rem.min(avail);
+    if take_total < 4096 {
         return None;
     }
-    let mut mp3 = Vec::with_capacity(rem);
+    let mut mp3 = Vec::with_capacity(take_total);
     let mut cursor = 0usize;
+    let mut copied = 0usize;
     for &(off, len) in &aud.chunks {
+        if copied >= take_total {
+            break;
+        }
         let end = cursor + len;
         if end > byte_offset {
             let skip = byte_offset.saturating_sub(cursor);
             let slice_start = off + skip;
             let slice_end = (off + len).min(raw.len());
             if slice_start < slice_end {
-                mp3.extend_from_slice(&raw[slice_start..slice_end]);
+                let want = (slice_end - slice_start).min(take_total - copied);
+                mp3.extend_from_slice(&raw[slice_start..slice_start + want]);
+                copied += want;
             }
         }
         cursor = end;
     }
-    // Align to first MP3 frame sync (0xFF 0xE0..0xFF) if we sought into the middle of a frame
-    if byte_offset > 0 {
-        if let Some(pos) = mp3.windows(2).position(|w| w[0] == 0xFF && (w[1] & 0xE0) == 0xE0) {
-            if pos > 0 {
-                mp3.drain(..pos);
-            }
+    // Align to first MP3 frame sync (0xFF 0xE0..0xFF)
+    if let Some(pos) = mp3.windows(2).position(|w| w[0] == 0xFF && (w[1] & 0xE0) == 0xE0) {
+        if pos > 0 {
+            mp3.drain(..pos);
         }
     }
     if mp3.is_empty() { None } else { Some(mp3) }

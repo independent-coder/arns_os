@@ -1,4 +1,5 @@
 use alloc::format;
+use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, Ordering};
@@ -6,10 +7,11 @@ use pc_keyboard::{DecodedKey, KeyCode};
 use spin::Mutex;
 
 use crate::fb::{self, Framebuffer};
-use crate::mouse;
+use crate::{ac97, mouse, ramfs};
 
-const HUD_H: usize = 24;
+const HUD_H: usize = 52;
 const CELL_SIZE: usize = 4;
+const SAVE_FILE: &str = "sand.sav";
 
 const EMPTY: u8 = 0;
 const SAND: u8 = 1;
@@ -18,49 +20,85 @@ const STONE: u8 = 3;
 const WOOD: u8 = 4;
 const FIRE: u8 = 5;
 const STEAM: u8 = 6;
+const OIL: u8 = 7;
+const LAVA: u8 = 8;
+const ACID: u8 = 9;
+const PLANT: u8 = 10;
+const GUNPOWDER: u8 = 11;
+const ICE: u8 = 12;
 
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 
-const PALETTE: [(u8, u8, u8); 28] = [
-    (8, 10, 18),    // 0: empty bg
-    (224, 184, 80), // 1..4: sand
-    (240, 200, 96),
-    (208, 168, 72),
-    (248, 216, 112),
-    (40, 104, 224), // 5..8: water
-    (56, 128, 248),
-    (32, 88, 200),
-    (72, 152, 252),
-    (104, 104, 112), // 9..12: stone
-    (128, 128, 136),
-    (88, 88, 96),
-    (144, 144, 152),
-    (128, 72, 32), // 13..16: wood
-    (152, 88, 40),
-    (112, 60, 24),
-    (168, 104, 48),
-    (252, 56, 16), // 17..20: fire
-    (252, 128, 24),
-    (252, 200, 40),
-    (252, 240, 96),
-    (168, 176, 192), // 21..24: steam
-    (192, 200, 216),
-    (216, 224, 240),
-    (152, 160, 176),
-    (255, 255, 255), // 25: white
-    (255, 255, 72),  // 26: accent
-    (20, 28, 46),    // 27: hud bg
+struct ElemMeta {
+    id: u8,
+    name: &'static str,
+    color: (u8, u8, u8),
+}
+
+const ELEMS: [ElemMeta; 12] = [
+    ElemMeta { id: SAND,      name: "Sand",   color: (238, 198, 92) },
+    ElemMeta { id: WATER,     name: "Water",  color: (52, 132, 248) },
+    ElemMeta { id: STONE,     name: "Stone",  color: (124, 130, 144) },
+    ElemMeta { id: WOOD,      name: "Wood",   color: (148, 86, 40) },
+    ElemMeta { id: FIRE,      name: "Fire",   color: (252, 120, 28) },
+    ElemMeta { id: STEAM,     name: "Steam",  color: (192, 204, 220) },
+    ElemMeta { id: OIL,       name: "Oil",    color: (76, 56, 48) },
+    ElemMeta { id: LAVA,      name: "Lava",   color: (248, 68, 24) },
+    ElemMeta { id: ACID,      name: "Acid",   color: (128, 252, 56) },
+    ElemMeta { id: PLANT,     name: "Plant",  color: (58, 196, 84) },
+    ElemMeta { id: GUNPOWDER, name: "Powder", color: (86, 82, 92) },
+    ElemMeta { id: ICE,       name: "Ice",    color: (152, 232, 252) },
 ];
+
+fn elem_rgb(elem: u8, shade: u8) -> (u8, u8, u8) {
+    let s = (shade & 3) as i16 - 1; // -1..2
+    let base = match elem {
+        SAND => (232, 192, 86),
+        WATER => (48, 124, 240),
+        STONE => (116, 122, 134),
+        WOOD => (142, 80, 36),
+        FIRE => match shade & 3 {
+            0 => (255, 64, 18),
+            1 => (255, 132, 24),
+            2 => (255, 204, 42),
+            _ => (255, 242, 110),
+        },
+        STEAM => (186, 198, 214),
+        OIL => (68, 50, 44),
+        LAVA => match shade & 3 {
+            0 => (230, 44, 14),
+            1 => (252, 86, 20),
+            2 => (255, 136, 28),
+            _ => (210, 36, 12),
+        },
+        ACID => (118, 246, 52),
+        PLANT => (54, 184, 76),
+        GUNPOWDER => (78, 74, 86),
+        ICE => (148, 226, 248),
+        _ => return (10, 14, 22),
+    };
+    let d = s * 10;
+    (
+        (base.0 as i16 + d).clamp(0, 255) as u8,
+        (base.1 as i16 + d).clamp(0, 255) as u8,
+        (base.2 as i16 + d).clamp(0, 255) as u8,
+    )
+}
 
 struct SandState {
     gw: usize,
     gh: usize,
     grid: Vec<u8>,
-    color: Vec<u8>,
+    shade: Vec<u8>,
     selected: u8,
     brush: i32,
+    paused: bool,
+    inv_gravity: bool,
     rng: u64,
     frame: u32,
+    sfx_cd: u8,
+    status: String,
+    prev_left: bool,
 }
 
 impl SandState {
@@ -78,20 +116,17 @@ impl SandState {
 
     fn clear(&mut self) {
         self.grid.fill(EMPTY);
-        self.color.fill(0);
+        self.shade.fill(0);
     }
 
-    fn color_for(&mut self, elem: u8) -> u8 {
-        let v = (self.next_rand() & 3) as u8;
-        match elem {
-            SAND => 1 + v,
-            WATER => 5 + v,
-            STONE => 9 + v,
-            WOOD => 13 + v,
-            FIRE => 17 + v,
-            STEAM => 21 + v,
-            _ => 0,
-        }
+    fn set_cell(&mut self, idx: usize, elem: u8) {
+        self.grid[idx] = elem;
+        self.shade[idx] = (self.next_rand() & 3) as u8;
+    }
+
+    fn swap_cells(&mut self, a: usize, b: usize) {
+        self.grid.swap(a, b);
+        self.shade.swap(a, b);
     }
 
     fn paint(&mut self, gx: i32, gy: i32, elem: u8) {
@@ -109,251 +144,310 @@ impl SandState {
                 if x < 0 || y < 0 || x >= gw || y >= gh {
                     continue;
                 }
-                if elem != EMPTY && elem != STONE && elem != WOOD && r > 1 {
+                if elem != EMPTY && elem != STONE && elem != WOOD && elem != ICE && elem != PLANT && r > 1 {
                     if (self.next_rand() & 3) == 0 {
                         continue;
                     }
                 }
                 let idx = (y as usize) * self.gw + (x as usize);
-                let col = self.color_for(elem);
-                self.grid[idx] = elem;
-                self.color[idx] = col;
+                let cur = self.grid[idx];
+                let can_paint = match elem {
+                    EMPTY => true,
+                    STONE | WOOD | ICE | PLANT => {
+                        matches!(cur, EMPTY | FIRE | STEAM | WATER | OIL)
+                    }
+                    FIRE => matches!(cur, EMPTY | WOOD | PLANT | OIL | GUNPOWDER),
+                    _ => cur == EMPTY,
+                };
+                if can_paint {
+                    self.set_cell(idx, elem);
+                }
             }
         }
     }
 
-    fn step(&mut self) {
-        self.frame = self.frame.wrapping_add(1);
-        let flip = (self.frame & 1) == 0;
+    fn explode(&mut self, cx: usize, cy: usize, rad: i32) {
+        let gw = self.gw as i32;
+        let gh = self.gh as i32;
+        for dy in -rad..=rad {
+            for dx in -rad..=rad {
+                if dx * dx + dy * dy <= rad * rad {
+                    let nx = cx as i32 + dx;
+                    let ny = cy as i32 + dy;
+                    if nx >= 0 && ny >= 0 && nx < gw && ny < gh {
+                        let idx = ny as usize * self.gw + nx as usize;
+                        if self.grid[idx] != STONE {
+                            let e = if (self.next_rand() % 3) != 0 { FIRE } else { EMPTY };
+                            self.set_cell(idx, e);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn save(&mut self) {
+        let mut out = Vec::with_capacity(4 + self.grid.len());
+        out.extend_from_slice(&(self.gw as u16).to_le_bytes());
+        out.extend_from_slice(&(self.gh as u16).to_le_bytes());
+        out.extend_from_slice(&self.grid);
+        let size = out.len();
+        ramfs::write_nosync(SAVE_FILE, out);
+        self.status = format!("Sauvegarde {} ({} B)", SAVE_FILE, size);
+    }
+
+    fn load(&mut self) {
+        if let Some(data) = ramfs::read(SAVE_FILE) {
+            if data.len() >= 4 {
+                let w = u16::from_le_bytes([data[0], data[1]]) as usize;
+                let h = u16::from_le_bytes([data[2], data[3]]) as usize;
+                if w == self.gw && h == self.gh && data.len() >= 4 + w * h {
+                    self.grid.copy_from_slice(&data[4..4 + w * h]);
+                    for i in 0..self.shade.len() {
+                        self.shade[i] = (self.next_rand() & 3) as u8;
+                    }
+                    self.status = String::from("Charge sand.sav!");
+                    return;
+                }
+            }
+        }
+        self.status = String::from("Aucune sauvegarde sand.sav");
+    }
+
+    fn step_sim(&mut self) -> u8 {
+        // Returns SFX event: 0=none, 1=boom, 2=sizzle(lava/fire+water), 3=acid fizz, 4=plant pop
         let gw = self.gw;
         let gh = self.gh;
-        if gw == 0 || gh == 0 {
-            return;
+        if gw < 4 || gh < 4 {
+            return 0;
         }
+        let mut sfx: u8 = 0;
+        let flip = (self.frame & 1) == 0;
+        let gdir: isize = if self.inv_gravity { -1 } else { 1 };
 
-        let mut g = core::mem::take(&mut self.grid);
-        let mut c = core::mem::take(&mut self.color);
+        let y_iter_start: isize = if gdir > 0 { gh as isize - 1 } else { 0 };
+        let y_iter_end: isize = if gdir > 0 { -1 } else { gh as isize };
 
-        // Falling elements (Sand, Water)
-        for y in (0..gh).rev() {
+        let mut y_i = y_iter_start;
+        while y_i != y_iter_end {
+            let y = y_i as usize;
             for xi in 0..gw {
                 let x = if flip { xi } else { gw - 1 - xi };
                 let idx = y * gw + x;
-                let elem = g[idx];
+                let elem = self.grid[idx];
+                if elem == EMPTY || elem == STONE || elem == WOOD || elem == ICE {
+                    continue;
+                }
 
-                if elem == SAND {
-                    if y + 1 < gh {
-                        let below = (y + 1) * gw + x;
-                        if g[below] == EMPTY || g[below] == WATER {
-                            g.swap(idx, below);
-                            c.swap(idx, below);
-                            continue;
-                        }
-                        let dir_left = (self.next_rand() & 1) == 0;
-                        let (d1, d2) = if dir_left { (-1i32, 1i32) } else { (1i32, -1i32) };
-                        for d in [d1, d2] {
-                            let nx = x as i32 + d;
-                            if nx >= 0 && nx < gw as i32 {
-                                let diag = (y + 1) * gw + nx as usize;
-                                if g[diag] == EMPTY || g[diag] == WATER {
-                                    g.swap(idx, diag);
-                                    c.swap(idx, diag);
-                                    break;
+                let by_i = y_i + gdir;
+                let has_below = by_i >= 0 && by_i < gh as isize;
+                let below_y = if has_below { by_i as usize } else { y };
+                let ay_i = y_i - gdir;
+                let has_above = ay_i >= 0 && ay_i < gh as isize;
+                let above_y = if has_above { ay_i as usize } else { y };
+
+                match elem {
+                    SAND | GUNPOWDER => {
+                        if has_below {
+                            let d = below_y * gw + x;
+                            let bd = self.grid[d];
+                            if bd == EMPTY || bd == WATER || bd == OIL || bd == ACID {
+                                self.swap_cells(idx, d);
+                                continue;
+                            }
+                            let left_first = (self.next_rand() & 1) == 0;
+                            let dirs = if left_first { [-1isize, 1] } else { [1, -1] };
+                            for dx in dirs {
+                                let nx = x as isize + dx;
+                                if nx >= 0 && nx < gw as isize {
+                                    let di = below_y * gw + nx as usize;
+                                    let b2 = self.grid[di];
+                                    if b2 == EMPTY || b2 == WATER || b2 == OIL {
+                                        self.swap_cells(idx, di);
+                                        break;
+                                    }
                                 }
                             }
                         }
                     }
-                } else if elem == WATER {
-                    if y + 1 < gh {
-                        let below = (y + 1) * gw + x;
-                        if g[below] == EMPTY {
-                            g.swap(idx, below);
-                            c.swap(idx, below);
-                            continue;
-                        }
-                        let dir_left = (self.next_rand() & 1) == 0;
-                        let (d1, d2) = if dir_left { (-1i32, 1i32) } else { (1i32, -1i32) };
-                        let mut moved = false;
-                        for d in [d1, d2] {
-                            let nx = x as i32 + d;
-                            if nx >= 0 && nx < gw as i32 {
-                                let diag = (y + 1) * gw + nx as usize;
-                                if g[diag] == EMPTY {
-                                    g.swap(idx, diag);
-                                    c.swap(idx, diag);
-                                    moved = true;
+                    WATER | OIL | ACID | LAVA => {
+                        // Reactions with 4-neighbors
+                        let nbrs = [
+                            (x.wrapping_sub(1), y),
+                            (x + 1, y),
+                            (x, y.wrapping_sub(1)),
+                            (x, y + 1),
+                        ];
+                        let mut consumed = false;
+                        for (nx, ny) in nbrs {
+                            if nx >= gw || ny >= gh {
+                                continue;
+                            }
+                            let ni = ny * gw + nx;
+                            let ne = self.grid[ni];
+                            if elem == LAVA {
+                                if ne == WATER {
+                                    self.set_cell(idx, STONE);
+                                    self.set_cell(ni, STEAM);
+                                    if sfx == 0 { sfx = 2; }
+                                    consumed = true;
+                                    break;
+                                } else if ne == ICE {
+                                    self.set_cell(ni, WATER);
+                                    if sfx == 0 { sfx = 2; }
+                                } else if ne == WOOD || ne == PLANT || ne == OIL {
+                                    self.set_cell(ni, FIRE);
+                                } else if ne == GUNPOWDER {
+                                    self.explode(nx, ny, 5);
+                                    sfx = 1;
+                                    consumed = true;
                                     break;
                                 }
+                            } else if elem == ACID {
+                                if (ne == STONE || ne == WOOD || ne == SAND || ne == PLANT || ne == ICE)
+                                    && (self.next_rand() & 7) == 0
+                                {
+                                    self.set_cell(ni, EMPTY);
+                                    if sfx == 0 { sfx = 3; }
+                                    if (self.next_rand() & 3) == 0 {
+                                        self.set_cell(idx, EMPTY);
+                                        consumed = true;
+                                        break;
+                                    }
+                                }
+                            } else if elem == WATER && ne == PLANT && (self.next_rand() & 31) == 0 {
+                                // Water feeds plant growth!
+                                self.set_cell(idx, PLANT);
+                                if sfx == 0 { sfx = 4; }
+                                consumed = true;
+                                break;
                             }
                         }
-                        if moved {
+                        if consumed {
                             continue;
                         }
-                    }
-                    let dir = if (self.next_rand() & 1) == 0 { -1i32 } else { 1i32 };
-                    for d in [dir, -dir] {
-                        let nx = x as i32 + d;
-                        if nx >= 0 && nx < gw as i32 {
-                            let side = y * gw + nx as usize;
-                            if g[side] == EMPTY {
-                                g.swap(idx, side);
-                                c.swap(idx, side);
+
+                        // Lava flows slower
+                        if elem == LAVA && (self.next_rand() & 1) == 0 {
+                            continue;
+                        }
+
+                        if has_below {
+                            let d = below_y * gw + x;
+                            let bd = self.grid[d];
+                            let sinks = bd == EMPTY || (elem == WATER && bd == OIL);
+                            if sinks {
+                                self.swap_cells(idx, d);
+                                continue;
+                            }
+                            let left_first = (self.next_rand() & 1) == 0;
+                            let dirs = if left_first { [-1isize, 1] } else { [1, -1] };
+                            let mut moved = false;
+                            for dx in dirs {
+                                let nx = x as isize + dx;
+                                if nx >= 0 && nx < gw as isize {
+                                    let di = below_y * gw + nx as usize;
+                                    if self.grid[di] == EMPTY {
+                                        self.swap_cells(idx, di);
+                                        moved = true;
+                                        break;
+                                    }
+                                }
+                            }
+                            if moved {
+                                continue;
+                            }
+                        }
+                        // Lateral flow
+                        let spread = if elem == LAVA { 1 } else { 3 };
+                        let dir: isize = if (self.next_rand() & 1) == 0 { -1 } else { 1 };
+                        for step in 1..=spread {
+                            let nx = x as isize + dir * step;
+                            if nx < 0 || nx >= gw as isize {
+                                break;
+                            }
+                            let li = y * gw + nx as usize;
+                            if self.grid[li] == EMPTY {
+                                self.swap_cells(idx, li);
+                                break;
+                            } else {
                                 break;
                             }
                         }
                     }
-                }
-            }
-        }
-
-        // Rising elements (Fire, Steam)
-        for y in 0..gh {
-            for xi in 0..gw {
-                let x = if flip { xi } else { gw - 1 - xi };
-                let idx = y * gw + x;
-                let elem = g[idx];
-
-                if elem == FIRE {
-                    c[idx] = 17 + (self.next_rand() & 3) as u8;
-                    for (dx, dy) in [(-1i32, 0i32), (1, 0), (0, -1), (0, 1)] {
-                        let nx = x as i32 + dx;
-                        let ny = y as i32 + dy;
-                        if nx >= 0 && nx < gw as i32 && ny >= 0 && ny < gh as i32 {
-                            let nidx = (ny as usize) * gw + (nx as usize);
-                            if g[nidx] == WOOD && (self.next_rand() & 15) == 0 {
-                                g[nidx] = FIRE;
-                                c[nidx] = 17;
-                            } else if g[nidx] == WATER {
-                                g[nidx] = STEAM;
-                                c[nidx] = 21;
-                                g[idx] = EMPTY;
-                                c[idx] = 0;
+                    FIRE => {
+                        if (self.next_rand() & 7) == 0 {
+                            self.set_cell(idx, EMPTY);
+                            continue;
+                        }
+                        self.shade[idx] = (self.next_rand() & 3) as u8;
+                        let nbrs = [
+                            (x.wrapping_sub(1), y),
+                            (x + 1, y),
+                            (x, y.wrapping_sub(1)),
+                            (x, y + 1),
+                        ];
+                        for (nx, ny) in nbrs {
+                            if nx >= gw || ny >= gh {
+                                continue;
+                            }
+                            let ni = ny * gw + nx;
+                            match self.grid[ni] {
+                                WATER => {
+                                    self.set_cell(idx, STEAM);
+                                    self.set_cell(ni, STEAM);
+                                    if sfx == 0 { sfx = 2; }
+                                }
+                                ICE => {
+                                    self.set_cell(ni, WATER);
+                                    self.set_cell(idx, STEAM);
+                                    if sfx == 0 { sfx = 2; }
+                                }
+                                WOOD | PLANT => {
+                                    if (self.next_rand() & 7) == 0 {
+                                        self.set_cell(ni, FIRE);
+                                    }
+                                }
+                                OIL => {
+                                    self.set_cell(ni, FIRE);
+                                }
+                                GUNPOWDER => {
+                                    self.explode(nx, ny, 5);
+                                    sfx = 1;
+                                }
+                                _ => {}
+                            }
+                        }
+                        if has_above {
+                            let drift = ((self.next_rand() % 3) as isize) - 1;
+                            let nx = (x as isize + drift).clamp(0, gw as isize - 1) as usize;
+                            let ui = above_y * gw + nx;
+                            if self.grid[ui] == EMPTY {
+                                self.swap_cells(idx, ui);
                             }
                         }
                     }
-                    if g[idx] != FIRE {
-                        continue;
-                    }
-                    if (self.next_rand() & 7) == 0 {
-                        g[idx] = EMPTY;
-                        c[idx] = 0;
-                        continue;
-                    }
-                    if y > 0 {
-                        let dx = (self.next_rand() % 3) as i32 - 1;
-                        let nx = (x as i32 + dx).clamp(0, gw as i32 - 1) as usize;
-                        let above = (y - 1) * gw + nx;
-                        if g[above] == EMPTY {
-                            g.swap(idx, above);
-                            c.swap(idx, above);
+                    STEAM => {
+                        if (self.next_rand() & 63) == 0 {
+                            let nxt = if (self.next_rand() & 3) == 0 { WATER } else { EMPTY };
+                            self.set_cell(idx, nxt);
+                            continue;
+                        }
+                        if has_above {
+                            let drift = ((self.next_rand() % 3) as isize) - 1;
+                            let nx = (x as isize + drift).clamp(0, gw as isize - 1) as usize;
+                            let ui = above_y * gw + nx;
+                            if self.grid[ui] == EMPTY {
+                                self.swap_cells(idx, ui);
+                            }
                         }
                     }
-                } else if elem == STEAM {
-                    if (self.next_rand() & 63) == 0 {
-                        g[idx] = EMPTY;
-                        c[idx] = 0;
-                        continue;
-                    }
-                    if y > 0 {
-                        let dx = (self.next_rand() % 3) as i32 - 1;
-                        let nx = (x as i32 + dx).clamp(0, gw as i32 - 1) as usize;
-                        let above = (y - 1) * gw + nx;
-                        if g[above] == EMPTY {
-                            g.swap(idx, above);
-                            c.swap(idx, above);
-                        }
-                    }
+                    _ => {}
                 }
             }
+            y_i -= gdir;
         }
-
-        self.grid = g;
-        self.color = c;
-    }
-
-    fn render(&self, f: &mut Framebuffer, fb_w: usize, mx: i32, my: i32) {
-        // HD HUD bar
-        f.fill_rect(0, 0, fb_w, HUD_H, 20, 28, 46);
-        f.fill_rect(0, HUD_H - 1, fb_w, 1, 56, 189, 248);
-
-        let labels: [(u8, &str, (u8, u8, u8)); 6] = [
-            (SAND, "1:SAND", PALETTE[1]),
-            (WATER, "2:WATER", PALETTE[6]),
-            (STONE, "3:STONE", PALETTE[10]),
-            (WOOD, "4:WOOD", PALETTE[14]),
-            (FIRE, "5:FIRE", PALETTE[18]),
-            (STEAM, "6:STEAM", PALETTE[22]),
-        ];
-
-        let mut x = 8usize;
-        for (id, label, col) in labels {
-            let (r, g, b) = if self.selected == id { (255, 255, 90) } else { col };
-            if self.selected == id {
-                f.fill_rect(x - 4, 3, label.len() * 8 + 8, 17, 36, 56, 88);
-            }
-            f.draw_str_8x8(x, 8, label, r, g, b, 1);
-            x += 78;
-        }
-        let info = format!("Brush:{} (+/-) | C:Clear | Esc:Quit", self.brush);
-        f.draw_str_8x8(x + 8, 8, &info, 190, 210, 230, 1);
-
-        // Render cells directly into u32 backbuffer by rows
-        let mut pal32 = [0u32; 28];
-        for i in 0..28 {
-            let (r, g, b) = PALETTE[i];
-            pal32[i] = f.pack_rgb(r, g, b);
-        }
-        let stride = f.stride();
-        let fb_h = f.height();
-        let row_px = (self.gw * CELL_SIZE).min(fb_w);
-        if let Some(buf) = f.backbuffer_u32_mut() {
-            for gy in 0..self.gh {
-                let py = HUD_H + gy * CELL_SIZE;
-                if py >= fb_h {
-                    break;
-                }
-                let grow = gy * self.gw;
-                let base = py * stride;
-                let mut dx = 0usize;
-                for gx in 0..self.gw {
-                    let cidx = (self.color[grow + gx] as usize).min(27);
-                    let px = pal32[cidx];
-                    let end = (dx + CELL_SIZE).min(row_px);
-                    buf[base + dx..base + end].fill(px);
-                    dx += CELL_SIZE;
-                }
-                for dy in 1..CELL_SIZE {
-                    if py + dy >= fb_h {
-                        break;
-                    }
-                    let dst = (py + dy) * stride;
-                    buf.copy_within(base..base + row_px, dst);
-                }
-            }
-        } else {
-            for gy in 0..self.gh {
-                let py = HUD_H + gy * CELL_SIZE;
-                let grow = gy * self.gw;
-                for gx in 0..self.gw {
-                    let (r, g, b) = PALETTE[self.color[grow + gx] as usize];
-                    f.fill_rect(gx * CELL_SIZE, py, CELL_SIZE, CELL_SIZE, r, g, b);
-                }
-            }
-        }
-
-        // Crosshair cursor
-        let cx = mx.max(0) as usize;
-        let cy = my.max(0) as usize;
-        for d in 0..=8usize {
-            if cx + d >= 4 {
-                f.put_pixel(cx + d - 4, cy, 255, 255, 255);
-            }
-            if cy + d >= 4 {
-                f.put_pixel(cx, cy + d - 4, 255, 255, 255);
-            }
-        }
-
-        fb::tick_and_draw_fps(f);
+        sfx
     }
 }
 
@@ -361,11 +455,16 @@ static STATE: Mutex<SandState> = Mutex::new(SandState {
     gw: 0,
     gh: 0,
     grid: Vec::new(),
-    color: Vec::new(),
+    shade: Vec::new(),
     selected: SAND,
-    brush: 3,
-    rng: 1,
+    brush: 4,
+    paused: false,
+    inv_gravity: false,
+    rng: 0x5A1D_2026_1337,
     frame: 0,
+    sfx_cd: 0,
+    status: String::new(),
+    prev_left: false,
 });
 
 pub fn is_active() -> bool {
@@ -374,20 +473,57 @@ pub fn is_active() -> bool {
 
 pub fn start() {
     let (fb_w, fb_h) = fb::dimensions();
-    let gw = (fb_w / CELL_SIZE).max(1);
-    let gh = (fb_h.saturating_sub(HUD_H) / CELL_SIZE).max(1);
-    let len = gw * gh;
+    let gw = (fb_w / CELL_SIZE).max(40);
+    let gh = (fb_h.saturating_sub(HUD_H) / CELL_SIZE).max(30);
     {
         let mut s = STATE.lock();
         s.gw = gw;
         s.gh = gh;
-        s.grid = vec![EMPTY; len];
-        s.color = vec![0; len];
+        s.grid = vec![EMPTY; gw * gh];
+        s.shade = vec![0; gw * gh];
         s.selected = SAND;
-        s.brush = 3;
-        s.rng = crate::interrupts::ticks() ^ 0xA5A5_5A5A;
+        s.brush = 4;
+        s.paused = false;
+        s.inv_gravity = false;
+        s.status = String::from("12 elements | Clic gauche: Peindre | Clic droit: Gommer | Molette: Taille");
+        s.prev_left = (mouse::state_hd().2 & 1) != 0;
     }
     ACTIVE.store(true, Ordering::Relaxed);
+}
+
+pub fn handle_key(key: DecodedKey) {
+    if !is_active() {
+        return;
+    }
+    let mut s = STATE.lock();
+    match key {
+        DecodedKey::Unicode('\x1b' | 'q' | 'Q') | DecodedKey::RawKey(KeyCode::Escape) => {
+            ACTIVE.store(false, Ordering::Relaxed);
+        }
+        DecodedKey::Unicode('1') => s.selected = SAND,
+        DecodedKey::Unicode('2') => s.selected = WATER,
+        DecodedKey::Unicode('3') => s.selected = STONE,
+        DecodedKey::Unicode('4') => s.selected = WOOD,
+        DecodedKey::Unicode('5') => s.selected = FIRE,
+        DecodedKey::Unicode('6') => s.selected = STEAM,
+        DecodedKey::Unicode('7') => s.selected = OIL,
+        DecodedKey::Unicode('8') => s.selected = LAVA,
+        DecodedKey::Unicode('9') => s.selected = ACID,
+        DecodedKey::Unicode('0') => s.selected = PLANT,
+        DecodedKey::Unicode('-') => s.selected = GUNPOWDER,
+        DecodedKey::Unicode('=') => s.selected = ICE,
+        DecodedKey::Unicode('[' | ',') => s.brush = (s.brush - 1).max(1),
+        DecodedKey::Unicode(']' | '.') => s.brush = (s.brush + 1).min(14),
+        DecodedKey::Unicode(' ') => s.paused = !s.paused,
+        DecodedKey::Unicode('g' | 'G') => s.inv_gravity = !s.inv_gravity,
+        DecodedKey::Unicode('c' | 'C') => {
+            s.clear();
+            s.status = String::from("Canvas efface.");
+        }
+        DecodedKey::Unicode('s' | 'S') => s.save(),
+        DecodedKey::Unicode('l' | 'L') => s.load(),
+        _ => {}
+    }
 }
 
 pub fn update() {
@@ -395,61 +531,128 @@ pub fn update() {
         return;
     }
     let (fb_w, fb_h) = fb::dimensions();
-    if fb_w == 0 || fb_h == 0 {
-        return;
-    }
-    let (raw_x, raw_y, buttons) = mouse::state();
-    let mx = (raw_x * fb_w as i32) / 320;
-    let my = (raw_y * fb_h as i32) / 200;
-    let left = (buttons & 0x01) != 0;
-    let right = (buttons & 0x02) != 0;
+    let (mx, my, btn) = mouse::state_hd();
+    let wheel = mouse::take_scroll();
+    let left = (btn & 1) != 0;
+    let right = (btn & 2) != 0;
 
-    let mut s = STATE.lock();
-    if left && my < HUD_H as i32 {
-        let slot = ((mx - 4) / 78).clamp(0, 5) as u8;
-        if mx < 8 + 6 * 78 {
-            s.selected = slot + 1;
+    let mut sfx_evt: u8 = 0;
+    {
+        let mut s = STATE.lock();
+        let clicked = left && !s.prev_left;
+        s.prev_left = left;
+        if s.sfx_cd > 0 {
+            s.sfx_cd -= 1;
         }
-    } else if (left || right) && my >= HUD_H as i32 {
-        let gx = mx / CELL_SIZE as i32;
-        let gy = (my - HUD_H as i32) / CELL_SIZE as i32;
-        let elem = if right { EMPTY } else { s.selected };
-        s.paint(gx, gy, elem);
+
+        if wheel != 0 {
+            s.brush = (s.brush + wheel as i32).clamp(1, 14);
+        }
+
+        // Toolbar click (row 1: y in 24..48)
+        if clicked && my >= 24 && my < HUD_H as i32 {
+            let pill_w = (fb_w.saturating_sub(16) / ELEMS.len()).max(48);
+            let idx = ((mx - 8) / pill_w as i32) as usize;
+            if idx < ELEMS.len() {
+                s.selected = ELEMS[idx].id;
+                sfx_evt = 5;
+            }
+        } else if my >= HUD_H as i32 {
+            let gx = mx / CELL_SIZE as i32;
+            let gy = (my - HUD_H as i32) / CELL_SIZE as i32;
+            if left {
+                let elem = s.selected;
+                s.paint(gx, gy, elem);
+            } else if right {
+                s.paint(gx, gy, EMPTY);
+            }
+        }
+
+        s.frame = s.frame.wrapping_add(1);
+        if !s.paused {
+            let sim_sfx = s.step_sim();
+            if sim_sfx != 0 && (sim_sfx == 1 || s.sfx_cd == 0) {
+                sfx_evt = sim_sfx;
+                s.sfx_cd = if sim_sfx == 1 { 10 } else { 14 };
+            }
+        }
+
+        fb::with_fb(|f| render(&s, f, fb_w, fb_h, mx, my));
     }
 
-    s.step();
-    fb::with_fb(|f| s.render(f, fb_w, mx, my));
+    match sfx_evt {
+        1 => ac97::play_sfx(180, 45, 170, 3),   // Gunpowder boom
+        2 => ac97::play_sfx(2400, 1100, 65, 3), // Lava/Fire + Water sizzle
+        3 => ac97::play_sfx(580, 960, 45, 0),   // Acid corrosion fizz
+        4 => ac97::play_sfx(440, 680, 35, 0),   // Plant growth pop
+        5 => ac97::play_sfx(740, 920, 28, 0),   // UI element click
+        _ => {}
+    }
 }
 
-pub fn handle_key(key: DecodedKey) {
-    if !is_active() {
+fn render(s: &SandState, f: &mut Framebuffer, fb_w: usize, fb_h: usize, mx: i32, my: i32) {
+    if fb_w < 320 || fb_h < 200 {
         return;
     }
-    match key {
-        DecodedKey::Unicode('\x1b')
-        | DecodedKey::RawKey(KeyCode::Escape)
-        | DecodedKey::Unicode('q')
-        | DecodedKey::Unicode('Q') => {
-            ACTIVE.store(false, Ordering::Relaxed);
-            let mut s = STATE.lock();
-            s.grid = Vec::new();
-            s.color = Vec::new();
+
+    // Top HUD header + clickable 12-element toolbar
+    f.fill_rect(0, 0, fb_w, HUD_H, 16, 22, 36);
+    f.fill_rect(0, HUD_H - 1, fb_w, 1, 56, 189, 248);
+
+    let grav = if s.inv_gravity { "INV" } else { "STD" };
+    let st = if s.paused { "PAUSE" } else { "LIVE" };
+    let hdr = format!(
+        "ARNSSAND HD 2.0  [{}]  Brush:{}  Grav(G):{}  |  SPACE:Pause C:Clear S/L:Save/Load ESC:Quit",
+        st, s.brush, grav
+    );
+    f.draw_str_8x8(10, 6, &hdr, 220, 236, 255, 1);
+
+    let pill_w = (fb_w.saturating_sub(16) / ELEMS.len()).max(48);
+    for (i, el) in ELEMS.iter().enumerate() {
+        let px = 8 + i * pill_w;
+        let py = 24;
+        let w = pill_w.saturating_sub(4);
+        let sel = s.selected == el.id;
+        let bg = if sel { (42, 68, 108) } else { (24, 32, 50) };
+        f.fill_rect(px, py, w, 22, bg.0, bg.1, bg.2);
+        let bc = if sel { (255, 230, 80) } else { (60, 76, 104) };
+        f.draw_rect_outline(px, py, w, 22, bc.0, bc.1, bc.2);
+        f.fill_rect(px + 4, py + 5, 10, 12, el.color.0, el.color.1, el.color.2);
+        let max_ch = (w.saturating_sub(18)) / 8;
+        let lbl = if el.name.len() > max_ch { &el.name[..max_ch] } else { el.name };
+        f.draw_str_8x8(px + 16, py + 7, lbl, 235, 242, 252, 1);
+    }
+
+    // Simulation grid
+    for y in 0..s.gh {
+        let py = HUD_H + y * CELL_SIZE;
+        if py + CELL_SIZE > fb_h {
+            break;
         }
-        DecodedKey::Unicode('1') => STATE.lock().selected = SAND,
-        DecodedKey::Unicode('2') => STATE.lock().selected = WATER,
-        DecodedKey::Unicode('3') => STATE.lock().selected = STONE,
-        DecodedKey::Unicode('4') => STATE.lock().selected = WOOD,
-        DecodedKey::Unicode('5') => STATE.lock().selected = FIRE,
-        DecodedKey::Unicode('6') => STATE.lock().selected = STEAM,
-        DecodedKey::Unicode('c') | DecodedKey::Unicode('C') => STATE.lock().clear(),
-        DecodedKey::Unicode('+') | DecodedKey::Unicode('=') | DecodedKey::Unicode(']') => {
-            let mut s = STATE.lock();
-            s.brush = (s.brush + 1).min(12);
+        let row = y * s.gw;
+        for x in 0..s.gw {
+            let idx = row + x;
+            let (r, g, b) = elem_rgb(s.grid[idx], s.shade[idx]);
+            f.fill_rect(x * CELL_SIZE, py, CELL_SIZE, CELL_SIZE, r, g, b);
         }
-        DecodedKey::Unicode('-') | DecodedKey::Unicode('[') => {
-            let mut s = STATE.lock();
-            s.brush = (s.brush - 1).max(1);
-        }
-        _ => {}
+    }
+
+    // Brush cursor preview
+    let cx = mx.clamp(0, fb_w as i32 - 1) as usize;
+    let cy = my.clamp(0, fb_h as i32 - 1) as usize;
+    if my >= HUD_H as i32 {
+        let rad = (s.brush as usize) * CELL_SIZE;
+        f.draw_rect_outline(
+            cx.saturating_sub(rad),
+            cy.saturating_sub(rad).max(HUD_H),
+            rad * 2,
+            rad * 2,
+            255,
+            255,
+            255,
+        );
+    } else {
+        f.fill_rect(cx, cy, 2, 10, 255, 255, 255);
+        f.fill_rect(cx, cy, 10, 2, 255, 255, 255);
     }
 }

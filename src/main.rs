@@ -4,7 +4,7 @@ use std::path::Path;
 use std::process::Command;
 
 const DISK_IMG: &str = "arns_disk.img";
-const DISK_SIZE: u64 = 1024 * 1024 * 1024; // 1 GiB persistent ArnsFS disk
+const DISK_SIZE: u64 = 2 * 1024 * 1024 * 1024; // 2 GiB persistent ArnsFS disk
 const FAT32_IMG: &str = "fat32_disk.img";
 const FAT32_SECTORS: u32 = 131_072; // 64 MiB persistent FAT32 test disk
 

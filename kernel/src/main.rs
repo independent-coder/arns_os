@@ -21,7 +21,7 @@ mod vga_buffer;
 
 pub use apps::{
     breakout, browser, crunch, editor, exif, fire, gfx_demo, grapher, hex, htop, mandel, matrix, paint, piano, raster, raycast, sand,
-    sheet, snake, sortviz, video, viewer, wm,
+    seigneurie, sheet, snake, sortviz, video, viewer, wm,
 };
 pub use drivers::{ac97, ahci, ata, e1000, fb, hda, mouse, pci, rtc, rtl8168, sound, usb};
 pub use fs::{arnsaaz, arnszip, fat32, ramfs};
@@ -186,6 +186,8 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
     usb::init();
     draw_boot_progress(95, "Mounting FAT32 volumes...");
     fat32::init();
+    let autosave_ok = services::start("autosave", None).is_ok();
+    let ftpd_ok = services::start("ftpd", None).is_ok();
     draw_boot_progress(100, "Ready!");
 
     ac97::play_boot_chime_bg();
@@ -199,6 +201,13 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
     vga_buffer::set_color(Color::White, Color::Black);
     let (fb_w, fb_h) = fb::dimensions();
     println!("Welcome to ArnsOS v{} (x86_64 Rust Kernel | HD {}x{})", env!("CARGO_PKG_VERSION"), fb_w, fb_h);
+    if ftpd_ok || autosave_ok {
+        println!(
+            "Services: {} {}",
+            if ftpd_ok { "ftpd (:21)" } else { "" },
+            if autosave_ok { "autosave (60s)" } else { "" }
+        );
+    }
     println!("Type 'help' for a list of commands.\n");
     shell::print_prompt();
 
@@ -262,8 +271,9 @@ pub fn hlt_loop() -> ! {
             let htop_on = htop::is_active();
             let sort_on = sortviz::is_active();
             let video_on = video::is_active();
+            let seig_on = seigneurie::is_active();
 
-            if matrix_on || fire_on || snake_on || piano_on || gfx_on || raycast_on || grapher_on || editor_on || sand_on || wm_on || mandel_on || breakout_on || paint_on || viewer_on || browser_on || raster_on || sheet_on || hex_on || htop_on || sort_on || video_on {
+            if matrix_on || fire_on || snake_on || piano_on || gfx_on || raycast_on || grapher_on || editor_on || sand_on || wm_on || mandel_on || breakout_on || paint_on || viewer_on || browser_on || raster_on || sheet_on || hex_on || htop_on || sort_on || video_on || seig_on {
                 was_active = true;
                 if matrix_on {
                     matrix::update();
@@ -307,6 +317,8 @@ pub fn hlt_loop() -> ! {
                     sortviz::update();
                 } else if video_on {
                     video::update();
+                } else if seig_on {
+                    seigneurie::update();
                 }
             } else if was_active {
                 was_active = false;

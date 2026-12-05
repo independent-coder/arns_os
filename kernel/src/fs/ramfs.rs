@@ -2,13 +2,13 @@ use alloc::collections::BTreeMap;
 use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use spin::Mutex;
 
 use crate::{ahci, ata};
 
 const MAGIC: &[u8; 8] = b"ARNSFS01";
-pub const MAX_DISK_BYTES: usize = 1024 * 1024 * 1024; // 1 GiB
+pub const MAX_DISK_BYTES: usize = 2 * 1024 * 1024 * 1024; // 2 GiB
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum DiskBackend {
@@ -17,9 +17,47 @@ enum DiskBackend {
     AtaSlave,
 }
 
-static FS: Mutex<BTreeMap<String, Vec<u8>>> = Mutex::new(BTreeMap::new());
+enum FileBacking {
+    /// Stored on `arns_disk.img` (0 bytes of RAM used until read!).
+    OnDisk {
+        entry_offset: u64,
+        data_offset: u64,
+        len: usize,
+        disk_name_matches: bool,
+    },
+    /// Created or modified in RAM; flushed to disk on `sync`/`autosave`.
+    InRam(Vec<u8>),
+}
+
+impl FileBacking {
+    #[inline]
+    fn len(&self) -> usize {
+        match self {
+            FileBacking::OnDisk { len, .. } => *len,
+            FileBacking::InRam(v) => v.len(),
+        }
+    }
+}
+
+static FS: Mutex<BTreeMap<String, FileBacking>> = Mutex::new(BTreeMap::new());
 static BACKEND: Mutex<DiskBackend> = Mutex::new(DiskBackend::None);
 static PERSISTENT: AtomicBool = AtomicBool::new(false);
+static DIRTY: AtomicBool = AtomicBool::new(false);
+static LAST_DIRTY_TICK: AtomicU64 = AtomicU64::new(0);
+
+#[inline]
+fn mark_dirty() {
+    LAST_DIRTY_TICK.store(crate::interrupts::ticks(), Ordering::Relaxed);
+    DIRTY.store(true, Ordering::Relaxed);
+}
+
+pub fn is_dirty() -> bool {
+    DIRTY.load(Ordering::Relaxed)
+}
+
+pub fn last_dirty_tick() -> u64 {
+    LAST_DIRTY_TICK.load(Ordering::Relaxed)
+}
 
 pub fn is_locked() -> bool {
     FS.is_locked() || BACKEND.is_locked()
@@ -31,8 +69,8 @@ pub fn is_persistent() -> bool {
 
 pub fn backend_name() -> &'static str {
     match *BACKEND.lock() {
-        DiskBackend::Ahci(_) => "AHCI SATA DMA",
-        DiskBackend::AtaSlave => "ATA PIO Slave",
+        DiskBackend::Ahci(_) => "AHCI SATA DMA (Lazy)",
+        DiskBackend::AtaSlave => "ATA PIO Slave (Lazy)",
         DiskBackend::None => "RAM Only",
     }
 }
@@ -44,24 +82,66 @@ pub fn ahci_drive_index() -> Option<usize> {
     }
 }
 
-fn read_sec(backend: DiskBackend, lba: u32, buf: &mut [u8; 512]) -> bool {
+fn read_sec(backend: DiskBackend, lba: u64, buf: &mut [u8; 512]) -> bool {
     match backend {
-        DiskBackend::Ahci(idx) => ahci::read_sector(idx, lba as u64, buf),
-        DiskBackend::AtaSlave => ata::read_sector(lba, buf),
+        DiskBackend::Ahci(idx) => ahci::read_sector(idx, lba, buf),
+        DiskBackend::AtaSlave => ata::read_sector(lba as u32, buf),
         DiskBackend::None => false,
     }
 }
 
-fn write_sec(backend: DiskBackend, lba: u32, buf: &[u8; 512]) -> bool {
+fn write_sec(backend: DiskBackend, lba: u64, buf: &[u8; 512]) -> bool {
     match backend {
-        DiskBackend::Ahci(idx) => ahci::write_sector(idx, lba as u64, buf),
-        DiskBackend::AtaSlave => ata::write_sector(lba, buf),
+        DiskBackend::Ahci(idx) => ahci::write_sector(idx, lba, buf),
+        DiskBackend::AtaSlave => ata::write_sector(lba as u32, buf),
         DiskBackend::None => false,
     }
+}
+
+/// Read an arbitrary byte range `[offset .. offset + dst.len()]` from `backend` using 448 KiB AHCI DMA bursts.
+fn read_range(backend: DiskBackend, offset: u64, mut dst: &mut [u8]) -> bool {
+    if dst.is_empty() {
+        return true;
+    }
+    let mut cur_off = offset;
+    let burst_cap = ahci::MAX_BURST_SECTORS * 512;
+    let mut bounce = vec![0u8; burst_cap];
+
+    while !dst.is_empty() {
+        let lba = cur_off / 512;
+        let in_sec = (cur_off % 512) as usize;
+        let total_needed = in_sec + dst.len();
+        let sectors = ((total_needed + 511) / 512).min(ahci::MAX_BURST_SECTORS);
+        let read_ok = match backend {
+            DiskBackend::Ahci(idx) => {
+                ahci::read_sectors(idx, lba, sectors, &mut bounce[..sectors * 512])
+            }
+            DiskBackend::AtaSlave => {
+                let mut sec = [0u8; 512];
+                let ok = ata::read_sector(lba as u32, &mut sec);
+                if ok {
+                    bounce[..512].copy_from_slice(&sec);
+                }
+                ok
+            }
+            DiskBackend::None => false,
+        };
+        if !read_ok {
+            return false;
+        }
+        let avail_bytes = match backend {
+            DiskBackend::Ahci(_) => sectors * 512 - in_sec,
+            _ => 512 - in_sec,
+        };
+        let take = dst.len().min(avail_bytes);
+        dst[..take].copy_from_slice(&bounce[in_sec..in_sec + take]);
+        dst = &mut dst[take..];
+        cur_off += take as u64;
+    }
+    true
 }
 
 fn detect_arnsfs_backend() -> Option<(DiskBackend, [u8; 512])> {
-    // 1. Check all discovered AHCI SATA drives first (read-only sector 0 check for ARNSFS01)
     for d in ahci::list_drives() {
         if d.is_atapi {
             continue;
@@ -71,137 +151,197 @@ fn detect_arnsfs_backend() -> Option<(DiskBackend, [u8; 512])> {
             return Some((DiskBackend::Ahci(d.index), sec0));
         }
     }
-
-    // 2. Fallback to legacy ATA PIO Primary Slave
     if ata::probe_slave() {
         let mut sec0 = [0u8; 512];
         if ata::read_sector(0, &mut sec0) && &sec0[0..8] == MAGIC {
             return Some((DiskBackend::AtaSlave, sec0));
         }
     }
-
     None
 }
 
-fn load_from_disk(fs: &mut BTreeMap<String, Vec<u8>>) -> bool {
+/// Fast lazy mount: scans ONLY file headers (name + 4-byte length) and skips over file payloads!
+/// Mounts a 2 GiB disk in milliseconds using ~0 MiB of RAM.
+fn load_from_disk(fs: &mut BTreeMap<String, FileBacking>) -> bool {
     let Some((backend, sec0)) = detect_arnsfs_backend() else {
         return false;
     };
 
     *BACKEND.lock() = backend;
 
-    let total_len = u32::from_le_bytes([sec0[8], sec0[9], sec0[10], sec0[11]]) as usize;
+    let total_len = u32::from_le_bytes([sec0[8], sec0[9], sec0[10], sec0[11]]) as u64;
     let file_count = u32::from_le_bytes([sec0[12], sec0[13], sec0[14], sec0[15]]) as usize;
 
-    if file_count == 0 || total_len < 16 || total_len > MAX_DISK_BYTES {
-        // Valid empty ArnsFS disk -> keep starter defaults and mark persistent
+    if file_count == 0 || total_len < 16 || total_len > MAX_DISK_BYTES as u64 {
         return true;
     }
 
-    // Stream directly from AHCI/ATA through a fixed 4 KiB stack buffer (0 giant `raw` Vec!)
-    struct DiskReader {
+    // Small 1-sector cache so consecutive tiny files don't re-read the same sector
+    struct HeaderReader {
         backend: DiskBackend,
-        total_sectors: usize,
-        next_lba: usize,
-        buf: Vec<u8>,
-        pos: usize,
-        len: usize,
-        bytes_read: usize,
-        total_len: usize,
+        cached_lba: u64,
+        sec: [u8; 512],
     }
 
-    impl DiskReader {
-        fn read_exact(&mut self, mut dst: &mut [u8]) -> bool {
-            if self.bytes_read + dst.len() > self.total_len {
-                return false;
-            }
+    impl HeaderReader {
+        fn read_at(&mut self, mut off: u64, mut dst: &mut [u8]) -> bool {
             while !dst.is_empty() {
-                if self.pos == self.len {
-                    if self.next_lba >= self.total_sectors {
+                let lba = off / 512;
+                let in_sec = (off % 512) as usize;
+                if lba != self.cached_lba {
+                    if !read_sec(self.backend, lba, &mut self.sec) {
                         return false;
                     }
-                    let rem = self.total_sectors - self.next_lba;
-                    match self.backend {
-                        DiskBackend::Ahci(idx) => {
-                            let chunk = rem.min(ahci::MAX_BURST_SECTORS);
-                            if !ahci::read_sectors(
-                                idx,
-                                self.next_lba as u64,
-                                chunk,
-                                &mut self.buf[..chunk * 512],
-                            ) {
-                                return false;
-                            }
-                            self.next_lba += chunk;
-                            self.pos = 0;
-                            self.len = chunk * 512;
-                        }
-                        _ => {
-                            let mut sec = [0u8; 512];
-                            if !read_sec(self.backend, self.next_lba as u32, &mut sec) {
-                                return false;
-                            }
-                            self.buf[..512].copy_from_slice(&sec);
-                            self.next_lba += 1;
-                            self.pos = 0;
-                            self.len = 512;
-                        }
-                    }
+                    self.cached_lba = lba;
                 }
-                let avail = self.len - self.pos;
-                let take = dst.len().min(avail);
-                dst[..take].copy_from_slice(&self.buf[self.pos..self.pos + take]);
-                self.pos += take;
-                self.bytes_read += take;
+                let take = dst.len().min(512 - in_sec);
+                dst[..take].copy_from_slice(&self.sec[in_sec..in_sec + take]);
                 dst = &mut dst[take..];
+                off += take as u64;
             }
             true
         }
     }
 
-    let total_sectors = (total_len + 511) / 512;
-    let mut reader = DiskReader {
+    let mut hr = HeaderReader {
         backend,
-        total_sectors,
-        next_lba: 1,
-        buf: vec![0u8; ahci::MAX_BURST_SECTORS * 512],
-        pos: 16,
-        len: 512,
-        bytes_read: 16,
-        total_len,
+        cached_lba: 0,
+        sec: sec0,
     };
-    reader.buf[..512].copy_from_slice(&sec0);
 
+    let mut cursor: u64 = 16;
     for _ in 0..file_count {
+        if cursor + 6 > total_len {
+            break;
+        }
+        let entry_offset = cursor;
         let mut nlen_b = [0u8; 2];
-        if !reader.read_exact(&mut nlen_b) {
+        if !hr.read_at(cursor, &mut nlen_b) {
             break;
         }
         let name_len = u16::from_le_bytes(nlen_b) as usize;
+        cursor += 2;
+        if cursor + name_len as u64 + 4 > total_len {
+            break;
+        }
         let mut name_buf = vec![0u8; name_len];
-        if !reader.read_exact(&mut name_buf) {
+        if !hr.read_at(cursor, &mut name_buf) {
             break;
         }
         let name = core::str::from_utf8(&name_buf).unwrap_or("").to_string();
+        cursor += name_len as u64;
 
         let mut dlen_b = [0u8; 4];
-        if !reader.read_exact(&mut dlen_b) {
+        if !hr.read_at(cursor, &mut dlen_b) {
             break;
         }
         let data_len = u32::from_le_bytes(dlen_b) as usize;
-        let mut data = vec![0u8; data_len];
-        if !reader.read_exact(&mut data) {
+        cursor += 4;
+
+        let data_offset = cursor;
+        if data_offset + data_len as u64 > total_len {
             break;
         }
         if !name.is_empty() {
-            fs.insert(name, data);
+            fs.insert(
+                name,
+                FileBacking::OnDisk {
+                    entry_offset,
+                    data_offset,
+                    len: data_len,
+                    disk_name_matches: true,
+                },
+            );
         }
+        // Seek straight past the payload without reading it into RAM!
+        cursor = data_offset + data_len as u64;
     }
 
     true
 }
 
-fn save_to_disk_locked(fs: &BTreeMap<String, Vec<u8>>) -> bool {
+/// Sector-aligned streaming disk writer starting at any arbitrary byte offset `start_off`.
+struct DiskWriter {
+    backend: DiskBackend,
+    buf: Vec<u8>,
+    cur_lba: u64,
+    pos: usize,
+}
+
+impl DiskWriter {
+    fn new(backend: DiskBackend, start_off: u64) -> Option<Self> {
+        let cap = ahci::MAX_BURST_SECTORS * 512;
+        let mut buf = vec![0u8; cap];
+        let cur_lba = start_off / 512;
+        let in_sec = (start_off % 512) as usize;
+        if in_sec > 0 {
+            let mut sec = [0u8; 512];
+            if !read_sec(backend, cur_lba, &mut sec) {
+                return None;
+            }
+            buf[..in_sec].copy_from_slice(&sec[..in_sec]);
+        }
+        Some(Self {
+            backend,
+            buf,
+            cur_lba,
+            pos: in_sec,
+        })
+    }
+
+    fn flush(&mut self) -> bool {
+        if self.pos == 0 {
+            return true;
+        }
+        let sectors = (self.pos + 511) / 512;
+        let pad_end = sectors * 512;
+        for b in &mut self.buf[self.pos..pad_end] {
+            *b = 0;
+        }
+        let ok = match self.backend {
+            DiskBackend::Ahci(idx) => {
+                ahci::write_sectors(idx, self.cur_lba, sectors, &self.buf[..pad_end])
+            }
+            _ => {
+                let mut all_ok = true;
+                for i in 0..sectors {
+                    let mut sec = [0u8; 512];
+                    sec.copy_from_slice(&self.buf[i * 512..(i + 1) * 512]);
+                    if !write_sec(self.backend, self.cur_lba + i as u64, &sec) {
+                        all_ok = false;
+                        break;
+                    }
+                }
+                all_ok
+            }
+        };
+        self.cur_lba += sectors as u64;
+        self.pos = 0;
+        ok
+    }
+
+    fn write_bytes(&mut self, mut src: &[u8]) -> bool {
+        let cap = self.buf.len();
+        while !src.is_empty() {
+            let space = cap - self.pos;
+            let take = src.len().min(space);
+            self.buf[self.pos..self.pos + take].copy_from_slice(&src[..take]);
+            self.pos += take;
+            src = &src[take..];
+            if self.pos == cap && !self.flush() {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+/// Incremental, zero-RAM-spike ArnsFS sync:
+/// 1. Skips the entire unchanged `OnDisk` prefix (0 disk writes for untouched videos/FLACs!).
+/// 2. Compacts shifted `OnDisk` entries leftwards using 448 KiB streaming bursts.
+/// 3. Appends new/modified `InRam` files at the end and converts them to `OnDisk` (freeing RAM!).
+/// 4. Atomically updates the 16-byte `ARNSFS01` header in sector 0.
+fn save_to_disk_locked(fs: &mut BTreeMap<String, FileBacking>) -> bool {
     if !is_persistent() {
         return false;
     }
@@ -210,113 +350,190 @@ fn save_to_disk_locked(fs: &BTreeMap<String, Vec<u8>>) -> bool {
         return false;
     }
 
-    // Pass 1: compute exact total_len and included file_count (0 heap allocation!)
-    let mut total_len: usize = 16;
+    // Partition entries into existing OnDisk (sorted by entry_offset ascending) and InRam
+    let mut on_disk: Vec<(String, u64, u64, usize, bool)> = Vec::new();
+    let mut in_ram: Vec<String> = Vec::new();
+    for (k, v) in fs.iter() {
+        match v {
+            FileBacking::OnDisk {
+                entry_offset,
+                data_offset,
+                len,
+                disk_name_matches,
+            } => on_disk.push((k.clone(), *entry_offset, *data_offset, *len, *disk_name_matches)),
+            FileBacking::InRam(_) => in_ram.push(k.clone()),
+        }
+    }
+    on_disk.sort_by_key(|e| e.1);
+
+    // 1. Skip the unchanged OnDisk prefix!
+    let mut cursor: u64 = 16;
+    let mut prefix_end = 0usize;
     let mut file_count: u32 = 0;
-    for (name, data) in fs.iter() {
+    while prefix_end < on_disk.len() {
+        let (ref name, entry_off, _, data_len, name_ok) = on_disk[prefix_end];
         let nlen = name.len().min(u16::MAX as usize);
-        let entry_len = 2 + nlen + 4 + data.len();
-        if total_len + entry_len > MAX_DISK_BYTES {
+        let entry_len = (2 + nlen + 4 + data_len) as u64;
+        if name_ok && entry_off == cursor && cursor + entry_len <= MAX_DISK_BYTES as u64 {
+            cursor += entry_len;
+            prefix_end += 1;
+            file_count += 1;
+        } else {
             break;
         }
-        total_len += entry_len;
-        file_count += 1;
     }
 
-    // Pass 2: stream directly to AHCI/ATA through a 64 KiB burst buffer (128 sectors/DMA!)
-    const CHUNK_CAP: usize = ahci::MAX_BURST_SECTORS * 512;
-    let mut chunk = vec![0u8; CHUNK_CAP];
-    let mut chunk_pos: usize = 0;
-    let mut lba: u32 = 0;
+    // Safety: if any renamed OnDisk file has a longer name that would shift its data forward over itself,
+    // materialize it into `in_ram` so it gets appended safely at the end.
+    let mut shifted_on_disk: Vec<(String, u64, usize)> = Vec::new();
+    let mut sim_cursor = cursor;
+    for (name, _, old_data_off, data_len, name_ok) in on_disk.iter().skip(prefix_end) {
+        let nlen = name.len().min(u16::MAX as usize);
+        let new_data_off = sim_cursor + 2 + nlen as u64 + 4;
+        if !name_ok && new_data_off > *old_data_off {
+            let mut tmp = vec![0u8; *data_len];
+            if read_range(backend, *old_data_off, &mut tmp) {
+                fs.insert(name.clone(), FileBacking::InRam(tmp));
+                in_ram.push(name.clone());
+            }
+        } else {
+            shifted_on_disk.push((name.clone(), *old_data_off, *data_len));
+            sim_cursor += (2 + nlen + 4 + *data_len) as u64;
+        }
+    }
 
-    let flush_chunk = |buf: &mut [u8], pos: &mut usize, cur_lba: &mut u32| -> bool {
-        if *pos == 0 {
-            return true;
-        }
-        let sectors = (*pos + 511) / 512;
-        for b in &mut buf[*pos..sectors * 512] {
-            *b = 0;
-        }
-        let ok = match backend {
-            DiskBackend::Ahci(idx) => {
-                ahci::write_sectors(idx, *cur_lba as u64, sectors, &buf[..sectors * 512])
-            }
-            _ => {
-                let mut all_ok = true;
-                for i in 0..sectors {
-                    let mut sec = [0u8; 512];
-                    sec.copy_from_slice(&buf[i * 512..(i + 1) * 512]);
-                    if !write_sec(backend, *cur_lba + i as u32, &sec) {
-                        all_ok = false;
-                        break;
-                    }
-                }
-                all_ok
-            }
+    // 2. Write remaining shifted OnDisk entries + all InRam entries starting at `cursor`
+    let mut updated_entries: Vec<(String, u64, u64, usize)> = Vec::new();
+    if !shifted_on_disk.is_empty() || !in_ram.is_empty() {
+        let Some(mut writer) = DiskWriter::new(backend, cursor) else {
+            return false;
         };
-        *cur_lba += sectors as u32;
-        *pos = 0;
-        ok
-    };
+        let mut copy_buf = vec![0u8; ahci::MAX_BURST_SECTORS * 512];
 
-    let push_bytes = |mut src: &[u8],
-                      buf: &mut [u8],
-                      pos: &mut usize,
-                      cur_lba: &mut u32|
-     -> bool {
-        while !src.is_empty() {
-            let space = CHUNK_CAP - *pos;
-            let take = src.len().min(space);
-            buf[*pos..*pos + take].copy_from_slice(&src[..take]);
-            *pos += take;
-            src = &src[take..];
-            if *pos == CHUNK_CAP && !flush_chunk(buf, pos, cur_lba) {
+        // Shifted OnDisk entries (guaranteed new_data_off <= old_data_off!)
+        for (name, old_data_off, data_len) in &shifted_on_disk {
+            let nb = name.as_bytes();
+            let nlen = nb.len().min(u16::MAX as usize);
+            let entry_len = (2 + nlen + 4 + *data_len) as u64;
+            if cursor + entry_len > MAX_DISK_BYTES as u64 {
+                break;
+            }
+            let new_entry_off = cursor;
+            let new_data_off = cursor + 2 + nlen as u64 + 4;
+            if !writer.write_bytes(&(nlen as u16).to_le_bytes())
+                || !writer.write_bytes(&nb[..nlen])
+                || !writer.write_bytes(&(*data_len as u32).to_le_bytes())
+            {
                 return false;
             }
+            let mut rem = *data_len;
+            let mut src_off = *old_data_off;
+            while rem > 0 {
+                let take = rem.min(copy_buf.len());
+                if !read_range(backend, src_off, &mut copy_buf[..take]) {
+                    return false;
+                }
+                if !writer.write_bytes(&copy_buf[..take]) {
+                    return false;
+                }
+                src_off += take as u64;
+                rem -= take;
+            }
+            updated_entries.push((name.clone(), new_entry_off, new_data_off, *data_len));
+            cursor += entry_len;
+            file_count += 1;
         }
-        true
-    };
 
-    if !push_bytes(MAGIC, &mut chunk, &mut chunk_pos, &mut lba)
-        || !push_bytes(&(total_len as u32).to_le_bytes(), &mut chunk, &mut chunk_pos, &mut lba)
-        || !push_bytes(&file_count.to_le_bytes(), &mut chunk, &mut chunk_pos, &mut lba)
-    {
+        // New / modified InRam entries
+        for name in &in_ram {
+            let Some(FileBacking::InRam(data)) = fs.get(name) else {
+                continue;
+            };
+            let nb = name.as_bytes();
+            let nlen = nb.len().min(u16::MAX as usize);
+            let data_len = data.len();
+            let entry_len = (2 + nlen + 4 + data_len) as u64;
+            if cursor + entry_len > MAX_DISK_BYTES as u64 {
+                break;
+            }
+            let new_entry_off = cursor;
+            let new_data_off = cursor + 2 + nlen as u64 + 4;
+            if !writer.write_bytes(&(nlen as u16).to_le_bytes())
+                || !writer.write_bytes(&nb[..nlen])
+                || !writer.write_bytes(&(data_len as u32).to_le_bytes())
+                || !writer.write_bytes(data)
+            {
+                return false;
+            }
+            updated_entries.push((name.clone(), new_entry_off, new_data_off, data_len));
+            cursor += entry_len;
+            file_count += 1;
+        }
+
+        if !writer.flush() {
+            return false;
+        }
+    }
+
+    // 3. Update 16-byte header at LBA 0 (preserving bytes 16..512 of sector 0!)
+    let mut sec0 = [0u8; 512];
+    if !read_sec(backend, 0, &mut sec0) {
+        return false;
+    }
+    sec0[0..8].copy_from_slice(MAGIC);
+    sec0[8..12].copy_from_slice(&(cursor as u32).to_le_bytes());
+    sec0[12..16].copy_from_slice(&file_count.to_le_bytes());
+    if !write_sec(backend, 0, &sec0) {
         return false;
     }
 
-    let mut written_files: u32 = 0;
-    for (name, data) in fs.iter() {
-        if written_files >= file_count {
-            break;
-        }
-        let nb = name.as_bytes();
-        let nlen = nb.len().min(u16::MAX as usize);
-        if !push_bytes(&(nlen as u16).to_le_bytes(), &mut chunk, &mut chunk_pos, &mut lba)
-            || !push_bytes(&nb[..nlen], &mut chunk, &mut chunk_pos, &mut lba)
-            || !push_bytes(&(data.len() as u32).to_le_bytes(), &mut chunk, &mut chunk_pos, &mut lba)
-            || !push_bytes(data, &mut chunk, &mut chunk_pos, &mut lba)
-        {
-            return false;
-        }
-        written_files += 1;
+    // 4. Convert written entries to OnDisk (immediately freeing their RAM!)
+    for (name, entry_offset, data_offset, len) in updated_entries {
+        fs.insert(
+            name,
+            FileBacking::OnDisk {
+                entry_offset,
+                data_offset,
+                len,
+                disk_name_matches: true,
+            },
+        );
     }
 
-    flush_chunk(&mut chunk, &mut chunk_pos, &mut lba)
+    DIRTY.store(false, Ordering::Relaxed);
+    true
 }
 
 pub fn init() {
     let mut fs = FS.lock();
+    if load_from_disk(&mut fs) {
+        PERSISTENT.store(true, Ordering::Relaxed);
+        // Only insert starter defaults if the disk is completely empty
+        if fs.is_empty() {
+            insert_defaults(&mut fs);
+        }
+    } else {
+        insert_defaults(&mut fs);
+    }
+}
+
+fn insert_defaults(fs: &mut BTreeMap<String, FileBacking>) {
     fs.insert(
         "readme.txt".to_string(),
-        b"Welcome to ArnsOS filesystem!\nCommands: ls, cat, write, append, touch, rm, edit, run, sync\nTry: run demo.as  or  cat script_doc.txt\n".to_vec(),
+        FileBacking::InRam(
+            b"Welcome to ArnsOS filesystem!\nCommands: ls, cat, write, append, touch, rm, edit, run, sync\nTry: run demo.as  or  cat script_doc.txt\n".to_vec(),
+        ),
     );
     fs.insert(
         "demo.as".to_string(),
-        b"# ArnsScript Demo!\nlet name = \"ArnsOS\"\nprint \"Hello from \" name \"!\"\n\nlet sum = 0\nfor i = 1 to 10\n    let sum = sum + i\nend\nprint \"Sum 1..10 = \" sum\n\nif sum == 55\n    print \"Math works! Playing chime...\"\n    beep 523 80\n    sleep 6\n    beep 659 80\n    sleep 6\n    beep 784 120\nend\n".to_vec(),
+        FileBacking::InRam(
+            b"# ArnsScript Demo!\nlet name = \"ArnsOS\"\nprint \"Hello from \" name \"!\"\n\nlet sum = 0\nfor i = 1 to 10\n    let sum = sum + i\nend\nprint \"Sum 1..10 = \" sum\n\nif sum == 55\n    print \"Math works! Playing chime...\"\n    beep 523 80\n    sleep 6\n    beep 659 80\n    sleep 6\n    beep 784 120\nend\n".to_vec(),
+        ),
     );
     fs.insert(
         "tax.as".to_string(),
-        b"input qty \"Qty: \"\n\
+        FileBacking::InRam(
+            b"input qty \"Qty: \"\n\
 input price \"Price: \"\n\n\
 let sousTotal = qty * price\n\
 print \"Sous-Total est: \" sousTotal \"!\"\n\
@@ -326,10 +543,12 @@ let total = sousTotal + (sousTotal * taux)\n\
 print \"Total est de: \" total \"!\"\n\n\
 print \"Math Check 1: \" qty \"*\" price \" = \" sousTotal\n\
 print \"Math Check 2: \" sousTotal \"+\" \"(\" sousTotal \"*\" taux \")\" \" = \" total \"!\"\n".to_vec(),
+        ),
     );
     fs.insert(
         "script_doc.txt".to_string(),
-        b"=== ArnsScript Reference (run <file.as>) ===\n\n\
+        FileBacking::InRam(
+            b"=== ArnsScript Reference (run <file.as>) ===\n\n\
 # Comments start with #\n\n\
 1. Variables (f64 & String):\n\
    let x = 42\n\
@@ -371,16 +590,22 @@ print \"Math Check 2: \" sousTotal \"+\" \"(\" sousTotal \"*\" taux \")\" \" = \
    read txt \"file.txt\"      - Read file into variable\n\
    write \"out.txt\" txt      - Write text to file\n\
    view \"img.jpg\"           - Open image in ArnsView HD\n".to_vec(),
+        ),
     );
+}
 
-    if load_from_disk(&mut fs) {
-        PERSISTENT.store(true, Ordering::Relaxed);
+/// Sync ArnsFS to disk only if there are unsaved changes in RAM (used by `autosave` service).
+pub fn sync_if_dirty() -> bool {
+    if !DIRTY.load(Ordering::Relaxed) {
+        return false;
     }
+    let mut fs = FS.lock();
+    save_to_disk_locked(&mut fs)
 }
 
 pub fn sync() -> bool {
-    let fs = FS.lock();
-    save_to_disk_locked(&fs)
+    let mut fs = FS.lock();
+    save_to_disk_locked(&mut fs)
 }
 
 #[inline]
@@ -410,38 +635,55 @@ pub fn disk_usage() -> (usize, usize, usize) {
     (used, MAX_DISK_BYTES, count)
 }
 
+/// Read a file on demand: returns RAM copy if modified, or streams directly from `arns_disk.img` via AHCI DMA!
 pub fn read(name: &str) -> Option<Vec<u8>> {
-    let fs = FS.lock();
-    fs.get(name).cloned()
+    let disk_loc: Option<(u64, usize)> = {
+        let fs = FS.lock();
+        match fs.get(name)? {
+            FileBacking::InRam(v) => return Some(v.clone()),
+            FileBacking::OnDisk { data_offset, len, .. } => Some((*data_offset, *len)),
+        }
+    };
+    let (offset, len) = disk_loc?;
+    let backend = *BACKEND.lock();
+    let mut buf = vec![0u8; len];
+    if read_range(backend, offset, &mut buf) {
+        Some(buf)
+    } else {
+        None
+    }
 }
 
 pub fn write(name: &str, data: &[u8]) {
     let mut fs = FS.lock();
-    fs.insert(name.to_string(), data.to_vec());
-    let _ = save_to_disk_locked(&fs);
+    fs.insert(name.to_string(), FileBacking::InRam(data.to_vec()));
+    let _ = save_to_disk_locked(&mut fs);
 }
 
 pub fn append(name: &str, data: &[u8]) {
-    let mut fs = FS.lock();
-    let entry = fs.entry(name.to_string()).or_default();
-    if !entry.is_empty() && !entry.ends_with(b"\n") {
-        entry.push(b'\n');
+    let mut existing = read(name).unwrap_or_default();
+    if !existing.is_empty() && !existing.ends_with(b"\n") {
+        existing.push(b'\n');
     }
-    entry.extend_from_slice(data);
-    let _ = save_to_disk_locked(&fs);
+    existing.extend_from_slice(data);
+    let mut fs = FS.lock();
+    fs.insert(name.to_string(), FileBacking::InRam(existing));
+    let _ = save_to_disk_locked(&mut fs);
 }
 
 pub fn touch(name: &str) {
     let mut fs = FS.lock();
-    fs.entry(name.to_string()).or_default();
-    let _ = save_to_disk_locked(&fs);
+    if !fs.contains_key(name) {
+        fs.insert(name.to_string(), FileBacking::InRam(Vec::new()));
+        let _ = save_to_disk_locked(&mut fs);
+    }
 }
 
 pub fn remove(name: &str) -> bool {
     let mut fs = FS.lock();
     let removed = fs.remove(name).is_some();
     if removed {
-        let _ = save_to_disk_locked(&fs);
+        let _ = save_to_disk_locked(&mut fs);
     }
     removed
 }
@@ -456,23 +698,28 @@ pub fn remove_many(names: &[String]) -> usize {
         }
     }
     if count > 0 {
-        let _ = save_to_disk_locked(&fs);
+        let _ = save_to_disk_locked(&mut fs);
     }
     count
 }
 
-/// Insert a file into RAM immediately without blocking on a full AHCI disk flush.
-/// Caller should call `ramfs::sync()` when a batch/session finishes.
+/// Insert a file into RAM immediately without blocking on a disk flush.
+/// `autosave` automatically flushes 3s after the last write.
 pub fn write_nosync(name: &str, data: Vec<u8>) {
     let mut fs = FS.lock();
-    fs.insert(name.to_string(), data);
+    fs.insert(name.to_string(), FileBacking::InRam(data));
+    mark_dirty();
 }
 
-/// Zero-copy rename inside RAM without blocking on disk flush.
+/// Rename a file in RAM without blocking on disk flush.
 pub fn rename_nosync(old: &str, new: &str) -> bool {
     let mut fs = FS.lock();
-    if let Some(data) = fs.remove(old) {
-        fs.insert(new.to_string(), data);
+    if let Some(mut entry) = fs.remove(old) {
+        if let FileBacking::OnDisk { ref mut disk_name_matches, .. } = entry {
+            *disk_name_matches = false;
+        }
+        fs.insert(new.to_string(), entry);
+        mark_dirty();
         true
     } else {
         false
@@ -480,7 +727,6 @@ pub fn rename_nosync(old: &str, new: &str) -> bool {
 }
 
 /// Resolve an ArnsFS path relative to `cwd` (empty string `""` = root `/`).
-/// Returns a normalized path with no leading or trailing slashes (e.g. `"photos/img.jpg"` or `""`).
 pub fn normalize_path(cwd: &str, input: &str) -> String {
     let raw = if input.starts_with('/') {
         input.to_string()
@@ -522,10 +768,10 @@ pub fn mkdir(path: &str) -> bool {
     let marker = alloc::format!("{}/.dir", clean);
     let mut fs = FS.lock();
     if fs.contains_key(clean) {
-        return false; // A regular file with this exact name exists
+        return false;
     }
-    fs.entry(marker).or_default();
-    let _ = save_to_disk_locked(&fs);
+    fs.entry(marker).or_insert_with(|| FileBacking::InRam(Vec::new()));
+    let _ = save_to_disk_locked(&mut fs);
     true
 }
 
@@ -551,7 +797,7 @@ pub fn rmdir(path: &str) -> Result<(), &'static str> {
         return Err("Directory not found.");
     }
     fs.remove(&marker);
-    let _ = save_to_disk_locked(&fs);
+    let _ = save_to_disk_locked(&mut fs);
     Ok(())
 }
 
@@ -601,12 +847,14 @@ pub fn mv(src: &str, dst: &str) -> bool {
         return false;
     }
     let mut fs = FS.lock();
-    if let Some(data) = fs.remove(s) {
-        fs.insert(d.to_string(), data);
-        let _ = save_to_disk_locked(&fs);
+    if let Some(mut entry) = fs.remove(s) {
+        if let FileBacking::OnDisk { ref mut disk_name_matches, .. } = entry {
+            *disk_name_matches = false;
+        }
+        fs.insert(d.to_string(), entry);
+        let _ = save_to_disk_locked(&mut fs);
         return true;
     }
-    // Check if moving a directory
     let s_pref = alloc::format!("{}/", s);
     let keys: Vec<String> = fs
         .keys()
@@ -617,13 +865,16 @@ pub fn mv(src: &str, dst: &str) -> bool {
         return false;
     }
     for k in keys {
-        if let Some(val) = fs.remove(&k) {
+        if let Some(mut val) = fs.remove(&k) {
+            if let FileBacking::OnDisk { ref mut disk_name_matches, .. } = val {
+                *disk_name_matches = false;
+            }
             let suffix = &k[s_pref.len()..];
             let new_k = alloc::format!("{}/{}", d, suffix);
             fs.insert(new_k, val);
         }
     }
-    let _ = save_to_disk_locked(&fs);
+    let _ = save_to_disk_locked(&mut fs);
     true
 }
 
@@ -635,13 +886,16 @@ pub fn mv_many(pairs: &[(String, String)]) -> usize {
         if s == d {
             continue;
         }
-        if let Some(data) = fs.remove(s) {
-            fs.insert(d.clone(), data);
+        if let Some(mut entry) = fs.remove(s) {
+            if let FileBacking::OnDisk { ref mut disk_name_matches, .. } = entry {
+                *disk_name_matches = false;
+            }
+            fs.insert(d.clone(), entry);
             moved += 1;
         }
     }
     if moved > 0 {
-        let _ = save_to_disk_locked(&fs);
+        let _ = save_to_disk_locked(&mut fs);
     }
     moved
 }

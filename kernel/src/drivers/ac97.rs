@@ -176,6 +176,10 @@ impl Ac97Device {
             }
             // Clear status bits
             self.bm_write_u16(0x16, 0x1C);
+            // Zero all 32 DMA ring buffers so no stale audio ever crackles on start/stop
+            for i in 0..BDL_ENTRIES {
+                core::slice::from_raw_parts_mut(self.buf_virt[i], BUF_SAMPLES).fill(0);
+            }
             // Set BDL base address
             self.bm_write_u32(0x10, self.bdl_phys);
         }
@@ -631,6 +635,25 @@ pub fn play_mp3(data: &[u8]) -> Result<(), &'static str> {
 
 // --- Non-blocking Background Audio Player (fed at 60 Hz from hlt_loop) ---
 
+const MAX_SYNTH_VOICES: usize = 8;
+
+#[derive(Clone, Copy)]
+struct SynthVoice {
+    freq: u32,
+    phase: u32,
+    env: i32,   // 0..=4096 smooth attack/release envelope (zero clicks!)
+    held: bool,
+}
+
+impl SynthVoice {
+    const EMPTY: Self = Self {
+        freq: 0,
+        phase: 0,
+        env: 0,
+        held: false,
+    };
+}
+
 enum BgTrack {
     Pcm {
         samples: Vec<i16>,
@@ -641,10 +664,11 @@ enum BgTrack {
         pos: usize,
         decoder: nanomp3::Decoder,
         pending: Vec<i16>,
+        discard_frames: u8,
+        fade_in_pos: usize,
     },
     Synth {
-        freq: u32,
-        phase: u32,
+        voices: [SynthVoice; MAX_SYNTH_VOICES],
         waveform: u8, // 0 = Piano (warm harmonics), 1 = Sine, 2 = Saw
     },
 }
@@ -665,8 +689,27 @@ pub fn now_playing() -> Option<String> {
 pub fn stop() {
     *BG_PLAYER.lock() = None;
     if let Some(ac97) = AC97.lock().as_mut() {
+        for i in 0..BDL_ENTRIES {
+            ac97.buf_slice_mut(i).fill(0);
+        }
         ac97.stop_dma();
     }
+}
+
+/// Apply a short 4 ms (192-frame) fade-in & fade-out + silent tail to prevent DC click/crackle.
+fn smooth_pcm_edges(samples: &mut Vec<i16>) {
+    let frames = samples.len() / 2;
+    let ramp = 192usize.min(frames / 2);
+    for i in 0..ramp {
+        let g = (i * 256) / ramp.max(1);
+        samples[i * 2] = ((samples[i * 2] as i32 * g as i32) >> 8) as i16;
+        samples[i * 2 + 1] = ((samples[i * 2 + 1] as i32 * g as i32) >> 8) as i16;
+        let j = frames - 1 - i;
+        samples[j * 2] = ((samples[j * 2] as i32 * g as i32) >> 8) as i16;
+        samples[j * 2 + 1] = ((samples[j * 2 + 1] as i32 * g as i32) >> 8) as i16;
+    }
+    // 1 silent DMA buffer tail so hardware drains cleanly to 0 without looping noise
+    samples.resize(samples.len() + BUF_SAMPLES, 0);
 }
 
 /// Start playing a WAV file in the background (returns immediately to the shell!).
@@ -771,6 +814,8 @@ fn start_wav_bg_opts(name: &str, data: &[u8], quiet: bool) -> Result<(), &'stati
         }
     }
 
+    smooth_pcm_edges(&mut out);
+
     if let Some(ac97) = AC97.lock().as_mut() {
         ac97.reset_pcm_out();
     }
@@ -793,7 +838,8 @@ pub fn start_aaz_bg(name: &str, data: &[u8]) -> Result<(), &'static str> {
     if !is_present() {
         return Err("No AC'97 16-bit audio device detected.");
     }
-    let (sr, ch, frames, out) = crate::arnsaaz::decode_aaz_to_48k(data)?;
+    let (sr, ch, frames, mut out) = crate::arnsaaz::decode_aaz_to_48k(data)?;
+    smooth_pcm_edges(&mut out);
     let dur_ms = (frames as u64 * 1000) / (sr as u64);
     println!(
         "Playing AAZ1 in background: {} ({} Hz, {} ch, {}.{:01}s, 4-bit ADPCM) — 'audio stop' to stop.",
@@ -1167,6 +1213,8 @@ fn start_mp3_bg_opts(name: &str, data: Vec<u8>, quiet: bool) -> Result<(), &'sta
             pos: 0,
             decoder: nanomp3::Decoder::new(),
             pending: Vec::with_capacity(BUF_SAMPLES * 2),
+            discard_frames: if quiet { 2 } else { 0 },
+            fade_in_pos: 0,
         },
         next_idx: 0,
         started: false,
@@ -1176,41 +1224,86 @@ fn start_mp3_bg_opts(name: &str, data: Vec<u8>, quiet: bool) -> Result<(), &'sta
 }
 
 /// Start a continuous real-time 16-bit stereo synth note (used by `piano`).
-pub fn start_synth_note(freq: u32, waveform: u8) {
-    if !is_present() || freq < 20 {
+/// Start or update an 8-voice polyphonic real-time 16-bit synth stream (zero click on press/release!).
+pub fn set_synth_voices(freqs: &[u32], waveform: u8) {
+    if !is_present() {
         return;
     }
-    // If already running a synth, just update freq/waveform seamlessly (zero click!)
     {
         let mut guard = BG_PLAYER.lock();
         if let Some(p) = guard.as_mut() {
             if let BgTrack::Synth {
-                freq: ref mut f,
-                waveform: ref mut w,
-                ..
-            } = p.track
+                voices,
+                waveform: w,
+            } = &mut p.track
             {
-                *f = freq;
                 *w = waveform;
+                // Release voices no longer in `freqs`
+                for v in voices.iter_mut() {
+                    if v.held && !freqs.contains(&v.freq) {
+                        v.held = false;
+                    }
+                }
+                // Hold or allocate voices for every requested frequency
+                for &f in freqs.iter().take(MAX_SYNTH_VOICES) {
+                    if f < 20 {
+                        continue;
+                    }
+                    if let Some(v) = voices.iter_mut().find(|v| v.freq == f && (v.held || v.env > 0)) {
+                        v.held = true;
+                        continue;
+                    }
+                    let slot = voices
+                        .iter()
+                        .enumerate()
+                        .min_by_key(|(_, v)| (v.held as i32, v.env))
+                        .map(|(i, _)| i)
+                        .unwrap_or(0);
+                    voices[slot] = SynthVoice {
+                        freq: f,
+                        phase: 0,
+                        env: 0,
+                        held: true,
+                    };
+                }
                 return;
             }
         }
+    }
+
+    if freqs.is_empty() {
+        return;
     }
     stop();
     if let Some(ac97) = AC97.lock().as_mut() {
         ac97.reset_pcm_out();
     }
+    let mut voices = [SynthVoice::EMPTY; MAX_SYNTH_VOICES];
+    for (i, &f) in freqs.iter().take(MAX_SYNTH_VOICES).enumerate() {
+        if f >= 20 {
+            voices[i] = SynthVoice {
+                freq: f,
+                phase: 0,
+                env: 0,
+                held: true,
+            };
+        }
+    }
     *BG_PLAYER.lock() = Some(BgPlayer {
-        name: String::from("16-bit Synth"),
-        track: BgTrack::Synth {
-            freq,
-            phase: 0,
-            waveform,
-        },
+        name: String::from("16-bit PolySynth"),
+        track: BgTrack::Synth { voices, waveform },
         next_idx: 0,
         started: false,
     });
     poll();
+}
+
+pub fn start_synth_note(freq: u32, waveform: u8) {
+    if freq < 20 {
+        set_synth_voices(&[], waveform);
+    } else {
+        set_synth_voices(&[freq], waveform);
+    }
 }
 
 /// Non-blocking 60 Hz background feeder called from `hlt_loop()`.
@@ -1263,6 +1356,8 @@ pub fn poll() {
                 pos,
                 decoder,
                 pending,
+                discard_frames,
+                fade_in_pos,
             } => {
                 let mut pcm_f32 = [0.0f32; nanomp3::MAX_SAMPLES_PER_FRAME];
                 while pending.len() < BUF_SAMPLES && *pos < data.len() {
@@ -1275,6 +1370,10 @@ pub fn poll() {
                     let Some(info) = info else {
                         continue;
                     };
+                    if *discard_frames > 0 {
+                        *discard_frames -= 1;
+                        continue;
+                    }
                     let sr = info.sample_rate;
                     let ch: usize = match info.channels {
                         nanomp3::Channels::Mono => 1,
@@ -1287,13 +1386,23 @@ pub fn poll() {
                     let dst_frames = ((src_frames as u64 * SAMPLE_RATE as u64) / sr as u64) as usize;
                     for di in 0..dst_frames {
                         let si = (((di as u64 * sr as u64) / SAMPLE_RATE as u64) as usize).min(src_frames - 1);
-                        if ch == 2 {
-                            pending.push((pcm_f32[si * 2].clamp(-1.0, 1.0) * 32767.0) as i16);
-                            pending.push((pcm_f32[si * 2 + 1].clamp(-1.0, 1.0) * 32767.0) as i16);
+                        let gain = if *fade_in_pos < 512 {
+                            let g = *fade_in_pos as i32;
+                            *fade_in_pos += 1;
+                            g
                         } else {
-                            let s = (pcm_f32[si].clamp(-1.0, 1.0) * 32767.0) as i16;
-                            pending.push(s);
-                            pending.push(s);
+                            512
+                        };
+                        if ch == 2 {
+                            let l = (pcm_f32[si * 2].clamp(-1.0, 1.0) * 32767.0) as i32;
+                            let r = (pcm_f32[si * 2 + 1].clamp(-1.0, 1.0) * 32767.0) as i32;
+                            pending.push(((l * gain) >> 9) as i16);
+                            pending.push(((r * gain) >> 9) as i16);
+                        } else {
+                            let s = (pcm_f32[si].clamp(-1.0, 1.0) * 32767.0) as i32;
+                            let sv = ((s * gain) >> 9) as i16;
+                            pending.push(sv);
+                            pending.push(sv);
                         }
                     }
                 }
@@ -1312,11 +1421,7 @@ pub fn poll() {
                 pending.drain(..count);
                 player.next_idx = (player.next_idx + 1) % BDL_ENTRIES;
             }
-            BgTrack::Synth {
-                freq,
-                phase,
-                waveform,
-            } => {
+            BgTrack::Synth { voices, waveform } => {
                 // Keep only 3 buffers (~64ms) ahead for snappy real-time piano latency
                 if player.started {
                     let civ = ac97.current_index();
@@ -1325,27 +1430,53 @@ pub fn poll() {
                         break;
                     }
                 }
-                let step = ((*freq as u64 * (1u64 << 32)) / SAMPLE_RATE as u64) as u32;
                 let wf = *waveform;
+                let mut steps = [0u32; MAX_SYNTH_VOICES];
+                for vi in 0..MAX_SYNTH_VOICES {
+                    if voices[vi].freq >= 20 {
+                        steps[vi] = ((voices[vi].freq as u64 * (1u64 << 32)) / SAMPLE_RATE as u64) as u32;
+                    }
+                }
                 {
                     let dst = ac97.buf_slice_mut(player.next_idx);
                     for f in 0..(BUF_SAMPLES / 2) {
-                        let p = *phase;
-                        let s = match wf {
-                            1 => sin_q15(p),
-                            2 => ((p >> 16) as i16 as i32) / 2,
-                            _ => {
-                                // Warm electric piano: fundamental + 2nd + 3rd harmonic
-                                let h1 = sin_q15(p);
-                                let h2 = sin_q15(p.wrapping_mul(2)) >> 2;
-                                let h3 = sin_q15(p.wrapping_mul(3)) >> 4;
-                                (h1 * 3 / 5) + (h2 * 3 / 5) + h3
+                        let mut mix_l = 0i32;
+                        let mut mix_r = 0i32;
+                        for vi in 0..MAX_SYNTH_VOICES {
+                            let v = &mut voices[vi];
+                            if v.held {
+                                // Smooth ~8ms attack (4096 / 340 ~= 12 per sample)
+                                v.env = (v.env + 12).min(4096);
+                            } else if v.env > 0 {
+                                // Smooth ~28ms release (zero pop/crackle on key-up!)
+                                v.env = (v.env - 3).max(0);
+                            } else {
+                                continue;
                             }
-                        };
-                        *phase = p.wrapping_add(step);
-                        let sample = (s / 2).clamp(-32767, 32767) as i16;
-                        dst[f * 2] = sample;
-                        dst[f * 2 + 1] = sample;
+                            let p = v.phase;
+                            let s = match wf {
+                                1 => sin_q15(p),
+                                2 => ((p >> 16) as i16 as i32) / 2,
+                                _ => {
+                                    // Warm electric piano: fundamental + 2nd + 3rd harmonic
+                                    let h1 = sin_q15(p);
+                                    let h2 = sin_q15(p.wrapping_mul(2)) >> 2;
+                                    let h3 = sin_q15(p.wrapping_mul(3)) >> 4;
+                                    (h1 * 3 / 5) + (h2 * 3 / 5) + h3
+                                }
+                            };
+                            v.phase = p.wrapping_add(steps[vi]);
+                            let vs = (s * v.env) >> 14; // scaled cleanly for 8-voice headroom
+                            if (vi & 1) == 0 {
+                                mix_l += (vs * 230) >> 8;
+                                mix_r += (vs * 185) >> 8;
+                            } else {
+                                mix_l += (vs * 185) >> 8;
+                                mix_r += (vs * 230) >> 8;
+                            }
+                        }
+                        dst[f * 2] = mix_l.clamp(-32767, 32767) as i16;
+                        dst[f * 2 + 1] = mix_r.clamp(-32767, 32767) as i16;
                     }
                 }
                 ac97.commit_buffer(player.next_idx);
@@ -1365,7 +1496,9 @@ pub fn poll() {
     }
 
     if finished {
-        ac97.buf_slice_mut(player.next_idx).fill(0);
+        for k in 0..4 {
+            ac97.buf_slice_mut((player.next_idx + k) % BDL_ENTRIES).fill(0);
+        }
         let last_valid = (player.next_idx + BDL_ENTRIES - 1) % BDL_ENTRIES;
         if ac97.is_drain_done(last_valid) {
             ac97.stop_dma();
@@ -1523,11 +1656,89 @@ pub fn play_boot_chime_bg() {
         out.push(acc_r.clamp(-32767, 32767) as i16);
     }
 
+    smooth_pcm_edges(&mut out);
+
     if let Some(ac97) = AC97.lock().as_mut() {
         ac97.reset_pcm_out();
     }
     *BG_PLAYER.lock() = Some(BgPlayer {
         name: String::from("boot_chime"),
+        track: BgTrack::Pcm {
+            samples: out,
+            offset: 0,
+        },
+        next_idx: 0,
+        started: false,
+    });
+    poll();
+}
+
+/// Play a short, non-blocking 16-bit 48 kHz stereo synthesized SFX (with pitch sweep).
+/// `wave`: 0 = Sine chime, 1 = Retro square, 2 = Saw/laser, 3 = Explosion/noise.
+/// Automatically falls back to PC Speaker if no AC'97/HDA hardware is present.
+pub fn play_sfx(freq_start: u32, freq_end: u32, dur_ms: u32, wave: u8) {
+    if crate::sound::is_muted() {
+        return;
+    }
+    let dur_ms = dur_ms.clamp(15, 600);
+    if !is_present() {
+        crate::sound::play_tone(freq_start.clamp(80, 4000), dur_ms.min(160));
+        return;
+    }
+    let frames = ((SAMPLE_RATE as u64 * dur_ms as u64) / 1000) as usize;
+    if frames == 0 {
+        return;
+    }
+    let mut out = Vec::with_capacity(frames * 2);
+    let mut phase = 0u32;
+    let mut lfsr: u32 = 0xACE1_1337 ^ (freq_start.wrapping_mul(2654435761));
+    let f0 = freq_start.clamp(40, 8000) as i64;
+    let f1 = freq_end.clamp(40, 8000) as i64;
+    let attack = (frames / 18).max(48).min(frames);
+
+    for i in 0..frames {
+        let freq = (f0 + ((f1 - f0) * i as i64) / frames as i64).max(40) as u64;
+        let step = ((freq * (1u64 << 32)) / SAMPLE_RATE as u64) as u32;
+        phase = phase.wrapping_add(step);
+
+        let raw: i32 = match wave {
+            0 => sin_q15(phase) + (sin_q15(phase.wrapping_mul(2)) >> 3),
+            1 => {
+                if (phase >> 31) == 0 {
+                    18000
+                } else {
+                    -18000
+                }
+            }
+            2 => ((phase >> 16) as i32) - 32768,
+            _ => {
+                let bit = ((lfsr >> 0) ^ (lfsr >> 2) ^ (lfsr >> 3) ^ (lfsr >> 5)) & 1;
+                lfsr = (lfsr >> 1) | (bit << 31);
+                let noise = ((lfsr & 0xFFFF) as i32) - 32768;
+                (noise >> 1) + (sin_q15(phase) >> 1)
+            }
+        };
+
+        let env = if i < attack {
+            ((i * 256) / attack) as i32
+        } else {
+            let rem = frames - i;
+            let t = ((rem * 256) / (frames - attack).max(1)) as i32;
+            (t * t) >> 8
+        };
+
+        let sample = (((raw * env) >> 9) * 180 / 256).clamp(-32767, 32767) as i16;
+        out.push(sample);
+        out.push(sample);
+    }
+
+    smooth_pcm_edges(&mut out);
+
+    if let Some(ac97) = AC97.lock().as_mut() {
+        ac97.reset_pcm_out();
+    }
+    *BG_PLAYER.lock() = Some(BgPlayer {
+        name: String::from("sfx"),
         track: BgTrack::Pcm {
             samples: out,
             offset: 0,

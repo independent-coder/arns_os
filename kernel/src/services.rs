@@ -78,13 +78,16 @@ pub fn poll() {
         }
     }
 
-    // 3. Periodic ArnsFS disk sync (every 60 seconds)
-    if mgr.autosave_running {
+    // 3. Debounced ArnsFS autosave: flush 3s after the last write (or every 60s max while dirty)
+    if mgr.autosave_running && ramfs::is_dirty() {
         let now = interrupts::ticks();
-        if now.wrapping_sub(mgr.autosave_last_sync_tick) >= interrupts::TIMER_HZ * 60 {
+        let idle_ticks = now.wrapping_sub(ramfs::last_dirty_tick());
+        let since_sync = now.wrapping_sub(mgr.autosave_last_sync_tick);
+        if idle_ticks >= interrupts::TIMER_HZ * 3 || since_sync >= interrupts::TIMER_HZ * 60 {
             mgr.autosave_last_sync_tick = now;
-            ramfs::sync();
-            mgr.autosave_syncs += 1;
+            if ramfs::sync_if_dirty() {
+                mgr.autosave_syncs += 1;
+            }
         }
     }
 }
