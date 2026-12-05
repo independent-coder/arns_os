@@ -1,4 +1,4 @@
-# ArnsOS v0.6.3
+# ArnsOS v0.7.0
 
 A freestanding 64-bit (`x86_64`) operating system written **100% in Rust**, booting on both **QEMU** and **real bare-metal hardware** via `bootloader 0.11` with a **100% native 32-bit HD double-buffered framebuffer**.
 
@@ -11,9 +11,9 @@ A freestanding 64-bit (`x86_64`) operating system written **100% in Rust**, boot
   - **100% native 24/32-bit RGB/BGR HD linear framebuffer** (`kernel/src/drivers/fb.rs`) with **PAT Write-Combining (WC)** on VRAM, `u32`-aligned RAM double-buffering (zero flicker), and automatic max-resolution detection
   - **256 MiB kernel heap** (`linked_list_allocator`) + **4-level Paging MMIO mapper & physical DMA frame allocator** (`kernel/src/memory.rs`)
   - **16-bit 48 kHz Stereo Audio (Intel HDA + Intel AC'97 DMA)** (`kernel/src/drivers/hda.rs`, `kernel/src/drivers/ac97.rs`) + **PC Speaker** (`sound.rs`): non-blocking background playback (`play`, `audio stop|vol|demo`), **WAV**, streaming pure-Rust **MP3** (`nanomp3`), and custom **`AAZ1` (ArnsAudioZip 4:1 IMA-ADPCM)** codec (`aaz`)
-  - **Cooperative Service Manager** (`kernel/src/services.rs`, `service list|start|stop|restart|status`): run `httpd`, `netd`, and `autosave` in the background while using the shell or `ArnsWM 2.0`
-  - **PCI Bus Scanner** (`kernel/src/drivers/pci.rs`, `lspci`) + **100% Rust AHCI SATA DMA driver** (`kernel/src/drivers/ahci.rs`, `lsblk`) with `IDENTIFY DEVICE` & 4 KiB burst LBA48 `READ/WRITE_DMA_EXT`
-  - **Custom Networking Stack + TLS 1.3 + Web Server** (`kernel/src/drivers/e1000.rs`, `kernel/src/drivers/rtl8168.rs`, `kernel/src/net/`): Intel e1000 & Realtek RTL8168/8111 Gigabit DMA drivers, Ethernet II, ARP, IPv4, ICMP (`ping`), UDP/DNS (`nslookup`), **DHCP** (`dhcp`), **TCP + HTTP/HTTPS (TLS 1.3 `AES-128-GCM-SHA256`)** (`curl`, `speedtest`), and built-in **HTTP Web Server** (`httpd`, accessible from host browser at `http://localhost:8080`)
+  - **Cooperative Service Manager** (`kernel/src/services.rs`, `service list|start|stop|restart|status`): run `httpd`, `ftpd`, `sshd`, `netd`, and `autosave` in the background while using the shell or `ArnsWM 2.0`
+  - **PCI Bus Scanner** (`kernel/src/drivers/pci.rs`, `lspci`) + **100% Rust AHCI SATA DMA driver** (`kernel/src/drivers/ahci.rs`, `lsblk`) + **USB 2.0 EHCI Host Controller & Mass Storage (BOT + SCSI)** (`kernel/src/drivers/usb.rs`, `lsusb`): BIOS-to-OS handoff (`USBLEGSUP`), hot-rescan (`lsusb rescan`), verified on real USB flash drives on bare-metal hardware
+  - **Custom Networking Stack + TLS 1.3 + HTTP / FTP / SSH-2 Servers** (`kernel/src/drivers/e1000.rs`, `kernel/src/drivers/rtl8168.rs`, `kernel/src/net/`): Intel e1000 & Realtek RTL8168/8111 Gigabit DMA drivers, Ethernet II, ARP, IPv4, ICMP (`ping`), UDP/DNS (`nslookup`), **DHCP** (`dhcp`), **TCP + HTTP/HTTPS (TLS 1.3 `AES-128-GCM-SHA256`)** (`curl`, `speedtest`), **HTTP Web Server** (`httpd`, `http://localhost:8080`), **RFC 959 FTP Server** (`ftpd`, `localhost:2121`, PASV/EPSV, WinSCP/FileZilla verified with multi-megabyte transfers), and **Pure-Rust SSH-2 Server** (`sshd`, `ssh -p 2222 arns@localhost`, `ecdh-sha2-nistp256` + `ecdsa-sha2-nistp256` + `aes128-ctr` + `hmac-sha2-256`, interactive PTY shell & `exec`)
   - **8259 PIC + PIT (60 Hz)** with hardware IRQ masking & lock-free PS/2 keyboard scancode ring-buffer
   - **PS/2 Mouse driver (IRQ 12)** + **CMOS Real-Time Clock (RTC)** + **PC Speaker audio**
   - **Psychedelic animated Kernel Panic BSOD** with glitch/plasma animation, 5-note synth alarm, clean filename reporting, and `R` to reboot
@@ -23,7 +23,7 @@ A freestanding 64-bit (`x86_64`) operating system written **100% in Rust**, boot
   - Native HD console with **`scale <1|1.5|2>`** (defaults to `1.5`: `106×40` in 720p)
   - Dynamic command history (`ArrowUp`/`ArrowDown`, `history`), `Tab` auto-completion, `$VAR` environment variables (`set`, `unset`, `env`), and **`fetch`** (Neofetch-style system info)
   - **Persistent 128 MiB AHCI SATA DMA / ATA PIO Disk (`ArnsFS`)**: auto-synced 128 MiB `arns_disk.img` under QEMU ICH9-AHCI (`ls`, `df`, `cat`, `touch`, `write`, `append`, `rm`, `mkfile`, `sync`, protected by `ARNSFS01` magic check on bare-metal) + Windows host CLI **`arnsfs`** (`cargo run --bin arnsfs -- ls|cat|put|get|rm`, extracts to `exports/`)
-  - **FAT32 Read/Write Filesystem (`fat32`)** (`kernel/src/fs/fat32.rs`): full MBR/GPT + Long File Names (LFN) support over AHCI SATA & ATA (`fat32 info|rescan|mount|ls|cat|write|mkdir|rm|import|export`) with automatic 64 MiB `fat32_disk.img` on `ahci.1` in QEMU
+  - **FAT32 Read/Write Filesystem & Intuitive VFS Navigation (`cd /usb`, `cd /fat`)** (`kernel/src/fs/fat32.rs`): full MBR/GPT + Long File Names (LFN) over USB 2.0 EHCI, AHCI SATA & ATA (`cd`, `pwd`, `ls`, `cat`, `write`, `mkdir`, `rm`, `view`, `play`, `Tab` autocomplete, plus `fat32` admin CLI) with automatic 64 MiB `fat32_disk.img` on QEMU USB EHCI
   - **ArnsZip (`.az`)**: custom LZ77+RLE lossless compression with CRC32 verification (`zip` / `unzip`)
   - **ArnsScript (`run <file.as>`)**: built-in interpreted programming language with `f64` decimals & strings, `\n`/`\t` escapes, `input`, `rand(min, max)`, `if/else`, `for`, `while`, `fn/call`, `beep`, `sleep` — see [ARNSSCRIPT.md](ARNSSCRIPT.md)
   - **ArnsEdit (`edit <file>`)**: full-screen HD text editor with `.as` syntax highlighting, **`F5` Save & Run** mini-IDE workflow, live RTC clock, and unsaved-changes confirmation on `Esc`
@@ -33,7 +33,7 @@ A freestanding 64-bit (`x86_64`) operating system written **100% in Rust**, boot
   - **`raster`** (`ArnsRasterPlayground`): Windows GDI-style 60 FPS raster effects (`BitBlt`, `PatBlt`, `StretchBlt` with `SRCCOPY`, `SRCINVERT`/XOR, `SRCAND`, `SRCPAINT`/OR, `NOTSRCCOPY`, `DSTINVERT`) — also exposed in **ArnsScript** (`bitblt`, `patblt`, `stretchblt`)
   - **`browse [url]`** (`ArnsWeb`): native HD graphical HTML/HTTPS web browser with clickable links, address bar, history navigation, inline image thumbnails, and `arns://home` portal
   - **`paint [file]`** (`ArnsPaint`): HD pixel-art editor with 16 colors, **`.iaz` (Image ArnsZip)** lossless save (`F2`) and **Windows 24-bit `.bmp`** export (`F3`)
-  - **`view <file>`** (`ArnsView`): HD image viewer supporting **PNG**, **JPEG**, **BMP**, **IAZ**, and **PPM** with `←`/`→` gallery navigation, zoom/pan, and Fit / 1:1 toggle
+  - **`view [-no_limit] <file>`** (`ArnsView`): HD image viewer supporting **PNG**, **JPEG**, **BMP**, **IAZ**, and **PPM** with `←`/`→` gallery navigation (ArnsFS & USB/FAT32), zoom/pan, Fit / 1:1 toggle, and `-no_limit` / `-f` dimension bypass
   - **`getexif <file>`** (`ArnsExif`): deep metadata inspector for **JPEG** (EXIF/TIFF/GPS/JFIF), **PNG**, **BMP**, **IAZ**, **WAV** (`LIST/INFO`), **MP3** (ID3v2/ID3v1), and **AAZ1**
   - **`mandel`**: interactive HD Mandelbrot fractal explorer with **128-bit Q4.60** fast mode (`2^50×`) and **Extreme 256-bit Q8.248** mode (`E`, up to `2^230×` zoom, up to `16,384` iterations), 3 RGB palettes, and XOR crosshair cursor
   - **`sand`**: HD Falling Sand physics sandbox (Sand, Water, Stone, Wood, Fire, Steam) with PS/2 mouse controls
@@ -88,9 +88,9 @@ Flash the appropriate `.img` to a USB drive using **Rufus** (DD Image mode) or *
 
 | Category | Commands |
 | :--- | :--- |
-| **System** | `about`, `fetch`, `cpuid`, `lspci`, `lsblk`, `service`, `net`, `dhcp`, `ping`, `nslookup`, `curl`, `httpget`, `browse`, `httpd`, `speedtest`, `bench`, `mem`, `uptime`, `date`, `time`, `audio`, `play`, `aaz`, `beep`, `sound`, `mute`, `clear`, `splash`, `panic`, `reboot` |
+| **System** | `about`, `fetch`, `cpuid`, `lspci`, `lsblk`, `lsusb`, `service`, `net`, `dhcp`, `ping`, `nslookup`, `curl`, `httpget`, `browse`, `httpd`, `ftpd`, `sshd`, `speedtest`, `bench`, `mem`, `uptime`, `date`, `time`, `audio`, `play`, `aaz`, `beep`, `sound`, `mute`, `clear`, `splash`, `panic`, `reboot` |
 | **Shell & Math** | `help [cat]`, `echo`, `set`, `unset`, `env`, `history`, `color`, `scale <1\|1.5\|2>`, `calc`, `crunch`, `graph` |
-| **Files & Scripts** | `ls`, `df`, `fat32`, `grep`, `cat`, `touch`, `write`, `append`, `rm`, `mkfile`, `sync`, `zip`, `unzip`, `getexif`, `edit`, `run` |
+| **Files & Scripts** | `cd`, `pwd`, `mkdir`, `ls`, `df`, `fat32`, `grep`, `cat`, `touch`, `write`, `append`, `rm`, `mkfile`, `sync`, `zip`, `unzip`, `getexif`, `edit`, `run` |
 | **GFX & WM** | `wm`, `raster`, `browse`, `paint`, `view`, `mandel`, `matrix`, `fire`, `gfx`, `fps` |
 | **Games** | `sand`, `breakout`, `raycast`, `snake`, `piano` |
 

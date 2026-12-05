@@ -4,6 +4,7 @@ use spin::Mutex;
 
 use crate::ftpd::FtpdServer;
 use crate::httpd::HttpdServer;
+use crate::sshd::SshdServer;
 use crate::net::{ETHERTYPE_ARP, handle_arp, nic_is_present, nic_recv, summary};
 use crate::vga_buffer::{self, Color};
 use crate::{interrupts, println, ramfs};
@@ -15,6 +16,9 @@ struct ServiceManager {
     // 2. Background FTP Server (TCP :21 + PASV :2122)
     ftpd: Option<FtpdServer>,
     ftpd_started_tick: u64,
+    // 3. Background SSH-2 Server (TCP :22)
+    sshd: Option<SshdServer>,
+    sshd_started_tick: u64,
     // 3. Background ARP responder (keeps host reachable when httpd/ftpd are stopped)
     netd_running: bool,
     netd_started_tick: u64,
@@ -33,6 +37,8 @@ impl ServiceManager {
             httpd_started_tick: 0,
             ftpd: None,
             ftpd_started_tick: 0,
+            sshd: None,
+            sshd_started_tick: 0,
             netd_running: false,
             netd_started_tick: 0,
             netd_arp_replies: 0,
@@ -56,6 +62,8 @@ pub fn poll() {
     if let Some(srv) = mgr.httpd.as_mut() {
         srv.poll_packets(32, false);
     } else if let Some(srv) = mgr.ftpd.as_mut() {
+        srv.poll_packets(32, false);
+    } else if let Some(srv) = mgr.sshd.as_mut() {
         srv.poll_packets(32, false);
     } else if mgr.netd_running && nic_is_present() {
         // 2. Background ARP responder when httpd/ftpd aren't owning the RX ring
@@ -118,6 +126,22 @@ pub fn start(name: &str, arg: Option<&str>) -> Result<String, &'static str> {
                 ip[0], ip[1], ip[2], ip[3], port
             ))
         }
+        "sshd" => {
+            if !nic_is_present() {
+                return Err("No Ethernet NIC detected.");
+            }
+            if mgr.sshd.is_some() {
+                return Err("Service 'sshd' is already running.");
+            }
+            let port = arg.and_then(|s| s.parse::<u16>().ok()).unwrap_or(22);
+            mgr.sshd = Some(SshdServer::new(port));
+            mgr.sshd_started_tick = now;
+            let (_, _, _, ip, _, _) = summary();
+            Ok(format!(
+                "Started 'sshd' in background on {}.{}.{}.{}:{} (QEMU: ssh -p 2222 arns@localhost)",
+                ip[0], ip[1], ip[2], ip[3], port
+            ))
+        }
         "netd" => {
             if !nic_is_present() {
                 return Err("No Ethernet NIC detected.");
@@ -138,7 +162,7 @@ pub fn start(name: &str, arg: Option<&str>) -> Result<String, &'static str> {
             mgr.autosave_last_sync_tick = now;
             Ok(String::from("Started 'autosave' (ArnsFS sync every 60s)."))
         }
-        _ => Err("Unknown service. Available: httpd, ftpd, netd, autosave"),
+        _ => Err("Unknown service. Available: httpd, ftpd, sshd, netd, autosave"),
     }
 }
 
@@ -165,6 +189,16 @@ pub fn stop(name: &str) -> Result<String, &'static str> {
                 Err("Service 'ftpd' is not running.")
             }
         }
+        "sshd" => {
+            if let Some(srv) = mgr.sshd.take() {
+                Ok(format!(
+                    "Stopped 'sshd' ({} session(s) served).",
+                    srv.sessions_served()
+                ))
+            } else {
+                Err("Service 'sshd' is not running.")
+            }
+        }
         "netd" => {
             if mgr.netd_running {
                 mgr.netd_running = false;
@@ -187,7 +221,7 @@ pub fn stop(name: &str) -> Result<String, &'static str> {
                 Err("Service 'autosave' is not running.")
             }
         }
-        _ => Err("Unknown service. Available: httpd, ftpd, netd, autosave"),
+        _ => Err("Unknown service. Available: httpd, ftpd, sshd, netd, autosave"),
     }
 }
 
@@ -234,6 +268,21 @@ pub fn list() {
     } else {
         vga_buffer::set_color(Color::LightGray, Color::Black);
         println!("ftpd         STOPPED        -    FTP Server (TCP :21, PASV :2122)");
+    }
+
+    // sshd
+    if let Some(srv) = mgr.sshd.as_ref() {
+        let up = now.wrapping_sub(mgr.sshd_started_tick) / interrupts::TIMER_HZ;
+        vga_buffer::set_color(Color::LightGreen, Color::Black);
+        println!(
+            "sshd         RUNNING    {:>5}s   port {} | {} sessions",
+            up,
+            srv.port(),
+            srv.sessions_served()
+        );
+    } else {
+        vga_buffer::set_color(Color::LightGray, Color::Black);
+        println!("sshd         STOPPED        -    SSH-2 Server (TCP :22)");
     }
 
     // netd
@@ -299,6 +348,18 @@ pub fn status(name: &str) {
                 println!("Service  : ftpd (STOPPED)");
             }
         }
+        "sshd" => {
+            if let Some(srv) = mgr.sshd.as_ref() {
+                let up = now.wrapping_sub(mgr.sshd_started_tick) / interrupts::TIMER_HZ;
+                let (_, _, _, ip, _, _) = summary();
+                println!("Service  : sshd (RUNNING)");
+                println!("Listen   : {}.{}.{}.{}:{}", ip[0], ip[1], ip[2], ip[3], srv.port());
+                println!("Uptime   : {}s", up);
+                println!("Sessions : {}", srv.sessions_served());
+            } else {
+                println!("Service  : sshd (STOPPED)");
+            }
+        }
         "netd" => {
             if mgr.netd_running {
                 let up = now.wrapping_sub(mgr.netd_started_tick) / interrupts::TIMER_HZ;
@@ -319,6 +380,6 @@ pub fn status(name: &str) {
                 println!("Service  : autosave (STOPPED)");
             }
         }
-        _ => println!("Unknown service '{}'. Available: httpd, ftpd, netd, autosave", name),
+        _ => println!("Unknown service '{}'. Available: httpd, ftpd, sshd, netd, autosave", name),
     }
 }

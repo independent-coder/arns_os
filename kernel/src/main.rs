@@ -24,7 +24,7 @@ pub use apps::{
 };
 pub use drivers::{ac97, ahci, ata, e1000, fb, hda, mouse, pci, rtc, rtl8168, sound, usb, vga_gfx};
 pub use fs::{arnsaaz, arnszip, fat32, ramfs};
-pub use net::{ftpd, http, httpd};
+pub use net::{ftpd, http, httpd, sshd};
 
 use core::panic::PanicInfo;
 use vga_buffer::Color;
@@ -95,7 +95,7 @@ fn boot_splash_anim() {
         wait_ticks(2);
     }
 
-    let sub = "x86_64 Rust Kernel  |  v0.6.3";
+    let sub = "x86_64 Rust Kernel  |  v0.7.0";
     let sub_col = cols.saturating_sub(sub.len()) / 2;
     for (x, &b) in sub.as_bytes().iter().enumerate() {
         vga_buffer::write_char_at(start_row + 6, sub_col + x, b, Color::DarkGray, Color::Black);
@@ -155,7 +155,7 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
     print_splash();
     vga_buffer::set_color(Color::White, Color::Black);
     let (fb_w, fb_h) = fb::dimensions();
-    println!("Welcome to ArnsOS v0.6.3 (x86_64 Rust Kernel | HD {}x{})", fb_w, fb_h);
+    println!("Welcome to ArnsOS v0.7.0 (x86_64 Rust Kernel | HD {}x{})", fb_w, fb_h);
     println!("Type 'help' for a list of commands.\n");
     shell::print_prompt();
 

@@ -1,6 +1,7 @@
 pub mod ftpd;
 pub mod http;
 pub mod httpd;
+pub mod sshd;
 
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;

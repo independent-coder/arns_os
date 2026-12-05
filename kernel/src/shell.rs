@@ -16,7 +16,7 @@ const COMMANDS: &[&str] = &[
     "aaz", "about", "append", "audio", "beep", "bench", "breakout", "browse", "calc", "cat", "cd", "clear", "color", "cpuid", "crunch", "curl",
     "date", "df", "dhcp", "echo", "edit", "env", "fat32", "fetch", "fire", "fps", "ftpd", "getexif", "gfx", "graph", "grep", "help", "history", "httpd", "httpget", "ls", "lsblk", "lspci", "lsusb", "mandel",
     "matrix", "mem", "mkdir", "mkfile", "mute", "net", "nslookup", "paint", "panic", "piano", "ping", "play", "pwd", "raster", "raycast", "reboot", "rm", "run", "sand", "scale", "service", "set", "snake", "sound",
-    "speedtest", "splash", "sync", "time", "touch", "unset", "unzip", "uptime", "view", "wm", "write", "zip",
+    "speedtest", "splash", "sshd", "sync", "time", "touch", "unset", "unzip", "uptime", "view", "wm", "write", "zip",
 ];
 
 use core::sync::atomic::{AtomicBool, Ordering};
@@ -471,6 +471,60 @@ pub fn handle_key(key: DecodedKey) {
     }
 }
 
+pub fn remote_prompt() -> String {
+    let s = SHELL.lock();
+    if !s.in_fat32 {
+        String::from("arns> ")
+    } else if s.fat_cwd.is_empty() || s.fat_cwd == "/" {
+        alloc::format!("arns:/{}> ", s.fat_prefix)
+    } else {
+        alloc::format!("arns:/{}{}> ", s.fat_prefix, s.fat_cwd)
+    }
+}
+
+pub fn exec_remote(line: &str) -> String {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let cmd = trimmed.split_once(' ').map(|(c, _)| c).unwrap_or(trimmed);
+    if matches!(
+        cmd,
+        "wm" | "snake"
+            | "breakout"
+            | "paint"
+            | "mandel"
+            | "fire"
+            | "matrix"
+            | "raycast"
+            | "sand"
+            | "piano"
+            | "edit"
+            | "view"
+            | "raster"
+            | "graph"
+            | "browse"
+            | "web"
+            | "httpd"
+            | "ftpd"
+            | "sshd"
+            | "gfx"
+            | "clear"
+    ) {
+        if cmd == "clear" {
+            return String::from("\x1b[2J\x1b[H");
+        }
+        return alloc::format!(
+            "'{}' is an interactive local app/server and cannot run over SSH.\n",
+            cmd
+        );
+    }
+    let expanded = SHELL.lock().expand_env(trimmed);
+    vga_buffer::start_capture();
+    execute(&expanded);
+    vga_buffer::stop_capture()
+}
+
 fn execute(line: &str) {
     if line.is_empty() {
         return;
@@ -629,7 +683,7 @@ fn execute(line: &str) {
         }
         "about" => {
             let (fb_w, fb_h) = crate::fb::dimensions();
-            println!("ArnsOS v0.6.1 - 64-bit freestanding Rust kernel");
+            println!("ArnsOS v0.7.0 - 64-bit freestanding Rust kernel");
             println!(
                 "Arch: x86_64 | Video: HD {}x{} 32bpp | Input: PS/2 KB+Mouse",
                 fb_w, fb_h
@@ -660,14 +714,31 @@ fn execute(line: &str) {
             crate::wm::start();
         }
         "view" => {
-            if arg.is_empty() {
-                println!("Usage: view <file> (supports PNG, JPEG, BMP, IAZ, PPM)");
+            let mut no_limit = false;
+            let mut target = arg.trim();
+            for flag in ["-no_limit", "--no_limit", "-no-limit", "--no-limit", "-f"] {
+                if let Some(rest) = target.strip_prefix(flag) {
+                    if rest.is_empty() || rest.starts_with(' ') {
+                        no_limit = true;
+                        target = rest.trim();
+                        break;
+                    }
+                } else if let Some(rest) = target.strip_suffix(flag) {
+                    if rest.ends_with(' ') {
+                        no_limit = true;
+                        target = rest.trim();
+                        break;
+                    }
+                }
+            }
+            if target.is_empty() {
+                println!("Usage: view [-no_limit] <file> (supports PNG, JPEG, BMP, IAZ, PPM)");
             } else {
                 let (in_fat, cwd) = cwd_is_fat32();
                 if in_fat {
-                    crate::viewer::start_from_fat32(&cwd, arg);
+                    crate::viewer::start_from_fat32_with_opts(&cwd, target, no_limit);
                 } else {
-                    crate::viewer::start(arg);
+                    crate::viewer::start_with_opts(target, no_limit);
                 }
             }
         }
@@ -938,6 +1009,10 @@ fn execute(line: &str) {
         "ftpd" => {
             let port = arg.trim().parse::<u16>().unwrap_or(21);
             crate::ftpd::run(port);
+        }
+        "sshd" => {
+            let port = arg.trim().parse::<u16>().unwrap_or(22);
+            crate::sshd::run(port);
         }
         "httpd" => {
             let port = arg.parse::<u16>().unwrap_or(80);
@@ -1838,7 +1913,7 @@ fn print_fetch() {
     let files = crate::ramfs::list().len();
 
     let info: [(&str, String); 6] = [
-        ("OS     ", alloc::format!("ArnsOS v0.6.1 (x86_64 Rust)")),
+        ("OS     ", alloc::format!("ArnsOS v0.7.0 (x86_64 Rust)")),
         ("CPU    ", cpu),
         ("Video  ", alloc::format!("HD {}x{} 32bpp (Double-Buffered)", fb_w, fb_h)),
         ("Memory ", alloc::format!("{} / {} KiB Heap", used / 1024, total / 1024)),

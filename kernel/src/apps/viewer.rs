@@ -24,6 +24,7 @@ struct DecodedImage {
 struct ViewerState {
     filename: String,
     fat_dir: Option<String>,
+    no_limit: bool,
     img: DecodedImage,
     fit_mode: bool,
     zoom_pct: usize,
@@ -43,14 +44,14 @@ pub fn close_silent() {
     *STATE.lock() = None;
 }
 
-fn decode_iaz(data: &[u8]) -> Result<DecodedImage, &'static str> {
+fn decode_iaz(data: &[u8], no_limit: bool) -> Result<DecodedImage, &'static str> {
     if data.len() < 8 || &data[0..4] != b"IAZ1" {
         return Err("Invalid IAZ header");
     }
     let w = u16::from_le_bytes([data[4], data[5]]) as usize;
     let h = u16::from_le_bytes([data[6], data[7]]) as usize;
-    if w == 0 || h == 0 || w > 8192 || h > 8192 {
-        return Err("Invalid IAZ dimensions");
+    if w == 0 || h == 0 || (!no_limit && (w > 8192 || h > 8192)) {
+        return Err("Invalid IAZ dimensions (try: view -no_limit <file>)");
     }
     let raw = arnszip::decompress(&data[8..]).map_err(|_| "IAZ ArnsZip decompression failed")?;
     if raw.len() < w * h * 3 {
@@ -64,7 +65,7 @@ fn decode_iaz(data: &[u8]) -> Result<DecodedImage, &'static str> {
     })
 }
 
-fn decode_bmp(data: &[u8]) -> Result<DecodedImage, &'static str> {
+fn decode_bmp(data: &[u8], no_limit: bool) -> Result<DecodedImage, &'static str> {
     if data.len() < 54 || &data[0..2] != b"BM" {
         return Err("Invalid BMP header");
     }
@@ -83,8 +84,8 @@ fn decode_bmp(data: &[u8]) -> Result<DecodedImage, &'static str> {
     let w = w_i32 as usize;
     let h = h_i32.unsigned_abs() as usize;
     let top_down = h_i32 < 0;
-    if w > 4096 || h > 4096 {
-        return Err("BMP too large");
+    if !no_limit && (w > 4096 || h > 4096) {
+        return Err("BMP too large (try: view -no_limit <file>)");
     }
 
     let bytes_pp = (bpp / 8) as usize;
@@ -116,7 +117,7 @@ fn decode_bmp(data: &[u8]) -> Result<DecodedImage, &'static str> {
     })
 }
 
-fn decode_ppm(data: &[u8]) -> Result<DecodedImage, &'static str> {
+fn decode_ppm(data: &[u8], no_limit: bool) -> Result<DecodedImage, &'static str> {
     if data.len() < 11 || &data[0..2] != b"P6" {
         return Err("Invalid PPM P6 header");
     }
@@ -155,10 +156,10 @@ fn decode_ppm(data: &[u8]) -> Result<DecodedImage, &'static str> {
     }
 
     let (w, h, maxval) = (nums[0], nums[1], nums[2]);
-    if w == 0 || h == 0 || w > 4096 || h > 4096 || maxval != 255 {
-        return Err("Unsupported PPM dimensions/maxval");
+    if w == 0 || h == 0 || (!no_limit && (w > 4096 || h > 4096)) || maxval != 255 {
+        return Err("Unsupported PPM dimensions/maxval (try: view -no_limit <file>)");
     }
-    let needed = w * h * 3;
+    let needed = w.saturating_mul(h).saturating_mul(3);
     if pos + needed > data.len() {
         return Err("PPM pixel data truncated");
     }
@@ -170,16 +171,21 @@ fn decode_ppm(data: &[u8]) -> Result<DecodedImage, &'static str> {
     })
 }
 
-fn decode_png(data: &[u8]) -> Result<DecodedImage, &'static str> {
+fn decode_png(data: &[u8], no_limit: bool) -> Result<DecodedImage, &'static str> {
     let hdr = minipng::decode_png_header(data).map_err(|_| "Invalid PNG header")?;
     let w = hdr.width() as usize;
     let h = hdr.height() as usize;
-    if w == 0 || h == 0 || w > 8192 || h > 8192 {
-        return Err("PNG dimensions too large");
+    if w == 0 || h == 0 || (!no_limit && (w > 8192 || h > 8192)) {
+        return Err("PNG dimensions too large (try: view -no_limit <file>)");
     }
     let req = hdr.required_bytes_rgba8bpc();
     let (_, free, _) = crate::allocator::stats();
-    if req + w * h * 3 + 1024 * 1024 > free {
+    let needed = req.saturating_add(w.saturating_mul(h).saturating_mul(3));
+    if needed.saturating_add(1024 * 1024) > free {
+        crate::println!(
+            "  ({}x{} needs {} MiB decoded, only {} MiB kernel heap free)",
+            w, h, needed / (1024 * 1024), free / (1024 * 1024)
+        );
         return Err("PNG too large for free kernel heap");
     }
     let mut buf = vec![0u8; req];
@@ -204,18 +210,30 @@ fn decode_png(data: &[u8]) -> Result<DecodedImage, &'static str> {
     })
 }
 
-fn decode_jpeg(data: &[u8]) -> Result<DecodedImage, &'static str> {
-    let mut decoder = zune_jpeg::JpegDecoder::new(data);
+fn decode_jpeg(data: &[u8], no_limit: bool) -> Result<DecodedImage, &'static str> {
+    let mut decoder = if no_limit {
+        let opts = zune_jpeg::zune_core::options::DecoderOptions::default()
+            .set_max_width(65535)
+            .set_max_height(65535);
+        zune_jpeg::JpegDecoder::new_with_options(data, opts)
+    } else {
+        zune_jpeg::JpegDecoder::new(data)
+    };
     decoder.decode_headers().map_err(|_| "Invalid JPEG header")?;
     let info = decoder.info().ok_or("Missing JPEG info")?;
     let w = info.width as usize;
     let h = info.height as usize;
-    if w == 0 || h == 0 || w > 8192 || h > 8192 {
-        return Err("JPEG dimensions too large");
+    if w == 0 || h == 0 || (!no_limit && (w > 8192 || h > 8192)) {
+        return Err("JPEG dimensions too large (try: view -no_limit <file>)");
     }
-    let needed = w * h * 3;
+    let needed = w.saturating_mul(h).saturating_mul(3);
     let (_, free, _) = crate::allocator::stats();
-    if needed + 16 * 1024 * 1024 > free {
+    let headroom = if no_limit { 4 * 1024 * 1024 } else { 16 * 1024 * 1024 };
+    if needed.saturating_add(headroom) > free {
+        crate::println!(
+            "  ({}x{} needs {} MiB decoded RGB, only {} MiB kernel heap free)",
+            w, h, needed / (1024 * 1024), free / (1024 * 1024)
+        );
         return Err("JPEG too large for free kernel heap");
     }
     let mut pixels = decoder.decode().map_err(|_| "JPEG decode failed")?;
@@ -243,17 +261,17 @@ fn decode_jpeg(data: &[u8]) -> Result<DecodedImage, &'static str> {
     })
 }
 
-fn decode_auto(data: &[u8]) -> Result<DecodedImage, &'static str> {
+fn decode_auto(data: &[u8], no_limit: bool) -> Result<DecodedImage, &'static str> {
     if data.len() >= 8 && &data[0..8] == b"\x89PNG\r\n\x1a\n" {
-        decode_png(data)
+        decode_png(data, no_limit)
     } else if data.len() >= 2 && data[0] == 0xFF && data[1] == 0xD8 {
-        decode_jpeg(data)
+        decode_jpeg(data, no_limit)
     } else if data.len() >= 4 && &data[0..4] == b"IAZ1" {
-        decode_iaz(data)
+        decode_iaz(data, no_limit)
     } else if data.len() >= 2 && &data[0..2] == b"BM" {
-        decode_bmp(data)
+        decode_bmp(data, no_limit)
     } else if data.len() >= 2 && &data[0..2] == b"P6" {
-        decode_ppm(data)
+        decode_ppm(data, no_limit)
     } else {
         Err("Unsupported image format (supports PNG, JPEG, BMP, IAZ, PPM)")
     }
@@ -265,7 +283,7 @@ pub fn decode_thumbnail(
     data: &[u8],
     max_dim: usize,
 ) -> Option<(usize, usize, usize, usize, &'static str, Vec<u8>)> {
-    let img = decode_auto(data).ok()?;
+    let img = decode_auto(data, false).ok()?;
     let iw = img.width;
     let ih = img.height;
     if iw <= max_dim && ih <= max_dim {
@@ -306,25 +324,29 @@ pub fn decode_thumbnail(
 }
 
 pub fn start_from_bytes(label: &str, data: &[u8]) {
-    start_from_bytes_in(label, data, None);
+    start_from_bytes_in(label, data, None, false);
 }
 
 pub fn start_from_fat32(dir: &str, name: &str) {
+    start_from_fat32_with_opts(dir, name, false);
+}
+
+pub fn start_from_fat32_with_opts(dir: &str, name: &str, no_limit: bool) {
     let full = if dir == "/" || dir.is_empty() {
         format!("/{}", name)
     } else {
         format!("{}/{}", dir.trim_end_matches('/'), name)
     };
     match crate::fat32::read_file(&full) {
-        Ok(data) => start_from_bytes_in(name, &data, Some(dir.to_string())),
+        Ok(data) => start_from_bytes_in(name, &data, Some(dir.to_string()), no_limit),
         Err(e) => crate::println!("ArnsView FAT32 error: {}", e),
     }
 }
 
-fn start_from_bytes_in(label: &str, data: &[u8], fat_dir: Option<String>) {
+fn start_from_bytes_in(label: &str, data: &[u8], fat_dir: Option<String>, no_limit: bool) {
     // Free any previously open image buffer BEFORE allocating the new decoded image
     *STATE.lock() = None;
-    let img = match decode_auto(data) {
+    let img = match decode_auto(data, no_limit) {
         Ok(i) => i,
         Err(e) => {
             crate::println!("ArnsView error: {}", e);
@@ -335,6 +357,7 @@ fn start_from_bytes_in(label: &str, data: &[u8], fat_dir: Option<String>) {
     *STATE.lock() = Some(ViewerState {
         filename: label.to_string(),
         fat_dir,
+        no_limit,
         img,
         fit_mode: true,
         zoom_pct: 100,
@@ -347,10 +370,14 @@ fn start_from_bytes_in(label: &str, data: &[u8], fat_dir: Option<String>) {
 }
 
 pub fn start(filename: &str) {
+    start_with_opts(filename, false);
+}
+
+pub fn start_with_opts(filename: &str, no_limit: bool) {
     if filename.starts_with("http://") || filename.starts_with("https://") {
         if let Some(bytes) = crate::http::fetch_body(filename) {
             let short = filename.rsplit('/').next().filter(|s| !s.is_empty()).unwrap_or("RAM");
-            start_from_bytes(short, &bytes);
+            start_from_bytes_in(short, &bytes, None, no_limit);
         } else {
             crate::println!("ArnsView: Failed to download '{}'", filename);
         }
@@ -361,7 +388,7 @@ pub fn start(filename: &str) {
         return;
     };
 
-    let img = match decode_auto(&data) {
+    let img = match decode_auto(&data, no_limit) {
         Ok(i) => i,
         Err(e) => {
             crate::println!("ArnsView error: {}", e);
@@ -372,6 +399,7 @@ pub fn start(filename: &str) {
     *STATE.lock() = Some(ViewerState {
         filename: filename.to_string(),
         fat_dir: None,
+        no_limit,
         img,
         fit_mode: true,
         zoom_pct: 100,
@@ -394,8 +422,8 @@ fn is_image_file(name: &str) -> bool {
 }
 
 fn cycle_image(step: isize) {
-    let (cur_name, fat_dir) = match STATE.lock().as_ref() {
-        Some(st) => (st.filename.clone(), st.fat_dir.clone()),
+    let (cur_name, fat_dir, no_limit) = match STATE.lock().as_ref() {
+        Some(st) => (st.filename.clone(), st.fat_dir.clone(), st.no_limit),
         None => return,
     };
     let imgs: Vec<String> = if let Some(ref dir) = fat_dir {
@@ -424,9 +452,9 @@ fn cycle_image(step: isize) {
     // Free current full-res image BEFORE reading & decoding the next one
     *STATE.lock() = None;
     if let Some(dir) = fat_dir {
-        start_from_fat32(&dir, &next_name);
+        start_from_fat32_with_opts(&dir, &next_name, no_limit);
     } else if let Some(data) = ramfs::read(&next_name) {
-        start_from_bytes(&next_name, &data);
+        start_from_bytes_in(&next_name, &data, None, no_limit);
     }
 }
 

@@ -469,9 +469,25 @@ macro_rules! println {
 }
 
 #[doc(hidden)]
+static CAPTURE: Mutex<Option<alloc::string::String>> = Mutex::new(None);
+
+pub fn start_capture() {
+    interrupts::without_interrupts(|| {
+        *CAPTURE.lock() = Some(alloc::string::String::new());
+    });
+}
+
+pub fn stop_capture() -> alloc::string::String {
+    interrupts::without_interrupts(|| CAPTURE.lock().take().unwrap_or_default())
+}
+
 pub fn _print(args: fmt::Arguments) {
     use core::fmt::Write;
     interrupts::without_interrupts(|| {
+        if let Some(buf) = CAPTURE.lock().as_mut() {
+            let _ = buf.write_fmt(args);
+            return;
+        }
         WRITER.lock().write_fmt(args).unwrap();
     });
 }

@@ -148,7 +148,7 @@ fn main() {
         .arg(format!("id=fatdisk,file={},format=raw,if=none", FAT32_IMG))
         .args([
             "-m", "512M",
-            "-nic", "user,model=e1000,hostfwd=tcp::8080-:80,hostfwd=tcp::2121-:21,hostfwd=tcp::2122-:2122",
+            "-nic", "user,model=e1000,hostfwd=tcp::8080-:80,hostfwd=tcp::2121-:21,hostfwd=tcp::2122-:2122,hostfwd=tcp::2222-:22",
             "-device", "ide-hd,drive=arnsdisk,bus=ahci.0",
             "-device", "usb-ehci,id=ehci",
             "-device", "usb-storage,bus=ehci.0,drive=fatdisk",
