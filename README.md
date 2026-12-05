@@ -1,4 +1,4 @@
-# ArnsOS v0.7.3
+# ArnsOS v0.8.0
 
 A freestanding 64-bit (`x86_64`) operating system written **100% in Rust**, booting on both **QEMU** and **real bare-metal hardware** via `bootloader 0.11` with a **100% native 32-bit HD double-buffered framebuffer**.
 
@@ -21,9 +21,9 @@ A freestanding 64-bit (`x86_64`) operating system written **100% in Rust**, boot
   - Tested on real bare-metal hardware (HP Pavilion dv6, AMD Phenom II N870 + AMD SATA AHCI controller)
 
 - **Shell, Filesystem & ArnsScript IDE**
-  - **Ultra-Fast HD Console (`~100×` faster scroll)** with **`scale <1|1.5|2>`**, **512-line scrollback buffer** (`PageUp`/`PageDown` + mouse wheel), **pixel-perfect continuous HD tables** (`help`, `df`, `service`, `lspci`, `lsblk`, `lsusb`, `table`), and **`fetch`** (Neofetch-style system info)
+  - **Ultra-Fast HD Console (`~100×` faster scroll)** with **`scale <1|1.5|2>`**, **512-line scrollback buffer** (`PageUp`/`PageDown` + mouse wheel), **7-category `help`** (`sys`, `net`, `audio`, `files`, `shell`, `gfx`, `games`), **pixel-perfect continuous HD tables** (`help`, `df`, `service`, `lspci`, `lsblk`, `lsusb`, `table`), and **`fetch`** (Neofetch-style system info)
   - Dynamic command history (`ArrowUp`/`ArrowDown`, `history`), `Tab` auto-completion, `$VAR` environment variables (`set`, `unset`, `env`), and **`fetch`** (Neofetch-style system info)
-  - **Persistent 256 MiB AHCI SATA DMA / ATA PIO Disk (`ArnsFS`)**: auto-synced 256 MiB `arns_disk.img` under QEMU ICH9-AHCI (`ls`, `df`, `cat`, `touch`, `write`, `append`, `rm`, `mkfile`, `sync`, with glob `*`/`?` & `/regex/` support across `ls`, `grep`, `cat`, `rm`, `zip`, `unzip`, `getexif`) + Windows host CLI **`arnsfs`** (`cargo run --bin arnsfs -- ls|cat|put|get|rm`, extracts to `exports/`)
+  - **Persistent 256 MiB Hierarchical ArnsFS (`AHCI SATA DMA` / `ATA PIO`)**: full directory hierarchy (`mkdir`, `cd`, `pwd`, `rmdir`, `mv`/`rename`/`ren`, folder-scoped `ls`, `Tab` autocomplete, per-folder `ArnsView` gallery, and `ftpd` `CWD`/`MKD`/`RMD`/`RNFR`/`RNTO`) 100% backward-compatible with `arns_disk.img`, plus glob `*`/`?` & `/regex/` support across `ls`, `mv`, `grep`, `cat`, `rm`, `zip`, `unzip`, `getexif`, and Windows host CLI **`arnsfs`** (`cargo run --bin arnsfs -- ls|cat|put|get|rm`, extracts to `exports/`)
   - **FAT32 Read/Write Filesystem & Intuitive VFS Navigation (`cd /usb`, `cd /fat`)** (`kernel/src/fs/fat32.rs`): full MBR/GPT + Long File Names (LFN) over USB 2.0 EHCI, AHCI SATA & ATA with **contiguous multi-sector bursts, FAT sector caching, and O(N) cluster allocation** (`cd`, `pwd`, `ls`, `cat`, `write`, `mkdir`, `rm`, `edit`, `view`, `play`, `Tab` autocomplete) + automatic 64 MiB `fat32_disk.img` on QEMU USB EHCI
   - **ArnsZip (`.az`)**: custom LZ77+RLE lossless compression with CRC32 verification (`zip` / `unzip`)
   - **ArnsScript (`run <file.as>`)**: built-in interpreted programming language with `f64` decimals & strings, `\n`/`\t` escapes, `input`, `rand(min, max)`, `if/else`, `for`, `while`, `fn/call`, `beep`, `sleep` — see [ARNSSCRIPT.md](ARNSSCRIPT.md)
@@ -32,6 +32,7 @@ A freestanding 64-bit (`x86_64`) operating system written **100% in Rust**, boot
 
 - **Window Manager, Games & HD Apps (All Native HD 32-bit)**
   - **`wm`** (`ArnsWM 2.0`): native HD desktop environment with 6 resizable/minimizable/maximizable windows (`Apps & Games`, `ArnsFiles`, `Image Preview`, `Desktop Terminal`, `System & Network`, `Notes / Code Viewer`), separate fast cursor save/restore, bottom Dock, and live status bar
+  - **`htop` / `top`** (`ArnsTop`): live native HD system monitor (Tokyo Night) with real RDTSC **CPU%** & dynamic **Heap RAM** 64-point sparklines, ArnsFS disk meter, live hardware IRQ counters (`PIT`/`KBD`/`MSE`), sortable process/service table, and interactive `Enter`/`R`/`D` service start/stop/restart & disk sync controls
   - **`sheet [file.csv]` / `excel`** (`ArnsSheet`): native HD spreadsheet (26×100 grid, Tokyo Night theme) with live Excel formula engine (`=A1+B2*3`, `=SUM`, `=AVG`/`=AVERAGE`, `=MIN`, `=MAX`, `=COUNT`, cycle & `#DIV/0!` detection), mouse click & wheel, and CSV import/export on ArnsFS & FAT32/USB
   - **`raster`** (`ArnsRasterPlayground`): Windows GDI-style 60 FPS raster effects (`BitBlt`, `PatBlt`, `StretchBlt` with `SRCCOPY`, `SRCINVERT`/XOR, `SRCAND`, `SRCPAINT`/OR, `NOTSRCCOPY`, `DSTINVERT`) — also exposed in **ArnsScript** (`bitblt`, `patblt`, `stretchblt`)
   - **`browse [url]`** (`ArnsWeb`): native HD graphical HTML/HTTPS web browser with clickable links, address bar, history navigation, inline image thumbnails, and `arns://home` portal

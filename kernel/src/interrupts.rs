@@ -15,9 +15,28 @@ pub static PICS: Mutex<ChainedPics> =
     Mutex::new(unsafe { ChainedPics::new(PIC_1_OFFSET, PIC_2_OFFSET) });
 
 static TICKS: AtomicU64 = AtomicU64::new(0);
+static KBD_IRQS: AtomicU64 = AtomicU64::new(0);
+static MOUSE_IRQS: AtomicU64 = AtomicU64::new(0);
+static CPU_LOAD_PERMILLE: AtomicU64 = AtomicU64::new(0);
 
 pub fn ticks() -> u64 {
     TICKS.load(Ordering::Relaxed)
+}
+
+pub fn kbd_irqs() -> u64 {
+    KBD_IRQS.load(Ordering::Relaxed)
+}
+
+pub fn mouse_irqs() -> u64 {
+    MOUSE_IRQS.load(Ordering::Relaxed)
+}
+
+pub fn set_cpu_load_permille(permille: u64) {
+    CPU_LOAD_PERMILLE.store(permille.min(1000), Ordering::Relaxed);
+}
+
+pub fn cpu_load_permille() -> u64 {
+    CPU_LOAD_PERMILLE.load(Ordering::Relaxed)
 }
 
 pub const TIMER_HZ: u64 = 60;
@@ -239,6 +258,8 @@ pub fn process_keyboard_events() {
                     crate::browser::handle_key(key);
                 } else if crate::raster::is_active() {
                     crate::raster::handle_key(key);
+                } else if crate::htop::is_active() {
+                    crate::htop::handle_key(key);
                 } else {
                     crate::shell::handle_key(key);
                 }
@@ -248,6 +269,7 @@ pub fn process_keyboard_events() {
 }
 
 extern "x86-interrupt" fn keyboard_interrupt_handler(_stack_frame: InterruptStackFrame) {
+    KBD_IRQS.fetch_add(1, Ordering::Relaxed);
     let mut port = Port::new(0x60);
     let scancode: u8 = unsafe { port.read() };
     push_scancode(scancode);
@@ -259,6 +281,7 @@ extern "x86-interrupt" fn keyboard_interrupt_handler(_stack_frame: InterruptStac
 }
 
 extern "x86-interrupt" fn mouse_interrupt_handler(_stack_frame: InterruptStackFrame) {
+    MOUSE_IRQS.fetch_add(1, Ordering::Relaxed);
     let mut port = Port::new(0x60);
     let byte: u8 = unsafe { port.read() };
     crate::mouse::handle_byte(byte);

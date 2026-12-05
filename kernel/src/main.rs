@@ -19,7 +19,7 @@ mod sysinfo;
 mod vga_buffer;
 
 pub use apps::{
-    breakout, browser, crunch, editor, exif, fire, gfx_demo, grapher, hex, mandel, matrix, paint, piano, raster, raycast, sand,
+    breakout, browser, crunch, editor, exif, fire, gfx_demo, grapher, hex, htop, mandel, matrix, paint, piano, raster, raycast, sand,
     sheet, snake, viewer, wm,
 };
 pub use drivers::{ac97, ahci, ata, e1000, fb, hda, mouse, pci, rtc, rtl8168, sound, usb};
@@ -208,15 +208,30 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
 pub fn hlt_loop() -> ! {
     let mut last_tick = 0;
     let mut was_active = false;
+    let mut win_start_tick = interrupts::ticks();
+    let mut win_start_tsc = unsafe { core::arch::x86_64::_rdtsc() };
+    let mut last_sleep_tsc = win_start_tsc;
+    let mut idle_cycles: u64 = 0;
 
     loop {
         x86_64::instructions::hlt();
 
+        let t1 = unsafe { core::arch::x86_64::_rdtsc() };
+        idle_cycles = idle_cycles.saturating_add(t1.wrapping_sub(last_sleep_tsc));
         interrupts::process_keyboard_events();
 
         let now = interrupts::ticks();
         if now != last_tick {
             last_tick = now;
+            if now.wrapping_sub(win_start_tick) >= 15 {
+                let total_cycles = t1.wrapping_sub(win_start_tsc).max(1);
+                let busy_cycles = total_cycles.saturating_sub(idle_cycles);
+                let permille = busy_cycles.saturating_mul(1000) / total_cycles;
+                interrupts::set_cpu_load_permille(permille);
+                win_start_tick = now;
+                win_start_tsc = t1;
+                idle_cycles = 0;
+            }
             sound::tick();
 
             services::poll();
@@ -240,8 +255,9 @@ pub fn hlt_loop() -> ! {
             let raster_on = raster::is_active();
             let sheet_on = sheet::is_active();
             let hex_on = hex::is_active();
+            let htop_on = htop::is_active();
 
-            if matrix_on || fire_on || snake_on || piano_on || gfx_on || raycast_on || grapher_on || editor_on || sand_on || wm_on || mandel_on || breakout_on || paint_on || viewer_on || browser_on || raster_on || sheet_on || hex_on {
+            if matrix_on || fire_on || snake_on || piano_on || gfx_on || raycast_on || grapher_on || editor_on || sand_on || wm_on || mandel_on || breakout_on || paint_on || viewer_on || browser_on || raster_on || sheet_on || hex_on || htop_on {
                 was_active = true;
                 if matrix_on {
                     matrix::update();
@@ -279,6 +295,8 @@ pub fn hlt_loop() -> ! {
                     sheet::update();
                 } else if hex_on {
                     hex::update();
+                } else if htop_on {
+                    htop::update();
                 }
             } else if was_active {
                 was_active = false;
@@ -296,6 +314,7 @@ pub fn hlt_loop() -> ! {
                 }
             }
         }
+        last_sleep_tsc = unsafe { core::arch::x86_64::_rdtsc() };
     }
 }
 

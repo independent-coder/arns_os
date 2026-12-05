@@ -229,6 +229,101 @@ pub fn restart(name: &str, arg: Option<&str>) -> Result<String, &'static str> {
     start(name, arg)
 }
 
+pub struct ServiceInfo {
+    pub name: &'static str,
+    pub running: bool,
+    pub uptime_secs: u64,
+    pub info: String,
+}
+
+pub fn snapshot() -> alloc::vec::Vec<ServiceInfo> {
+    let mgr = MGR.lock();
+    let now = interrupts::ticks();
+    let mut out = alloc::vec::Vec::with_capacity(5);
+
+    if let Some(srv) = mgr.httpd.as_ref() {
+        out.push(ServiceInfo {
+            name: "httpd",
+            running: true,
+            uptime_secs: now.wrapping_sub(mgr.httpd_started_tick) / interrupts::TIMER_HZ,
+            info: format!("TCP :{} | {} reqs", srv.port(), srv.reqs_served()),
+        });
+    } else {
+        out.push(ServiceInfo {
+            name: "httpd",
+            running: false,
+            uptime_secs: 0,
+            info: String::from("Web Control Center (TCP :80)"),
+        });
+    }
+
+    if let Some(srv) = mgr.ftpd.as_ref() {
+        out.push(ServiceInfo {
+            name: "ftpd",
+            running: true,
+            uptime_secs: now.wrapping_sub(mgr.ftpd_started_tick) / interrupts::TIMER_HZ,
+            info: format!("TCP :{} | {} cmds", srv.port(), srv.cmds_served()),
+        });
+    } else {
+        out.push(ServiceInfo {
+            name: "ftpd",
+            running: false,
+            uptime_secs: 0,
+            info: String::from("FTP Server (TCP :21, PASV :2122)"),
+        });
+    }
+
+    if let Some(srv) = mgr.sshd.as_ref() {
+        out.push(ServiceInfo {
+            name: "sshd",
+            running: true,
+            uptime_secs: now.wrapping_sub(mgr.sshd_started_tick) / interrupts::TIMER_HZ,
+            info: format!("TCP :{} | {} sessions", srv.port(), srv.sessions_served()),
+        });
+    } else {
+        out.push(ServiceInfo {
+            name: "sshd",
+            running: false,
+            uptime_secs: 0,
+            info: String::from("SSH-2 Server (TCP :22)"),
+        });
+    }
+
+    if mgr.netd_running {
+        out.push(ServiceInfo {
+            name: "netd",
+            running: true,
+            uptime_secs: now.wrapping_sub(mgr.netd_started_tick) / interrupts::TIMER_HZ,
+            info: format!("ARP responder | {} replies", mgr.netd_arp_replies),
+        });
+    } else {
+        out.push(ServiceInfo {
+            name: "netd",
+            running: false,
+            uptime_secs: 0,
+            info: String::from("Background ARP responder"),
+        });
+    }
+
+    if mgr.autosave_running {
+        out.push(ServiceInfo {
+            name: "autosave",
+            running: true,
+            uptime_secs: now.wrapping_sub(mgr.autosave_started_tick) / interrupts::TIMER_HZ,
+            info: format!("60s sync | {} syncs", mgr.autosave_syncs),
+        });
+    } else {
+        out.push(ServiceInfo {
+            name: "autosave",
+            running: false,
+            uptime_secs: 0,
+            info: String::from("Periodic ArnsFS sync (60s)"),
+        });
+    }
+
+    out
+}
+
 pub fn list() {
     let mgr = MGR.lock();
     let now = interrupts::ticks();

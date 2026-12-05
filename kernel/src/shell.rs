@@ -14,9 +14,9 @@ const BUFFER_SIZE: usize = 150; // Fits HD console width comfortably
 
 const COMMANDS: &[&str] = &[
     "aaz", "about", "append", "audio", "beep", "bench", "breakout", "browse", "calc", "cat", "cd", "clear", "color", "cpuid", "crunch", "curl",
-    "date", "df", "dhcp", "echo", "edit", "env", "excel", "fat32", "fetch", "fire", "fps", "ftpd", "getexif", "gfx", "graph", "grep", "help", "hex", "hexdump", "history", "httpd", "httpget", "ls", "lsblk", "lspci", "lsusb", "mandel",
-    "matrix", "mem", "mkdir", "mkfile", "mute", "net", "nslookup", "paint", "panic", "piano", "ping", "play", "pwd", "raster", "raycast", "reboot", "rm", "run", "sand", "scale", "service", "set", "snake", "sound",
-    "speedtest", "splash", "sshd", "sync", "table", "time", "touch", "unset", "unzip", "uptime", "view", "wm", "write", "zip",
+    "date", "df", "dhcp", "echo", "edit", "env", "excel", "fat32", "fetch", "fire", "fps", "ftpd", "getexif", "gfx", "graph", "grep", "help", "hex", "hexdump", "history", "htop", "httpd", "httpget", "ls", "lsblk", "lspci", "lsusb", "mandel",
+    "matrix", "mem", "mkdir", "mkfile", "mute", "mv", "net", "nslookup", "paint", "panic", "piano", "ping", "play", "pwd", "raster", "raycast", "reboot", "ren", "rename", "rm", "rmdir", "run", "sand", "scale", "service", "set", "snake", "sound",
+    "speedtest", "splash", "sshd", "sync", "table", "time", "top", "touch", "unset", "unzip", "uptime", "view", "wm", "write", "zip",
     "sheet",
 ];
 
@@ -33,6 +33,7 @@ struct Shell {
     history_nav: Option<usize>,
     env: BTreeMap<String, String>,
     in_fat32: bool,
+    arns_cwd: String,
     fat_cwd: String,
     fat_prefix: &'static str,
 }
@@ -101,13 +102,21 @@ static SHELL: Mutex<Shell> = Mutex::new(Shell {
     history_nav: None,
     env: BTreeMap::new(),
     in_fat32: false,
+    arns_cwd: String::new(),
     fat_cwd: String::new(),
     fat_prefix: "fat",
 });
 
 fn prompt_string(shell: &Shell) -> String {
     if !shell.in_fat32 {
-        String::from("arns> ")
+        if shell.arns_cwd.is_empty() {
+            String::from("arns> ")
+        } else if shell.arns_cwd.len() <= 24 {
+            alloc::format!("arns:/{}> ", shell.arns_cwd)
+        } else {
+            let tail = &shell.arns_cwd[shell.arns_cwd.len() - 21..];
+            alloc::format!("arns:/...{}> ", tail)
+        }
     } else if shell.fat_cwd.is_empty() || shell.fat_cwd == "/" {
         alloc::format!("arns:/{}> ", shell.fat_prefix)
     } else {
@@ -120,6 +129,41 @@ fn prompt_string(shell: &Shell) -> String {
             alloc::format!("arns:/{}/...{}> ", shell.fat_prefix, tail)
         }
     }
+}
+
+fn resolve_arns_path(arg: &str) -> String {
+    let cwd = SHELL.lock().arns_cwd.clone();
+    crate::ramfs::normalize_path(&cwd, arg)
+}
+
+fn expand_arns_cwd(pat: &str) -> Vec<String> {
+    let cwd = SHELL.lock().arns_cwd.clone();
+    let is_regex = pat.len() >= 2 && pat.starts_with('/') && pat.ends_with('/');
+    let (dir, name_pat) = if !is_regex {
+        if let Some((d, p)) = pat.rsplit_once('/') {
+            let resolved = if d.is_empty() {
+                String::new()
+            } else {
+                crate::ramfs::normalize_path(&cwd, d)
+            };
+            (resolved, p)
+        } else {
+            (cwd, pat)
+        }
+    } else {
+        (cwd, pat)
+    };
+    crate::ramfs::list_dir(&dir)
+        .into_iter()
+        .filter(|(n, _, is_dir)| !*is_dir && match_pattern(name_pat, n))
+        .map(|(n, _, _)| {
+            if dir.is_empty() {
+                n
+            } else {
+                alloc::format!("{}/{}", dir, n)
+            }
+        })
+        .collect()
 }
 
 fn current_prompt_len() -> usize {
@@ -229,6 +273,7 @@ pub fn handle_key(key: DecodedKey) {
                 && !crate::paint::is_active()
                 && !crate::viewer::is_active()
                 && !crate::browser::is_active()
+                && !crate::htop::is_active()
             {
                 print_prompt();
             }
@@ -251,7 +296,10 @@ pub fn handle_key(key: DecodedKey) {
                                 .map(|e| (e.name, e.size as usize))
                                 .collect()
                         } else {
-                            crate::ramfs::list()
+                            crate::ramfs::list_dir(&shell.arns_cwd)
+                                .into_iter()
+                                .map(|(n, sz, _)| (n, sz))
+                                .collect()
                         };
                         let matches: Vec<&str> = files
                             .iter()
@@ -482,14 +530,7 @@ pub fn handle_key(key: DecodedKey) {
 }
 
 pub fn remote_prompt() -> String {
-    let s = SHELL.lock();
-    if !s.in_fat32 {
-        String::from("arns> ")
-    } else if s.fat_cwd.is_empty() || s.fat_cwd == "/" {
-        alloc::format!("arns:/{}> ", s.fat_prefix)
-    } else {
-        alloc::format!("arns:/{}{}> ", s.fat_prefix, s.fat_cwd)
-    }
+    prompt_string(&SHELL.lock())
 }
 
 pub fn exec_remote(line: &str) -> String {
@@ -514,6 +555,8 @@ pub fn exec_remote(line: &str) -> String {
             | "excel"
             | "hex"
             | "hexdump"
+            | "htop"
+            | "top"
             | "view"
             | "raster"
             | "graph"
@@ -698,30 +741,50 @@ fn execute(line: &str) {
         "help" => {
             match arg {
                 "sys" => print_help_table(
-                    "SYSTEM, NETWORK & AUDIO",
+                    "SYSTEM & HARDWARE",
                     &[
                         ("about / fetch", "System info / Neofetch summary"),
+                        ("htop / top", "ArnsTop live HD CPU/RAM/Disk & service monitor"),
                         ("cpuid / lspci", "CPU brand & features / PCI bus scan"),
                         ("lsblk / lsusb", "AHCI SATA, ATA & USB 2.0 EHCI drives"),
                         ("service <cmd>", "Background services (httpd|ftpd|sshd|netd|autosave)"),
+                        ("df / mem", "ArnsFS disk & dynamic physical RAM heap stats"),
+                        ("bench", "CPU, RAM & fixed-point cycle benchmarks"),
+                        ("uptime / date", "Uptime & hardware RTC date/time"),
+                        ("clear / splash", "Clear console / show splash logo"),
+                        ("panic / reboot", "Trigger panic demo / reboot system"),
+                    ],
+                ),
+                "net" => print_help_table(
+                    "NETWORKING & SERVERS",
+                    &[
                         ("net / dhcp", "Ethernet NIC status / DHCP lease"),
                         ("ping / nslookup", "ICMP ping / UDP DNS lookup"),
-                        ("curl / speedtest", "HTTP/HTTPS (TLS 1.3) fetch & speedtest"),
-                        ("httpd / ftpd", "Web server (:80) / RFC 959 FTP server (:21)"),
-                        ("sshd [port]", "Pure-Rust SSH-2 server (:22, ECDH-P256)"),
-                        ("audio / play", "HDA/AC'97 16-bit audio (WAV/MP3/AAZ1)"),
-                        ("aaz <in.wav>", "Encode WAV to ArnsAudioZip (.aaz)"),
-                        ("bench / mem", "CPU/RAM benchmark / kernel heap stats"),
-                        ("uptime / date", "Uptime & hardware RTC date/time"),
-                        ("beep / sound", "PC Speaker beep / mute toggle"),
-                        ("clear / reboot", "Clear console / reboot system"),
+                        ("curl / httpget", "HTTP/HTTPS (TLS 1.3) fetch (-o file)"),
+                        ("speedtest [kb]", "HTTPS TLS 1.3 latency & throughput test"),
+                        ("httpd [port]", "Live Web Control Center (TCP :80)"),
+                        ("ftpd [port]", "RFC 959 FTP Server (TCP :21, PASV :2122)"),
+                        ("sshd [port]", "Pure-Rust SSH-2 Server (TCP :22, ECDH-P256)"),
+                        ("browse [url]", "ArnsWeb HD graphical HTML/HTTPS browser"),
+                    ],
+                ),
+                "audio" => print_help_table(
+                    "AUDIO & SYNTH",
+                    &[
+                        ("audio", "Audio subsystem status (HDA / AC'97 / PC Spk)"),
+                        ("audio vol <0-100>", "Set 16-bit stereo master volume"),
+                        ("audio demo / stop", "Play 16-bit synth demo / stop audio"),
+                        ("play <file|stop>", "Background WAV / MP3 / AAZ1 playback"),
+                        ("aaz <in.wav>", "Encode WAV to ArnsAudioZip (.aaz 4:1)"),
+                        ("piano", "HD oscilloscope + 16-bit stereo synth piano"),
+                        ("beep <hz> <ms>", "PC Speaker tone (sound on|off / mute)"),
                     ],
                 ),
                 "shell" => print_help_table(
                     "SHELL, TABLES & MATH",
                     &[
                         ("echo <text>", "Print text (supports $VAR)"),
-                        ("table \"H1|H2\" ...", "Render a formatted ASCII table"),
+                        ("table \"H1|H2\" ...", "Render a pixel-perfect HD table"),
                         ("set K=V / env", "Set, unset, or list environment variables"),
                         ("history", "Command history (PgUp/PgDn/Wheel scrolls)"),
                         ("color <name>", "white, cyan, green, yellow, red, pink"),
@@ -732,20 +795,20 @@ fn execute(line: &str) {
                     ],
                 ),
                 "files" => print_help_table(
-                    "FILES, USB/FAT32 & ARNSSCRIPT",
+                    "FILES, FOLDERS & ARNSSCRIPT",
                     &[
-                        ("cd /usb | /fat", "Browse USB/FAT32 volumes (cd / for ArnsFS)"),
-                        ("pwd / mkdir", "Show current path / create FAT32 folder"),
-                        ("ls [glob|/re/]", "List files (supports *, ? and /regex/)"),
-                        ("df", "ArnsFS disk & kernel heap usage"),
-                        ("cat / grep", "Print file / regex search across files"),
-                        ("touch / write", "Create / overwrite file (append, rm, mkfile)"),
+                        ("cd <dir|/usb|/fat>", "Change directory (ArnsFS, /usb, /fat, ..)"),
+                        ("pwd / mkdir / rmdir", "Show path / create or remove folders"),
+                        ("mv / rename", "Move/rename files or folders (glob/regex)"),
+                        ("ls [glob|/re/]", "List current folder (supports *, ?, /regex/)"),
+                        ("cat / grep", "Print file(s) / regex search across files"),
+                        ("touch / write / rm", "Create, write, append, mkfile, rm (glob/re)"),
                         ("edit <file>", "ArnsEdit 2.0 HD code editor (ArnsFS & FAT32)"),
-                        ("hex <file>", "ArnsHex HD hex viewer & binary inspector"),
+                        ("hex <file> [> out]", "ArnsHex HD hex viewer & hexdump export"),
                         ("run <file.as>", "Execute ArnsScript program"),
                         ("sync", "Flush ArnsFS to AHCI/ATA disk"),
-                        ("zip / unzip", "ArnsZip (.az) LZ77 + CRC32 compression"),
-                        ("getexif <file>", "EXIF/JPEG/PNG/BMP/IAZ/WAV/MP3/AAZ1 inspector"),
+                        ("zip / unzip", "ArnsZip (.az) LZ77 + CRC32 (glob/regex)"),
+                        ("getexif <file>", "EXIF/JPEG/PNG/BMP/IAZ/WAV/MP3/AAZ1 (glob)"),
                         ("fat32 <cmd>", "FAT32 admin CLI (info|mount|import|export)"),
                     ],
                 ),
@@ -780,19 +843,27 @@ fn execute(line: &str) {
                     let rows = alloc::vec![
                         alloc::vec![
                             String::from("sys"),
-                            String::from("about fetch cpuid lspci lsblk lsusb service net dhcp ping curl httpd ftpd sshd audio play bench mem reboot"),
+                            String::from("about fetch cpuid lspci lsblk lsusb service df mem bench uptime date clear reboot"),
+                        ],
+                        alloc::vec![
+                            String::from("net"),
+                            String::from("net dhcp ping nslookup curl speedtest httpd ftpd sshd browse"),
+                        ],
+                        alloc::vec![
+                            String::from("audio"),
+                            String::from("audio play aaz piano beep sound mute"),
+                        ],
+                        alloc::vec![
+                            String::from("files"),
+                            String::from("cd pwd mkdir rmdir mv ls cat grep touch write append rm edit hex run sync zip unzip getexif fat32"),
                         ],
                         alloc::vec![
                             String::from("shell"),
                             String::from("echo table set unset env history color scale calc crunch graph"),
                         ],
                         alloc::vec![
-                            String::from("files"),
-                            String::from("cd pwd mkdir ls df cat grep touch write append rm edit hex run sync zip unzip getexif fat32"),
-                        ],
-                        alloc::vec![
                             String::from("gfx"),
-                            String::from("wm sheet view paint browse raster mandel matrix fire gfx fps"),
+                            String::from("wm sheet excel view paint browse raster mandel matrix fire gfx fps"),
                         ],
                         alloc::vec![
                             String::from("games"),
@@ -1006,7 +1077,8 @@ fn execute(line: &str) {
                 if in_fat {
                     crate::viewer::start_from_fat32_with_opts(&cwd, target, no_limit);
                 } else {
-                    crate::viewer::start_with_opts(target, no_limit);
+                    let path = resolve_arns_path(target);
+                    crate::viewer::start_with_opts(&path, no_limit);
                 }
             }
         }
@@ -1019,6 +1091,9 @@ fn execute(line: &str) {
         "paint" => {
             crate::paint::start(arg);
         }
+        "htop" | "top" => {
+            crate::htop::start();
+        }
         "fetch" => {
             print_fetch();
         }
@@ -1029,7 +1104,7 @@ fn execute(line: &str) {
             if arg.is_empty() {
                 println!("Usage: run <script.as> (try 'run demo.as' or 'cat script_doc.txt')");
             } else {
-                crate::script::run_file(arg);
+                crate::script::run_file(&resolve_arns_path(arg));
             }
         }
         "sync" => {
@@ -1047,9 +1122,9 @@ fn execute(line: &str) {
                 return;
             }
             let targets = if is_pattern(arg) {
-                expand_files(arg)
+                expand_arns_cwd(arg)
             } else {
-                alloc::vec![arg.to_string()]
+                alloc::vec![resolve_arns_path(arg)]
             };
             if targets.is_empty() {
                 println!("No files match '{}'.", arg);
@@ -1104,7 +1179,7 @@ fn execute(line: &str) {
                         }
                     }
                 }
-            } else if let Some(data) = crate::ramfs::read(arg) {
+            } else if let Some(data) = crate::ramfs::read(&resolve_arns_path(arg)) {
                 let t0 = unsafe { core::arch::x86_64::_rdtsc() };
                 let compressed = crate::arnszip::compress(&data);
                 let cycles = unsafe { core::arch::x86_64::_rdtsc() }.wrapping_sub(t0);
@@ -1131,9 +1206,9 @@ fn execute(line: &str) {
                 return;
             }
             let targets = if is_pattern(arg) {
-                expand_files(arg)
+                expand_arns_cwd(arg)
             } else {
-                alloc::vec![arg.to_string()]
+                alloc::vec![resolve_arns_path(arg)]
             };
             if targets.is_empty() {
                 println!("No files match '{}'.", arg);
@@ -1186,7 +1261,7 @@ fn execute(line: &str) {
                         }
                     }
                 }
-            } else if let Some(data) = crate::ramfs::read(arg) {
+            } else if let Some(data) = crate::ramfs::read(&resolve_arns_path(arg)) {
                 let t0 = unsafe { core::arch::x86_64::_rdtsc() };
                 match crate::arnszip::decompress(&data) {
                     Ok(raw) => {
@@ -1212,7 +1287,8 @@ fn execute(line: &str) {
             match (name.is_empty(), kb) {
                 (false, Some(k)) => {
                     let data = alloc::vec![b'A'; k * 1024];
-                    crate::ramfs::write(name, &data);
+                    let p = resolve_arns_path(name);
+                    crate::ramfs::write(&p, &data);
                     println!("Created '{}' ({} KiB) in RAMFS.", name, k);
                 }
                 _ => println!("Usage: mkfile <filename> <size_in_kb>"),
@@ -1496,7 +1572,7 @@ fn execute(line: &str) {
                     }
                 }
             } else {
-                crate::exif::run(arg);
+                crate::exif::run(&resolve_arns_path(arg));
             }
         }
         "ping" => {
@@ -1723,7 +1799,7 @@ fn execute(line: &str) {
                 let data_opt = if in_fat {
                     crate::fat32::read_file(&resolve_fat_path(&cwd, arg)).ok()
                 } else {
-                    crate::ramfs::read(arg)
+                    crate::ramfs::read(&resolve_arns_path(arg))
                 };
                 if let Some(data) = data_opt {
                     let res = if data.len() >= 14 && &data[0..4] == b"AAZ1" {
@@ -1866,6 +1942,7 @@ fn execute(line: &str) {
             if target.is_empty() || target == "/" || target == "/arns" || target == "~" {
                 let mut s = SHELL.lock();
                 s.in_fat32 = false;
+                s.arns_cwd.clear();
                 s.fat_cwd.clear();
             } else if target == "/usb" || target.starts_with("/usb/") {
                 let vols = crate::fat32::list_volumes();
@@ -1904,7 +1981,13 @@ fn execute(line: &str) {
             } else {
                 let (in_fat, cwd) = cwd_is_fat32();
                 if !in_fat {
-                    println!("ArnsFS is flat. Use 'cd /usb' or 'cd /fat' to browse USB/FAT32 drives.");
+                    let cur = SHELL.lock().arns_cwd.clone();
+                    let next = crate::ramfs::normalize_path(&cur, target);
+                    if crate::ramfs::is_dir(&next) {
+                        SHELL.lock().arns_cwd = next;
+                    } else {
+                        println!("Directory not found: '{}'", target);
+                    }
                 } else if target == ".." && (cwd == "/" || cwd.is_empty()) {
                     let mut s = SHELL.lock();
                     s.in_fat32 = false;
@@ -1922,7 +2005,11 @@ fn execute(line: &str) {
         "pwd" => {
             let s = SHELL.lock();
             if !s.in_fat32 {
-                println!("/ (ArnsFS)");
+                if s.arns_cwd.is_empty() {
+                    println!("/ (ArnsFS)");
+                } else {
+                    println!("/{} (ArnsFS)", s.arns_cwd);
+                }
             } else if s.fat_cwd.is_empty() || s.fat_cwd == "/" {
                 println!("/{}", s.fat_prefix);
             } else {
@@ -1940,7 +2027,91 @@ fn execute(line: &str) {
                     Err(e) => println!("mkdir error: {}", e),
                 }
             } else {
-                println!("mkdir is supported on FAT32/USB (use 'cd /usb' or 'cd /fat' first).");
+                let p = resolve_arns_path(arg);
+                if crate::ramfs::mkdir(&p) {
+                    println!("Created directory '/{}'.", p);
+                } else {
+                    println!("mkdir error: invalid path or already exists ('{}').", arg);
+                }
+            }
+        }
+        "rmdir" => {
+            let (in_fat, cwd) = cwd_is_fat32();
+            if arg.is_empty() {
+                println!("Usage: rmdir <dir>");
+            } else if in_fat {
+                let p = resolve_fat_path(&cwd, arg);
+                match crate::fat32::remove(&p) {
+                    Ok(()) => println!("Removed directory '{}'.", p),
+                    Err(e) => println!("rmdir error: {}", e),
+                }
+            } else {
+                let p = resolve_arns_path(arg);
+                match crate::ramfs::rmdir(&p) {
+                    Ok(()) => {
+                        let mut s = SHELL.lock();
+                        if s.arns_cwd == p || s.arns_cwd.starts_with(&alloc::format!("{}/", p)) {
+                            s.arns_cwd.clear();
+                        }
+                        println!("Removed directory '/{}'.", p);
+                    }
+                    Err(e) => println!("rmdir error: {}", e),
+                }
+            }
+        }
+        "mv" | "rename" | "ren" => {
+            let (in_fat, _) = cwd_is_fat32();
+            if in_fat {
+                println!("mv is currently supported on ArnsFS (use 'cd /' first).");
+                return;
+            }
+            let parts = parse_quoted_args(arg);
+            if parts.len() != 2 {
+                println!("Usage: mv <src|glob|/regex/> <dst>");
+                return;
+            }
+            let src_raw = parts[0].as_str();
+            let dst_raw = parts[1].as_str();
+            let dst_path = resolve_arns_path(dst_raw);
+            if is_pattern(src_raw) {
+                if !crate::ramfs::is_dir(&dst_path) {
+                    println!("mv error: target '{}' must be an existing directory for pattern move.", dst_raw);
+                    return;
+                }
+                let matches = expand_arns_cwd(src_raw);
+                if matches.is_empty() {
+                    println!("No files match '{}'.", src_raw);
+                    return;
+                }
+                let mut pairs: Vec<(String, String)> = Vec::with_capacity(matches.len());
+                for m in matches {
+                    let base = m.rsplit('/').next().unwrap_or(m.as_str());
+                    let target = if dst_path.is_empty() {
+                        base.to_string()
+                    } else {
+                        alloc::format!("{}/{}", dst_path, base)
+                    };
+                    pairs.push((m, target));
+                }
+                let moved = crate::ramfs::mv_many(&pairs);
+                println!("Moved {} file(s) -> '/{}'.", moved, dst_path);
+            } else {
+                let src_path = resolve_arns_path(src_raw);
+                let final_dst = if crate::ramfs::is_dir(&dst_path) {
+                    let base = src_path.rsplit('/').next().unwrap_or(src_path.as_str());
+                    if dst_path.is_empty() {
+                        base.to_string()
+                    } else {
+                        alloc::format!("{}/{}", dst_path, base)
+                    }
+                } else {
+                    dst_path
+                };
+                if crate::ramfs::mv(&src_path, &final_dst) {
+                    println!("Moved '{}' -> '{}'.", src_path, final_dst);
+                } else {
+                    println!("mv error: '{}' not found or invalid destination '{}'.", src_raw, dst_raw);
+                }
             }
         }
         "ls" => {
@@ -1979,26 +2150,46 @@ fn execute(line: &str) {
                     Err(e) => println!("ls error: {}", e),
                 }
             } else {
-                let files = crate::ramfs::list();
-                let filtered: Vec<(String, usize)> = if arg.is_empty() {
-                    files
+                let cur_dir = SHELL.lock().arns_cwd.clone();
+                let (target_dir, pat): (String, Option<&str>) = if arg.is_empty() {
+                    (cur_dir, None)
+                } else if !is_pattern(arg) {
+                    let cand = crate::ramfs::normalize_path(&cur_dir, arg);
+                    if crate::ramfs::is_dir(&cand) {
+                        (cand, None)
+                    } else {
+                        (cur_dir, Some(arg))
+                    }
                 } else {
-                    files
-                        .into_iter()
-                        .filter(|(n, _)| match_pattern(arg, n))
-                        .collect()
+                    (cur_dir, Some(arg))
                 };
-                if filtered.is_empty() {
-                    println!("(no matching files)");
-                } else {
-                    let mut total_b = 0usize;
-                    for (name, size) in &filtered {
-                        total_b += *size;
+                let entries = crate::ramfs::list_dir(&target_dir);
+                let mut count = 0usize;
+                let mut total_b = 0usize;
+                for (name, size, is_dir) in entries {
+                    if let Some(p) = pat {
+                        if !match_pattern(p, &name) {
+                            continue;
+                        }
+                    }
+                    if is_dir {
+                        vga_buffer::set_color(Color::LightCyan, Color::Black);
+                        println!("  <DIR>       {}/", name);
+                        vga_buffer::clear_color();
+                    } else {
+                        total_b += size;
                         println!("  {:>8} B  {}", size, name);
                     }
-                    if !arg.is_empty() {
-                        println!("  -- {} file(s), {} KiB --", filtered.len(), total_b / 1024);
+                    count += 1;
+                }
+                if count == 0 {
+                    if pat.is_some() {
+                        println!("(no matching files)");
+                    } else {
+                        println!("  (empty directory)");
                     }
+                } else if pat.is_some() {
+                    println!("  -- {} entry(s), {} KiB --", count, total_b / 1024);
                 }
             }
         }
@@ -2279,7 +2470,7 @@ fn execute(line: &str) {
                         }
                     }
                 }
-            } else if let Some(data) = crate::ramfs::read(arg) {
+            } else if let Some(data) = crate::ramfs::read(&resolve_arns_path(arg)) {
                 match core::str::from_utf8(&data) {
                     Ok(text) => {
                         print!("{}", text);
@@ -2304,7 +2495,8 @@ fn execute(line: &str) {
                     }
                     return;
                 }
-                crate::ramfs::write(name.trim(), content.as_bytes());
+                let p = resolve_arns_path(name.trim());
+                crate::ramfs::write(&p, content.as_bytes());
                 println!("Wrote {} bytes to '{}'.", content.len(), name.trim());
             } else {
                 println!("Usage: write <filename> <text>");
@@ -2312,7 +2504,8 @@ fn execute(line: &str) {
         }
         "append" => {
             if let Some((name, content)) = arg.split_once(' ') {
-                crate::ramfs::append(name.trim(), content.as_bytes());
+                let p = resolve_arns_path(name.trim());
+                crate::ramfs::append(&p, content.as_bytes());
                 println!("Appended {} bytes to '{}'.", content.len(), name.trim());
             } else {
                 println!("Usage: append <filename> <text>");
@@ -2322,7 +2515,8 @@ fn execute(line: &str) {
             if arg.is_empty() {
                 println!("Usage: touch <filename>");
             } else {
-                crate::ramfs::touch(arg);
+                let p = resolve_arns_path(arg);
+                crate::ramfs::touch(&p);
                 println!("Touched '{}'.", arg);
             }
         }
@@ -2355,17 +2549,20 @@ fn execute(line: &str) {
                     }
                 }
             } else if is_pattern(arg) {
-                let targets = expand_files(arg);
+                let targets = expand_arns_cwd(arg);
                 if targets.is_empty() {
                     println!("No files match '{}'.", arg);
                 } else {
                     let removed = crate::ramfs::remove_many(&targets);
                     println!("Removed {} file(s) matching '{}'.", removed, arg);
                 }
-            } else if crate::ramfs::remove(arg) {
-                println!("Removed '{}'.", arg);
             } else {
-                println!("File not found: '{}'", arg);
+                let p = resolve_arns_path(arg);
+                if crate::ramfs::remove(&p) {
+                    println!("Removed '{}'.", p);
+                } else {
+                    println!("File not found: '{}'", arg);
+                }
             }
         }
         "hex" | "hexdump" => {
@@ -2396,7 +2593,7 @@ fn execute(line: &str) {
                 let data_opt = if in_fat {
                     crate::fat32::read_file(&resolve_fat_path(&cwd, src)).ok()
                 } else {
-                    crate::ramfs::read(src)
+                    crate::ramfs::read(&resolve_arns_path(src))
                 };
                 if let Some(data) = data_opt {
                     let dump = crate::hex::dump_to_string(&data, limit);
@@ -2407,8 +2604,9 @@ fn execute(line: &str) {
                             Err(e) => println!("hex write error: {}", e),
                         }
                     } else {
-                        crate::ramfs::write(out_file, dump.as_bytes());
-                        println!("Hexdump '{}' -> '{}' ({} B).", src, out_file, dump.len());
+                        let out_p = resolve_arns_path(out_file);
+                        crate::ramfs::write(&out_p, dump.as_bytes());
+                        println!("Hexdump '{}' -> '{}' ({} B).", src, out_p, dump.len());
                     }
                 } else {
                     println!("File not found: '{}'", src);
@@ -2417,7 +2615,8 @@ fn execute(line: &str) {
                 let p = resolve_fat_path(&cwd, src);
                 crate::hex::start_in_fat32(src, &p);
             } else {
-                crate::hex::start(src);
+                let p = resolve_arns_path(src);
+                crate::hex::start(&p);
             }
         }
         "sheet" | "excel" => {
@@ -2425,8 +2624,11 @@ fn execute(line: &str) {
             if in_fat && !arg.is_empty() {
                 let p = resolve_fat_path(&cwd, arg);
                 crate::sheet::start_in_fat32(arg, &p);
+            } else if arg.is_empty() {
+                crate::sheet::start("");
             } else {
-                crate::sheet::start(arg);
+                let p = resolve_arns_path(arg);
+                crate::sheet::start(&p);
             }
         }
         "edit" => {
@@ -2438,7 +2640,8 @@ fn execute(line: &str) {
                     let p = resolve_fat_path(&cwd, arg);
                     crate::editor::start_in_fat32(arg, &p);
                 } else {
-                    crate::editor::start(arg);
+                    let p = resolve_arns_path(arg);
+                    crate::editor::start(&p);
                 }
             }
         }
@@ -2578,11 +2781,7 @@ fn match_pattern(pat: &str, text: &str) -> bool {
 }
 
 fn expand_files(pat: &str) -> Vec<String> {
-    crate::ramfs::list()
-        .into_iter()
-        .map(|(n, _)| n)
-        .filter(|n| match_pattern(pat, n))
-        .collect()
+    expand_arns_cwd(pat)
 }
 
 /// Match a regex pattern anywhere in `text` (supports `|`, `^`, `$`, `.`, `*`, `+`, `?`, `[a-z]`, `[^...]`, `\d`, `\w`, `\s`).

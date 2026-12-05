@@ -7,6 +7,7 @@ pub mod fire;
 pub mod gfx_demo;
 pub mod grapher;
 pub mod hex;
+pub mod htop;
 pub mod mandel;
 pub mod matrix;
 pub mod paint;

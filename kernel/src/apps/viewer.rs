@@ -412,6 +412,24 @@ fn start_from_bytes_in(label: &str, data: &[u8], fat_dir: Option<String>, no_lim
     update();
 }
 
+fn arns_gallery_list(cur_name: &str) -> Vec<String> {
+    let parent = match cur_name.rsplit_once('/') {
+        Some((dir, _)) => dir,
+        None => "",
+    };
+    ramfs::list_dir(parent)
+        .into_iter()
+        .filter(|(n, _, is_dir)| !*is_dir && is_image_file(n))
+        .map(|(n, _, _)| {
+            if parent.is_empty() {
+                n
+            } else {
+                format!("{}/{}", parent, n)
+            }
+        })
+        .collect()
+}
+
 fn gallery_position(cur_name: &str, fat_dir: Option<&str>) -> (usize, usize) {
     let imgs: Vec<String> = if let Some(dir) = fat_dir {
         crate::fat32::list_dir(dir)
@@ -421,11 +439,7 @@ fn gallery_position(cur_name: &str, fat_dir: Option<&str>) -> (usize, usize) {
             .map(|e| e.name)
             .collect()
     } else {
-        ramfs::list()
-            .into_iter()
-            .map(|(n, _)| n)
-            .filter(|n| is_image_file(n))
-            .collect()
+        arns_gallery_list(cur_name)
     };
     let total = imgs.len();
     let pos = imgs
@@ -518,11 +532,7 @@ fn cycle_image(step: isize) {
             .map(|e| e.name)
             .collect()
     } else {
-        ramfs::list()
-            .into_iter()
-            .map(|(n, _)| n)
-            .filter(|n| is_image_file(n))
-            .collect()
+        arns_gallery_list(&cur_name)
     };
     if imgs.len() <= 1 {
         return;

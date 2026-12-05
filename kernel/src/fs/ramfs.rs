@@ -379,19 +379,31 @@ pub fn sync() -> bool {
     save_to_disk_locked(&fs)
 }
 
+#[inline]
+fn is_dir_marker(k: &str) -> bool {
+    k == ".dir" || k.ends_with("/.dir")
+}
+
 pub fn list() -> Vec<(String, usize)> {
     let fs = FS.lock();
-    fs.iter().map(|(k, v)| (k.clone(), v.len())).collect()
+    fs.iter()
+        .filter(|(k, _)| !is_dir_marker(k))
+        .map(|(k, v)| (k.clone(), v.len()))
+        .collect()
 }
 
 /// Returns `(used_bytes, max_disk_bytes, file_count)`.
 pub fn disk_usage() -> (usize, usize, usize) {
     let fs = FS.lock();
     let mut used = 16usize;
+    let mut count = 0usize;
     for (name, data) in fs.iter() {
         used += 2 + name.len() + 4 + data.len();
+        if !is_dir_marker(name) {
+            count += 1;
+        }
     }
-    (used, MAX_DISK_BYTES, fs.len())
+    (used, MAX_DISK_BYTES, count)
 }
 
 pub fn read(name: &str) -> Option<Vec<u8>> {
@@ -461,4 +473,171 @@ pub fn rename_nosync(old: &str, new: &str) -> bool {
     } else {
         false
     }
+}
+
+/// Resolve an ArnsFS path relative to `cwd` (empty string `""` = root `/`).
+/// Returns a normalized path with no leading or trailing slashes (e.g. `"photos/img.jpg"` or `""`).
+pub fn normalize_path(cwd: &str, input: &str) -> String {
+    let raw = if input.starts_with('/') {
+        input.to_string()
+    } else if cwd.is_empty() {
+        input.to_string()
+    } else {
+        alloc::format!("{}/{}", cwd.trim_matches('/'), input)
+    };
+    let mut parts: Vec<&str> = Vec::new();
+    for seg in raw.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            other => parts.push(other),
+        }
+    }
+    parts.join("/")
+}
+
+/// Returns `true` if `path` is root (`""`) or an existing ArnsFS directory.
+pub fn is_dir(path: &str) -> bool {
+    let clean = path.trim_matches('/');
+    if clean.is_empty() {
+        return true;
+    }
+    let prefix = alloc::format!("{}/", clean);
+    let fs = FS.lock();
+    fs.keys().any(|k| k.starts_with(&prefix))
+}
+
+/// Create an ArnsFS directory (and any parent directories implicitly).
+pub fn mkdir(path: &str) -> bool {
+    let clean = path.trim_matches('/');
+    if clean.is_empty() {
+        return false;
+    }
+    let marker = alloc::format!("{}/.dir", clean);
+    let mut fs = FS.lock();
+    if fs.contains_key(clean) {
+        return false; // A regular file with this exact name exists
+    }
+    fs.entry(marker).or_default();
+    let _ = save_to_disk_locked(&fs);
+    true
+}
+
+/// Remove an empty ArnsFS directory.
+pub fn rmdir(path: &str) -> Result<(), &'static str> {
+    let clean = path.trim_matches('/');
+    if clean.is_empty() {
+        return Err("Cannot remove root directory.");
+    }
+    let prefix = alloc::format!("{}/", clean);
+    let marker = alloc::format!("{}/.dir", clean);
+    let mut fs = FS.lock();
+    let mut found_any = false;
+    for k in fs.keys() {
+        if k.starts_with(&prefix) {
+            found_any = true;
+            if k != &marker {
+                return Err("Directory not empty.");
+            }
+        }
+    }
+    if !found_any {
+        return Err("Directory not found.");
+    }
+    fs.remove(&marker);
+    let _ = save_to_disk_locked(&fs);
+    Ok(())
+}
+
+/// List immediate children of `dir` (`""` = root).
+/// Returns `(name, size, is_dir)` sorted with directories first, then files.
+pub fn list_dir(dir: &str) -> Vec<(String, usize, bool)> {
+    let clean = dir.trim_matches('/');
+    let prefix = if clean.is_empty() {
+        String::new()
+    } else {
+        alloc::format!("{}/", clean)
+    };
+    let fs = FS.lock();
+    let mut dirs: BTreeMap<String, ()> = BTreeMap::new();
+    let mut files: Vec<(String, usize, bool)> = Vec::new();
+
+    for (k, v) in fs.iter() {
+        let rest = if prefix.is_empty() {
+            k.as_str()
+        } else if let Some(r) = k.strip_prefix(&prefix) {
+            r
+        } else {
+            continue;
+        };
+        if let Some((sub_dir, _)) = rest.split_once('/') {
+            if !sub_dir.is_empty() {
+                dirs.insert(sub_dir.to_string(), ());
+            }
+        } else if !rest.is_empty() && rest != ".dir" {
+            files.push((rest.to_string(), v.len(), false));
+        }
+    }
+
+    let mut out: Vec<(String, usize, bool)> = dirs
+        .into_keys()
+        .map(|d| (d, 0, true))
+        .collect();
+    out.extend(files);
+    out
+}
+
+/// Move/rename a single file or entire directory tree on ArnsFS, syncing once.
+pub fn mv(src: &str, dst: &str) -> bool {
+    let s = src.trim_matches('/');
+    let d = dst.trim_matches('/');
+    if s.is_empty() || d.is_empty() || s == d {
+        return false;
+    }
+    let mut fs = FS.lock();
+    if let Some(data) = fs.remove(s) {
+        fs.insert(d.to_string(), data);
+        let _ = save_to_disk_locked(&fs);
+        return true;
+    }
+    // Check if moving a directory
+    let s_pref = alloc::format!("{}/", s);
+    let keys: Vec<String> = fs
+        .keys()
+        .filter(|k| k.starts_with(&s_pref))
+        .cloned()
+        .collect();
+    if keys.is_empty() {
+        return false;
+    }
+    for k in keys {
+        if let Some(val) = fs.remove(&k) {
+            let suffix = &k[s_pref.len()..];
+            let new_k = alloc::format!("{}/{}", d, suffix);
+            fs.insert(new_k, val);
+        }
+    }
+    let _ = save_to_disk_locked(&fs);
+    true
+}
+
+/// Batch move multiple files `(src, dst)` with a single disk sync.
+pub fn mv_many(pairs: &[(String, String)]) -> usize {
+    let mut fs = FS.lock();
+    let mut moved = 0usize;
+    for (s, d) in pairs {
+        if s == d {
+            continue;
+        }
+        if let Some(data) = fs.remove(s) {
+            fs.insert(d.clone(), data);
+            moved += 1;
+        }
+    }
+    if moved > 0 {
+        let _ = save_to_disk_locked(&fs);
+    }
+    moved
 }

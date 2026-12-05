@@ -45,6 +45,7 @@ pub struct FtpdServer {
     pasv_listening: bool,
     pending: PendingDataOp,
     in_fat: bool,
+    arns_cwd: String,
     fat_cwd: String,
     rename_from: Option<String>,
     cmds_served: usize,
@@ -90,6 +91,7 @@ impl FtpdServer {
             pasv_listening: false,
             pending: PendingDataOp::None,
             in_fat: false,
+            arns_cwd: String::new(),
             fat_cwd: String::from("/"),
             rename_from: None,
             cmds_served: 0,
@@ -217,19 +219,28 @@ impl FtpdServer {
                 }
             }
         } else {
-            // Expose virtual /usb or /fat folder if a FAT32 volume is present
-            let vols = fat32::list_volumes();
-            if vols.iter().any(|v| v.device.starts_with("usb")) {
-                out.push_str("drwxr-xr-x 1 arns arns        0 Jan 01 00:00 usb\r\n");
+            // Expose virtual /usb or /fat folder at root if a FAT32 volume is present
+            if self.arns_cwd.is_empty() {
+                let vols = fat32::list_volumes();
+                if vols.iter().any(|v| v.device.starts_with("usb")) {
+                    out.push_str("drwxr-xr-x 1 arns arns        0 Jan 01 00:00 usb\r\n");
+                }
+                if !vols.is_empty() {
+                    out.push_str("drwxr-xr-x 1 arns arns        0 Jan 01 00:00 fat\r\n");
+                }
             }
-            if !vols.is_empty() {
-                out.push_str("drwxr-xr-x 1 arns arns        0 Jan 01 00:00 fat\r\n");
-            }
-            for (name, size) in ramfs::list() {
-                out.push_str(&format!(
-                    "-rw-r--r-- 1 arns arns {:>8} Jan 01 00:00 {}\r\n",
-                    size, name
-                ));
+            for (name, size, is_dir) in ramfs::list_dir(&self.arns_cwd) {
+                if is_dir {
+                    out.push_str(&format!(
+                        "drwxr-xr-x 1 arns arns        0 Jan 01 00:00 {}\r\n",
+                        name
+                    ));
+                } else {
+                    out.push_str(&format!(
+                        "-rw-r--r-- 1 arns arns {:>8} Jan 01 00:00 {}\r\n",
+                        size, name
+                    ));
+                }
             }
         }
         out.into_bytes()
@@ -293,9 +304,9 @@ impl FtpdServer {
                             false
                         }
                     } else {
-                        let old_k = old_name.trim_start_matches('/');
-                        let new_k = arg.trim_start_matches('/');
-                        ramfs::rename_nosync(old_k, new_k)
+                        let old_k = ramfs::normalize_path(&self.arns_cwd, &old_name);
+                        let new_k = ramfs::normalize_path(&self.arns_cwd, arg);
+                        ramfs::mv(&old_k, &new_k)
                     };
                     if ok {
                         self.send_ctrl("250 Rename successful.\r\n");
@@ -310,7 +321,8 @@ impl FtpdServer {
                 let ok = if self.in_fat {
                     fat32::remove(&resolve_fat_path(&self.fat_cwd, arg)).is_ok()
                 } else {
-                    false
+                    let p = ramfs::normalize_path(&self.arns_cwd, arg);
+                    ramfs::rmdir(&p).is_ok()
                 };
                 if ok {
                     self.send_ctrl("250 Directory removed.\r\n");
@@ -320,7 +332,11 @@ impl FtpdServer {
             }
             "PWD" | "XPWD" => {
                 let p = if !self.in_fat {
-                    String::from("/")
+                    if self.arns_cwd.is_empty() {
+                        String::from("/")
+                    } else {
+                        format!("/{}", self.arns_cwd)
+                    }
                 } else if self.fat_cwd == "/" {
                     String::from("/fat")
                 } else {
@@ -331,9 +347,13 @@ impl FtpdServer {
             "CWD" => {
                 if arg.is_empty() || arg == "/" {
                     self.in_fat = false;
+                    self.arns_cwd.clear();
                     self.fat_cwd = String::from("/");
                     self.send_ctrl("250 Directory changed to / (ArnsFS).\r\n");
-                } else if arg == "usb" || arg == "/usb" || arg.starts_with("/usb/") {
+                } else if (arg == "usb" && !self.in_fat && self.arns_cwd.is_empty())
+                    || arg == "/usb"
+                    || arg.starts_with("/usb/")
+                {
                     let vols = fat32::list_volumes();
                     if let Some(v) = vols.iter().find(|v| v.device.starts_with("usb")) {
                         let _ = fat32::mount(v.index);
@@ -353,7 +373,10 @@ impl FtpdServer {
                     } else {
                         self.send_ctrl("550 No USB FAT32 volume found.\r\n");
                     }
-                } else if arg == "fat" || arg == "/fat" || arg.starts_with("/fat/") {
+                } else if (arg == "fat" && !self.in_fat && self.arns_cwd.is_empty())
+                    || arg == "/fat"
+                    || arg.starts_with("/fat/")
+                {
                     let sub = arg.strip_prefix("/fat").unwrap_or("");
                     let p = if sub.is_empty() {
                         String::from("/")
@@ -381,7 +404,13 @@ impl FtpdServer {
                         }
                     }
                 } else {
-                    self.send_ctrl("550 Directory not found.\r\n");
+                    let next = ramfs::normalize_path(&self.arns_cwd, arg);
+                    if ramfs::is_dir(&next) {
+                        self.arns_cwd = next;
+                        self.send_ctrl("250 Directory changed.\r\n");
+                    } else {
+                        self.send_ctrl("550 Directory not found.\r\n");
+                    }
                 }
             }
             "CDUP" => {
@@ -391,6 +420,8 @@ impl FtpdServer {
                     } else {
                         self.fat_cwd = resolve_fat_path(&self.fat_cwd, "..");
                     }
+                } else {
+                    self.arns_cwd = ramfs::normalize_path(&self.arns_cwd, "..");
                 }
                 self.send_ctrl("250 OK.\r\n");
             }
@@ -439,7 +470,8 @@ impl FtpdServer {
                     let p = resolve_fat_path(&self.fat_cwd, arg);
                     fat32::read_file(&p).ok().map(|d| d.len())
                 } else {
-                    ramfs::read(arg.trim_start_matches('/')).map(|d| d.len())
+                    let p = ramfs::normalize_path(&self.arns_cwd, arg);
+                    ramfs::read(&p).map(|d| d.len())
                 };
                 if let Some(n) = sz {
                     self.send_ctrl(&format!("213 {}\r\n", n));
@@ -452,7 +484,8 @@ impl FtpdServer {
                     let p = resolve_fat_path(&self.fat_cwd, arg);
                     fat32::read_file(&p).ok()
                 } else {
-                    ramfs::read(arg.trim_start_matches('/'))
+                    let p = ramfs::normalize_path(&self.arns_cwd, arg);
+                    ramfs::read(&p)
                 };
                 if let Some(bytes) = data_opt {
                     self.pending = PendingDataOp::Send {
@@ -475,7 +508,7 @@ impl FtpdServer {
                     let path = if self.in_fat {
                         resolve_fat_path(&self.fat_cwd, arg)
                     } else {
-                        arg.trim_start_matches('/').to_string()
+                        ramfs::normalize_path(&self.arns_cwd, arg)
                     };
                     self.pending = PendingDataOp::Recv {
                         path,
@@ -490,7 +523,8 @@ impl FtpdServer {
                 let ok = if self.in_fat {
                     fat32::remove(&resolve_fat_path(&self.fat_cwd, arg)).is_ok()
                 } else {
-                    ramfs::remove(arg.trim_start_matches('/'))
+                    let p = ramfs::normalize_path(&self.arns_cwd, arg);
+                    ramfs::remove(&p)
                 };
                 if ok {
                     self.send_ctrl("250 File deleted.\r\n");
@@ -499,7 +533,9 @@ impl FtpdServer {
                 }
             }
             "MKD" | "XMKD" => {
-                if self.in_fat && !arg.is_empty() {
+                if arg.is_empty() {
+                    self.send_ctrl("501 Missing directory name.\r\n");
+                } else if self.in_fat {
                     let p = resolve_fat_path(&self.fat_cwd, arg);
                     if fat32::mkdir(&p).is_ok() {
                         self.send_ctrl(&format!("257 \"{}\" created.\r\n", p));
@@ -507,7 +543,12 @@ impl FtpdServer {
                         self.send_ctrl("550 Could not create directory.\r\n");
                     }
                 } else {
-                    self.send_ctrl("550 MKD is supported inside /fat or /usb.\r\n");
+                    let p = ramfs::normalize_path(&self.arns_cwd, arg);
+                    if ramfs::mkdir(&p) {
+                        self.send_ctrl(&format!("257 \"/{}\" created.\r\n", p));
+                    } else {
+                        self.send_ctrl("550 Could not create directory.\r\n");
+                    }
                 }
             }
             "QUIT" => {
