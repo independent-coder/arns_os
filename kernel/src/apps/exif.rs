@@ -825,10 +825,137 @@ pub fn run(filename: &str) {
         );
     } else if data.len() >= 12 && &data[0..4] == b"RIFF" && &data[8..12] == b"WAVE" {
         inspect_wav(&data);
+    } else if data.len() >= 12 && &data[0..4] == b"RIFF" && &data[8..12] == b"AVI " {
+        inspect_avi(&data);
+    } else if data.len() >= 12
+        && ((data[0] == 0x00 && data[1] == 0x00 && data[2] == 0x01 && data[3] == 0xBA)
+            || data[..data.len().min(64)]
+                .windows(4)
+                .any(|w| w == [0x00, 0x00, 0x01, 0xB3]))
+    {
+        inspect_mpeg(&data);
     } else if (data.len() >= 3 && &data[0..3] == b"ID3")
         || (data.len() >= 2 && data[0] == 0xFF && (data[1] & 0xE0) == 0xE0)
     {
         inspect_mp3(&data);
+    }
+}
+
+fn inspect_avi(data: &[u8]) {
+    let mut width = 0u32;
+    let mut height = 0u32;
+    let mut us_per_frame = 0u32;
+    let mut total_frames = 0u32;
+    let mut vcodec = String::from("Unknown");
+    let mut acodec = String::from("None");
+    let mut software = String::new();
+
+    fn walk(
+        data: &[u8],
+        start: usize,
+        end: usize,
+        width: &mut u32,
+        height: &mut u32,
+        us_per_frame: &mut u32,
+        total_frames: &mut u32,
+        vcodec: &mut String,
+        acodec: &mut String,
+        software: &mut String,
+        in_aud: &mut bool,
+    ) {
+        let mut pos = start;
+        while pos + 8 <= end {
+            let id = &data[pos..pos + 4];
+            let sz = u32::from_le_bytes([data[pos + 4], data[pos + 5], data[pos + 6], data[pos + 7]]) as usize;
+            let ps = pos + 8;
+            let pe = ps.saturating_add(sz).min(end);
+            if id == b"LIST" && ps + 4 <= pe {
+                let lt = &data[ps..ps + 4];
+                if lt == b"hdrl" || lt == b"strl" || lt == b"INFO" {
+                    let mut child_aud = *in_aud;
+                    if lt == b"strl" {
+                        child_aud = false;
+                    }
+                    walk(data, ps + 4, pe, width, height, us_per_frame, total_frames, vcodec, acodec, software, &mut child_aud);
+                }
+            } else if id == b"avih" && sz >= 40 {
+                *us_per_frame = u32::from_le_bytes([data[ps], data[ps + 1], data[ps + 2], data[ps + 3]]);
+                *total_frames = u32::from_le_bytes([data[ps + 16], data[ps + 17], data[ps + 18], data[ps + 19]]);
+                *width = u32::from_le_bytes([data[ps + 32], data[ps + 33], data[ps + 34], data[ps + 35]]);
+                *height = u32::from_le_bytes([data[ps + 36], data[ps + 37], data[ps + 38], data[ps + 39]]);
+            } else if id == b"strh" && sz >= 8 {
+                *in_aud = &data[ps..ps + 4] == b"auds";
+                if &data[ps..ps + 4] == b"vids" {
+                    let h = core::str::from_utf8(&data[ps + 4..ps + 8]).unwrap_or("????");
+                    *vcodec = h.to_string();
+                }
+            } else if id == b"strf" && *in_aud && sz >= 16 {
+                let tag = u16::from_le_bytes([data[ps], data[ps + 1]]);
+                let ch = u16::from_le_bytes([data[ps + 2], data[ps + 3]]);
+                let sr = u32::from_le_bytes([data[ps + 4], data[ps + 5], data[ps + 6], data[ps + 7]]);
+                let bps = u32::from_le_bytes([data[ps + 8], data[ps + 9], data[ps + 10], data[ps + 11]]);
+                let bits = u16::from_le_bytes([data[ps + 14], data[ps + 15]]);
+                let name = match tag {
+                    1 => "PCM",
+                    0x0055 => "MP3",
+                    _ => "Other",
+                };
+                *acodec = format!("{} (0x{:04X}) | {} Hz | {} ch | {}b | {} kbps", name, tag, sr, ch, bits, (bps * 8) / 1000);
+            } else if id == b"ISFT" && pe > ps {
+                if let Ok(s) = core::str::from_utf8(&data[ps..pe]) {
+                    *software = s.trim_end_matches('\0').trim().to_string();
+                }
+            }
+            let step = 8usize.saturating_add(sz).saturating_add(sz & 1);
+            if step == 0 {
+                break;
+            }
+            pos = pos.saturating_add(step);
+        }
+    }
+
+    let mut in_aud = false;
+    walk(data, 12, data.len(), &mut width, &mut height, &mut us_per_frame, &mut total_frames, &mut vcodec, &mut acodec, &mut software, &mut in_aud);
+    let fps = if us_per_frame > 0 { (1_000_000 + us_per_frame / 2) / us_per_frame } else { 0 };
+    let dur_s = if fps > 0 { total_frames as u64 / fps as u64 } else { 0 };
+    let total_kbps = if dur_s > 0 { (data.len() as u64 * 8) / (dur_s * 1000) } else { 0 };
+    println!("  Container  : RIFF AVI ({} MiB | {} kbps total)", data.len() / (1024 * 1024), total_kbps);
+    println!("  Video      : {} | {} x {} @ {} fps ({} frames)", vcodec, width, height, fps, total_frames);
+    println!("  Duration   : {}:{:02}", dur_s / 60, dur_s % 60);
+    println!("  Audio      : {}", acodec);
+    if !software.is_empty() {
+        println!("  Software   : {}", software);
+    }
+}
+
+fn inspect_mpeg(data: &[u8]) {
+    let kind = if data.len() >= 4 && data[0..4] == [0x00, 0x00, 0x01, 0xBA] {
+        "MPEG-PS Program Stream"
+    } else {
+        "Raw MPEG-1 Elementary Stream"
+    };
+    println!("  Container  : {} ({} MiB)", kind, data.len() / (1024 * 1024));
+    if let Some(pos) = data[..data.len().min(65536)].windows(4).position(|w| w == [0x00, 0x00, 0x01, 0xB3]) {
+        if pos + 8 <= data.len() {
+            let b0 = data[pos + 4] as u32;
+            let b1 = data[pos + 5] as u32;
+            let b2 = data[pos + 6] as u32;
+            let b3 = data[pos + 7] as u32;
+            let w = (b0 << 4) | (b1 >> 4);
+            let h = ((b1 & 0x0F) << 8) | b2;
+            let fps_s = match b3 & 0x0F {
+                1 => "23.976",
+                2 => "24",
+                3 => "25",
+                4 => "29.97",
+                5 => "30",
+                6 => "50",
+                7 => "59.94",
+                8 => "60",
+                _ => "?",
+            };
+            println!("  MPEG-1 Seq : {} x {} @ {} fps", w, h, fps_s);
+        }
     }
 }
 

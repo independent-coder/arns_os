@@ -57,13 +57,13 @@ pub fn poll() {
         return;
     };
 
-    // 1. Background HTTP / FTP servers (drains up to 32 NIC frames per tick)
+    // 1. Background HTTP / FTP / SSH servers (burst-drains NIC RX ring; returns immediately when idle)
     if let Some(srv) = mgr.httpd.as_mut() {
-        srv.poll_packets(32, false);
+        srv.poll_packets(256, false);
     } else if let Some(srv) = mgr.ftpd.as_mut() {
-        srv.poll_packets(32, false);
+        srv.poll_packets(512, false);
     } else if let Some(srv) = mgr.sshd.as_mut() {
-        srv.poll_packets(32, false);
+        srv.poll_packets(256, false);
     } else if mgr.netd_running && nic_is_present() {
         // 2. Background ARP responder when httpd/ftpd aren't owning the RX ring
         let mut buf = [0u8; 256];

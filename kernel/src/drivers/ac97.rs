@@ -671,6 +671,15 @@ pub fn stop() {
 
 /// Start playing a WAV file in the background (returns immediately to the shell!).
 pub fn start_wav_bg(name: &str, data: &[u8]) -> Result<(), &'static str> {
+    start_wav_bg_opts(name, data, false)
+}
+
+/// Start playing a WAV file in the background without printing to the console (for fullscreen apps).
+pub fn start_wav_bg_quiet(name: &str, data: &[u8]) -> Result<(), &'static str> {
+    start_wav_bg_opts(name, data, true)
+}
+
+fn start_wav_bg_opts(name: &str, data: &[u8], quiet: bool) -> Result<(), &'static str> {
     if !is_present() {
         return Err("No AC'97 16-bit audio device detected.");
     }
@@ -722,15 +731,17 @@ pub fn start_wav_bg(name: &str, data: &[u8]) -> Result<(), &'static str> {
     }
 
     let dur_ms = (src_frames as u64 * 1000) / (sample_rate as u64);
-    println!(
-        "Playing WAV in background: {} ({} Hz, {}-bit {}, {}.{:01}s) — 'audio stop' to stop.",
-        name,
-        sample_rate,
-        bits_per_sample,
-        if channels == 2 { "stereo" } else { "mono" },
-        dur_ms / 1000,
-        (dur_ms % 1000) / 100
-    );
+    if !quiet {
+        println!(
+            "Playing WAV in background: {} ({} Hz, {}-bit {}, {}.{:01}s) — 'audio stop' to stop.",
+            name,
+            sample_rate,
+            bits_per_sample,
+            if channels == 2 { "stereo" } else { "mono" },
+            dur_ms / 1000,
+            (dur_ms % 1000) / 100
+        );
+    }
 
     stop();
 
@@ -811,6 +822,15 @@ pub fn start_aaz_bg(name: &str, data: &[u8]) -> Result<(), &'static str> {
 
 /// Start streaming an MP3 file in the background (returns immediately to the shell!).
 pub fn start_mp3_bg(name: &str, data: Vec<u8>) -> Result<(), &'static str> {
+    start_mp3_bg_opts(name, data, false)
+}
+
+/// Start streaming an MP3 file in the background without printing to the console (for fullscreen apps).
+pub fn start_mp3_bg_quiet(name: &str, data: Vec<u8>) -> Result<(), &'static str> {
+    start_mp3_bg_opts(name, data, true)
+}
+
+fn start_mp3_bg_opts(name: &str, data: Vec<u8>, quiet: bool) -> Result<(), &'static str> {
     if !is_present() {
         return Err("No AC'97 16-bit audio device detected.");
     }
@@ -818,10 +838,12 @@ pub fn start_mp3_bg(name: &str, data: Vec<u8>) -> Result<(), &'static str> {
     if let Some(ac97) = AC97.lock().as_mut() {
         ac97.reset_pcm_out();
     }
-    println!(
-        "Streaming MP3 in background: {} — 'audio stop' to stop.",
-        name
-    );
+    if !quiet {
+        println!(
+            "Streaming MP3 in background: {} — 'audio stop' to stop.",
+            name
+        );
+    }
     *BG_PLAYER.lock() = Some(BgPlayer {
         name: name.to_string(),
         track: BgTrack::Mp3 {

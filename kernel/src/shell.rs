@@ -287,36 +287,57 @@ pub fn handle_key(key: DecodedKey) {
                 let mut shell = SHELL.lock();
                 if let Ok(current) = core::str::from_utf8(&shell.buffer[..shell.len]) {
                     let prev_len = shell.len;
-                    let completed: Option<String> = if let Some((cmd_part, arg_part)) = current.split_once(' ') {
-                        let prefix = arg_part.trim_start();
-                        let prefix_low = prefix.to_ascii_lowercase();
-                        let files: Vec<(String, usize)> = if shell.in_fat32 {
-                            let dir = if shell.fat_cwd.is_empty() { "/" } else { shell.fat_cwd.as_str() };
-                            crate::fat32::list_dir(dir)
+                    let completed: Option<String> = if let Some((before_last_sp, last_tok)) = current.rsplit_once(' ') {
+                        let (dir_prefix, file_prefix) = match last_tok.rsplit_once('/') {
+                            Some((d, f)) => (Some(d), f),
+                            None => (None, last_tok),
+                        };
+                        let prefix_low = file_prefix.to_ascii_lowercase();
+                        let entries: Vec<(String, bool)> = if shell.in_fat32 {
+                            let base_dir = if shell.fat_cwd.is_empty() { "/" } else { shell.fat_cwd.as_str() };
+                            let target_dir = match dir_prefix {
+                                Some(d) => resolve_fat_path(base_dir, if d.is_empty() { "/" } else { d }),
+                                None => base_dir.to_string(),
+                            };
+                            crate::fat32::list_dir(&target_dir)
                                 .unwrap_or_default()
                                 .into_iter()
-                                .map(|e| (e.name, e.size as usize))
+                                .map(|e| (e.name, e.is_dir))
                                 .collect()
                         } else {
-                            crate::ramfs::list_dir(&shell.arns_cwd)
+                            let target_dir = match dir_prefix {
+                                Some(d) => crate::ramfs::normalize_path(&shell.arns_cwd, if d.is_empty() { "/" } else { d }),
+                                None => shell.arns_cwd.clone(),
+                            };
+                            crate::ramfs::list_dir(&target_dir)
                                 .into_iter()
-                                .map(|(n, sz, _)| (n, sz))
+                                .map(|(n, _, is_dir)| (n, is_dir))
                                 .collect()
                         };
-                        let matches: Vec<&str> = files
+                        let matches: Vec<(&str, bool)> = entries
                             .iter()
-                            .map(|(n, _)| n.as_str())
-                            .filter(|n| n.to_ascii_lowercase().starts_with(&prefix_low))
+                            .map(|(n, d)| (n.as_str(), *d))
+                            .filter(|(n, _)| n.to_ascii_lowercase().starts_with(&prefix_low))
                             .collect();
-                        if matches.len() == 1 {
-                            let mut s = String::from(cmd_part);
+                        let build_out = |name: &str, is_dir: bool| -> String {
+                            let mut s = String::from(before_last_sp);
                             s.push(' ');
-                            s.push_str(matches[0]);
-                            Some(s)
+                            if let Some(dp) = dir_prefix {
+                                s.push_str(dp);
+                                s.push('/');
+                            }
+                            s.push_str(name);
+                            if is_dir {
+                                s.push('/');
+                            }
+                            s
+                        };
+                        if matches.len() == 1 {
+                            Some(build_out(matches[0].0, matches[0].1))
                         } else if matches.len() > 1 {
-                            let first = matches[0].as_bytes();
+                            let first = matches[0].0.as_bytes();
                             let mut lcp = first.len();
-                            for m in &matches[1..] {
+                            for (m, _) in &matches[1..] {
                                 let mb = m.as_bytes();
                                 let mut k = 0;
                                 while k < lcp && k < mb.len() && first[k].eq_ignore_ascii_case(&mb[k]) {
@@ -324,11 +345,8 @@ pub fn handle_key(key: DecodedKey) {
                                 }
                                 lcp = k;
                             }
-                            if lcp > prefix.len() {
-                                let mut s = String::from(cmd_part);
-                                s.push(' ');
-                                s.push_str(&matches[0][..lcp]);
-                                Some(s)
+                            if lcp > file_prefix.len() {
+                                Some(build_out(&matches[0].0[..lcp], false))
                             } else {
                                 None
                             }

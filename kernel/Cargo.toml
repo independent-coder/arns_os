@@ -1,6 +1,6 @@
 [package]
 name = "arns_os"
-version = "0.8.1"
+version = "0.8.2"
 edition = "2024"
 license = "Apache-2.0"
 
@@ -18,6 +18,7 @@ embedded-tls = { version = "0.17", default-features = false, features = ["alloc"
 embedded-io = "0.6"
 rand_core = { version = "0.6", default-features = false }
 nanomp3 = { version = "0.1", default-features = false }
+plmpeg = { version = "0.1", default-features = false }
 aes = { version = "0.8", default-features = false }
 ctr = { version = "0.9", default-features = false }
 hmac = { version = "0.12", default-features = false }

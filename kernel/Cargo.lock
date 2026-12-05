@@ -39,7 +39,7 @@ dependencies = [
 
 [[package]]
 name = "arns_os"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "aes",
  "bootloader_api",
@@ -54,6 +54,7 @@ dependencies = [
  "p256",
  "pc-keyboard",
  "pic8259",
+ "plmpeg",
  "rand_core",
  "sha2",
  "spin",
@@ -487,6 +488,12 @@ checksum = "62d9a86c292b165f757e47e7fd66855def189b2564609bc4203727b27c33db22"
 dependencies = [
  "x86_64",
 ]
+
+[[package]]
+name = "plmpeg"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "38b4d3af61d2216de55b08971698ec224b084faadb00e335c83e37700faa7b01"
 
 [[package]]
 name = "polyval"

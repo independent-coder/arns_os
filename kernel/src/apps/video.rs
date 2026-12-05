@@ -6,9 +6,15 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use pc_keyboard::{DecodedKey, KeyCode};
 use spin::Mutex;
 
-use crate::{ac97, fat32, fb, interrupts, ramfs};
+use crate::{ac97, fat32, fb, interrupts, mouse, ramfs};
 
 static ACTIVE: AtomicBool = AtomicBool::new(false);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum VideoCodec {
+    Mjpeg,
+    Mpeg1,
+}
 
 struct AudioTrack {
     chunks: Vec<(usize, usize)>, // (offset, len) in `raw` — zero-copy!
@@ -21,8 +27,13 @@ struct AudioTrack {
 
 struct VideoState {
     filename: String,
+    container: &'static str,
+    codec: VideoCodec,
     raw: Vec<u8>,
     frames: Vec<(usize, usize)>, // (offset, len) in `raw`
+    mpeg_dec: Option<plmpeg::Decoder>,
+    mpeg_push_idx: usize,
+    mpeg_seq_hdr: Vec<u8>,
     width: usize,
     height: usize,
     fps_num: u64,
@@ -39,10 +50,16 @@ struct VideoState {
     paused: bool,
     looping: bool,
     show_hud: bool,
+    show_info: bool,
     dirty: bool,
+    prev_mouse_left: bool,
     // Stats
     frames_rendered: u64,
     frames_dropped: u64,
+    total_decode_cycles: u64,
+    fps_win_tick: u64,
+    fps_win_frames: u64,
+    live_fps: u64,
 }
 
 static STATE: Mutex<Option<VideoState>> = Mutex::new(None);
@@ -68,6 +85,8 @@ fn rd_u32_le(b: &[u8], off: usize) -> u32 {
 }
 
 struct ParsedVideo {
+    container: &'static str,
+    codec: VideoCodec,
     frames: Vec<(usize, usize)>,
     width: usize,
     height: usize,
@@ -146,8 +165,8 @@ fn parse_avi_list(
                 *aud_bits = if *aud_is_mp3 { 16 } else { rd_u16_le(data, payload_start + 14) };
             }
         } else if fourcc.len() == 4 && (&fourcc[2..4] == b"dc" || &fourcc[2..4] == b"db") {
-            if size >= 2 && data[payload_start] == 0xFF && data[payload_start + 1] == 0xD8 {
-                out_frames.push((payload_start, size));
+            if size >= 2 && payload_end > payload_start {
+                out_frames.push((payload_start, payload_end - payload_start));
             }
         } else if fourcc.len() == 4 && &fourcc[2..4] == b"wb" && payload_end > payload_start {
             let len = payload_end - payload_start;
@@ -196,8 +215,18 @@ fn parse_video(data: &[u8]) -> Result<ParsedVideo, &'static str> {
         );
 
         if frames.is_empty() {
-            return Err("AVI contains no MJPEG video frames (encode with -c:v mjpeg)");
+            return Err("AVI contains no video frames (encode with -c:v mpeg1video or mjpeg)");
         }
+
+        // Detect MJPEG (FF D8) vs MPEG-1 (00 00 01 ..) from first non-empty video chunk
+        let (f0_off, f0_len) = frames[0];
+        let codec = if f0_len >= 2 && data[f0_off] == 0xFF && data[f0_off + 1] == 0xD8 {
+            VideoCodec::Mjpeg
+        } else if f0_len >= 4 && data[f0_off] == 0x00 && data[f0_off + 1] == 0x00 && data[f0_off + 2] == 0x01 {
+            VideoCodec::Mpeg1
+        } else {
+            return Err("Unsupported AVI video codec (use -c:v mpeg1video or -c:v mjpeg)");
+        };
 
         let fps_num = (1_000_000u64 + (us_per_frame as u64 / 2)) / (us_per_frame as u64).max(1);
         let fps_num = fps_num.clamp(1, 60);
@@ -215,12 +244,103 @@ fn parse_video(data: &[u8]) -> Result<ParsedVideo, &'static str> {
         };
 
         return Ok(ParsedVideo {
+            container: "RIFF AVI",
+            codec,
             frames,
             width,
             height,
             fps_num,
             fps_den: 1,
             audio,
+        });
+    }
+
+    // MPEG-PS Program Stream (.mpg / .mpeg): starts with 00 00 01 BA pack start code
+    if data.len() >= 16 && data[0] == 0x00 && data[1] == 0x00 && data[2] == 0x01 && data[3] == 0xBA {
+        let mut vid_chunks = Vec::new();
+        let mut i = 0usize;
+        while i + 6 < data.len() {
+            if data[i] == 0x00 && data[i + 1] == 0x00 && data[i + 2] == 0x01 {
+                let code = data[i + 3];
+                if code == 0xBA {
+                    // MPEG-1 pack header (12 B) or MPEG-2 pack header (14+ B)
+                    if i + 4 < data.len() && (data[i + 4] & 0xC0) == 0x40 && i + 14 <= data.len() {
+                        let stuff = (data[i + 13] & 0x07) as usize;
+                        i += 14 + stuff;
+                    } else {
+                        i += 12;
+                    }
+                    continue;
+                } else if code >= 0xBB {
+                    let pkt_len = u16::from_be_bytes([data[i + 4], data[i + 5]]) as usize;
+                    let payload_start = i + 6;
+                    let pkt_end = (payload_start + pkt_len).min(data.len());
+                    if (0xE0..=0xEF).contains(&code) && payload_start < pkt_end {
+                        // Skip PES header bytes (MPEG-1 stuffing 0xFF + STD + PTS/DTS, or MPEG-2 0x80..)
+                        let mut p = payload_start;
+                        if p + 3 <= pkt_end && (data[p] & 0xC0) == 0x80 {
+                            let hdr_len = data[p + 2] as usize;
+                            p = (p + 3 + hdr_len).min(pkt_end);
+                        } else {
+                            while p < pkt_end && data[p] == 0xFF {
+                                p += 1;
+                            }
+                            if p < pkt_end && (data[p] & 0xC0) == 0x40 {
+                                p = (p + 2).min(pkt_end);
+                            }
+                            if p < pkt_end {
+                                let b = data[p];
+                                if (b & 0xF0) == 0x20 {
+                                    p = (p + 5).min(pkt_end);
+                                } else if (b & 0xF0) == 0x30 {
+                                    p = (p + 10).min(pkt_end);
+                                } else if b == 0x0F {
+                                    p = (p + 1).min(pkt_end);
+                                }
+                            }
+                        }
+                        if p < pkt_end {
+                            vid_chunks.push((p, pkt_end - p));
+                        }
+                    }
+                    i = pkt_end;
+                    continue;
+                }
+            }
+            i += 1;
+        }
+        if !vid_chunks.is_empty() {
+            return Ok(ParsedVideo {
+                container: "MPEG-PS",
+                codec: VideoCodec::Mpeg1,
+                frames: vid_chunks,
+                width: 0,
+                height: 0,
+                fps_num: 24,
+                fps_den: 1,
+                audio: None,
+            });
+        }
+    }
+
+    // Raw MPEG-1 elementary stream (.m1v / .mpg) check: look for sequence header 00 00 01 B3
+    if data.len() >= 12 && data[..data.len().min(64)].windows(4).any(|w| w == [0x00, 0x00, 0x01, 0xB3]) {
+        let mut chunks = Vec::new();
+        let mut off = 0usize;
+        while off < data.len() {
+            let len = (data.len() - off).min(32 * 1024);
+            chunks.push((off, len));
+            off += len;
+        }
+        return Ok(ParsedVideo {
+            container: "Raw MPEG-1",
+            codec: VideoCodec::Mpeg1,
+            frames: chunks,
+            width: 0,
+            height: 0,
+            fps_num: 24,
+            fps_den: 1,
+            audio: None,
         });
     }
 
@@ -255,6 +375,8 @@ fn parse_video(data: &[u8]) -> Result<ParsedVideo, &'static str> {
     }
 
     Ok(ParsedVideo {
+        container: "Raw MJPEG",
+        codec: VideoCodec::Mjpeg,
         frames,
         width: 0,
         height: 0,
@@ -357,7 +479,7 @@ fn sync_audio_to_frame(st: &VideoState, frame_idx: usize) {
         let total_f = st.frames.len().max(1) as u64;
         let byte_off = ((aud.total_bytes as u64) * (frame_idx as u64)) / total_f;
         if let Some(mp3) = build_mp3_from_offset(&st.raw, aud, byte_off as usize) {
-            let _ = ac97::start_mp3_bg(&st.filename, mp3);
+            let _ = ac97::start_mp3_bg_quiet(&st.filename, mp3);
         }
     } else {
         let bytes_per_sec = (aud.sample_rate as u64)
@@ -365,9 +487,140 @@ fn sync_audio_to_frame(st: &VideoState, frame_idx: usize) {
             * ((aud.bits_per_sample / 8).max(1) as u64);
         let byte_off = ((frame_idx as u64) * bytes_per_sec * st.fps_den) / st.fps_num.max(1);
         if let Some(wav) = build_wav_from_offset(&st.raw, aud, byte_off as usize) {
-            let _ = ac97::start_wav_bg(&st.filename, &wav);
+            let _ = ac97::start_wav_bg_quiet(&st.filename, &wav);
         }
     }
+}
+
+fn yuv420_to_rgb(frame: &plmpeg::Frame, out: &mut Vec<u8>) {
+    let w = frame.width;
+    let h = frame.height;
+    let needed = w * h * 3;
+    if out.len() != needed {
+        out.resize(needed, 0);
+    }
+    let y_stride = frame.y.width;
+    let c_stride = frame.cb.width;
+    let y_data = &frame.y.data;
+    let cb_data = &frame.cb.data;
+    let cr_data = &frame.cr.data;
+
+    for y in 0..h {
+        let y_row = y * y_stride;
+        let c_row = (y >> 1) * c_stride;
+        let dst_row = y * w * 3;
+        for x in 0..w {
+            let yv = y_data[y_row + x] as i32 - 16;
+            let cx = x >> 1;
+            let cb = cb_data[c_row + cx] as i32 - 128;
+            let cr = cr_data[c_row + cx] as i32 - 128;
+            let c298 = 298 * yv + 128;
+            let r = ((c298 + 409 * cr) >> 8).clamp(0, 255) as u8;
+            let g = ((c298 - 100 * cb - 208 * cr) >> 8).clamp(0, 255) as u8;
+            let b = ((c298 + 516 * cb) >> 8).clamp(0, 255) as u8;
+            let p = dst_row + x * 3;
+            out[p] = r;
+            out[p + 1] = g;
+            out[p + 2] = b;
+        }
+    }
+}
+
+fn extract_mpeg1_seq_hdr(data: &[u8]) -> Vec<u8> {
+    if let Some(pos) = data.windows(4).position(|w| w == [0x00, 0x00, 0x01, 0xB3]) {
+        // Sequence header ends at the next start code (00 00 01 XX) after byte +12
+        let tail = &data[pos..];
+        let end = tail[12.min(tail.len())..]
+            .windows(3)
+            .position(|w| w == [0x00, 0x00, 0x01])
+            .map(|p| p + 12)
+            .unwrap_or(tail.len().min(140));
+        return tail[..end].to_vec();
+    }
+    Vec::new()
+}
+
+fn decode_next_mpeg1_frame(st: &mut VideoState) -> bool {
+    let Some(ref mut dec) = st.mpeg_dec else {
+        return false;
+    };
+    loop {
+        match dec.decode() {
+            Ok(plmpeg::DecodeStatus::FrameReady) => {
+                if let Some(seq) = dec.sequence() {
+                    if st.width == 0 || st.height == 0 {
+                        st.width = seq.width;
+                        st.height = seq.height;
+                    }
+                    if seq.frame_rate.denominator > 0 {
+                        let fps = (seq.frame_rate.numerator as u64 + (seq.frame_rate.denominator as u64 / 2))
+                            / (seq.frame_rate.denominator as u64);
+                        if fps > 0 && fps <= 60 {
+                            st.fps_num = fps;
+                            st.fps_den = 1;
+                        }
+                    }
+                }
+                if let Some(frame) = dec.frame() {
+                    st.last_w = frame.width;
+                    st.last_h = frame.height;
+                    yuv420_to_rgb(frame, &mut st.last_rgb);
+                    return true;
+                }
+                return false;
+            }
+            Ok(plmpeg::DecodeStatus::NeedMoreData) => {
+                if st.mpeg_push_idx < st.frames.len() {
+                    let (off, len) = st.frames[st.mpeg_push_idx];
+                    st.mpeg_push_idx += 1;
+                    let _ = dec.push(&st.raw[off..off + len]);
+                } else {
+                    dec.finish();
+                }
+            }
+            Ok(plmpeg::DecodeStatus::EndOfStream) | Err(_) => {
+                return false;
+            }
+        }
+    }
+}
+
+fn seek_mpeg1_to_frame(st: &mut VideoState, target: usize) {
+    let Some(ref mut dec) = st.mpeg_dec else {
+        return;
+    };
+    dec.reset();
+    // Find nearest preceding keyframe / GOP / sequence header chunk
+    let mut key_idx = target.min(st.frames.len().saturating_sub(1));
+    while key_idx > 0 {
+        let (off, len) = st.frames[key_idx];
+        let s = &st.raw[off..off + len];
+        if s.len() >= 4
+            && s[0] == 0x00
+            && s[1] == 0x00
+            && s[2] == 0x01
+            && (s[3] == 0xB3 || s[3] == 0xB8)
+        {
+            break;
+        }
+        key_idx -= 1;
+    }
+    // If key chunk starts with GOP (B8) without sequence header (B3), prime with cached sequence header
+    let (koff, klen) = st.frames[key_idx];
+    let has_seq = st.raw[koff..koff + klen.min(16)]
+        .windows(4)
+        .any(|w| w == [0x00, 0x00, 0x01, 0xB3]);
+    if !has_seq && !st.mpeg_seq_hdr.is_empty() {
+        let _ = dec.push(&st.mpeg_seq_hdr);
+    }
+    st.mpeg_push_idx = key_idx;
+    let steps = target.saturating_sub(key_idx).min(48);
+    for _ in 0..=steps {
+        if !decode_next_mpeg1_frame(st) {
+            break;
+        }
+    }
+    st.last_decoded = Some(target);
 }
 
 fn decode_jpeg_frame(slice: &[u8]) -> Option<(usize, usize, Vec<u8>)> {
@@ -425,10 +678,23 @@ fn start_internal(display_name: &str, fat_path: Option<&str>) {
         }
     };
 
+    let is_mpeg1 = parsed.codec == VideoCodec::Mpeg1;
+    let seq_hdr = if is_mpeg1 && !parsed.frames.is_empty() {
+        let (o0, l0) = parsed.frames[0];
+        extract_mpeg1_seq_hdr(&raw[o0..o0 + l0])
+    } else {
+        Vec::new()
+    };
+
     let mut st = VideoState {
         filename: display_name.to_string(),
+        container: parsed.container,
+        codec: parsed.codec,
         raw,
         frames: parsed.frames,
+        mpeg_dec: if is_mpeg1 { Some(plmpeg::Decoder::new()) } else { None },
+        mpeg_push_idx: 0,
+        mpeg_seq_hdr: seq_hdr,
         width: parsed.width,
         height: parsed.height,
         fps_num: parsed.fps_num,
@@ -444,13 +710,23 @@ fn start_internal(display_name: &str, fat_path: Option<&str>) {
         paused: false,
         looping: true,
         show_hud: true,
+        show_info: false,
         dirty: true,
+        prev_mouse_left: false,
         frames_rendered: 0,
         frames_dropped: 0,
+        total_decode_cycles: 0,
+        fps_win_tick: interrupts::ticks(),
+        fps_win_frames: 0,
+        live_fps: parsed.fps_num,
     };
 
     // Decode first frame immediately so dimensions are known
-    if let Some(&(off, len)) = st.frames.first() {
+    if st.codec == VideoCodec::Mpeg1 {
+        if decode_next_mpeg1_frame(&mut st) {
+            st.last_decoded = Some(0);
+        }
+    } else if let Some(&(off, len)) = st.frames.first() {
         if let Some((w, h, rgb)) = decode_jpeg_frame(&st.raw[off..off + len]) {
             st.width = w;
             st.height = h;
@@ -469,8 +745,23 @@ fn start_internal(display_name: &str, fat_path: Option<&str>) {
     render();
 }
 
+fn seek_to_frame(st: &mut VideoState, target: usize) {
+    let max_f = st.frames.len().saturating_sub(1);
+    let next = target.min(max_f);
+    st.cur_frame = next;
+    st.play_start_frame = next;
+    st.play_start_tick = interrupts::ticks();
+    st.last_decoded = None;
+    if st.codec == VideoCodec::Mpeg1 {
+        seek_mpeg1_to_frame(st, next);
+    }
+    sync_audio_to_frame(st, next);
+    st.dirty = true;
+}
+
 pub fn handle_key(key: DecodedKey) {
     let mut seek_delta: Option<isize> = None;
+    let mut seek_pct: Option<usize> = None;
     let mut toggle_pause = false;
 
     match key {
@@ -492,6 +783,15 @@ pub fn handle_key(key: DecodedKey) {
         DecodedKey::RawKey(KeyCode::ArrowLeft) => {
             seek_delta = Some(-5); // -5 seconds
         }
+        DecodedKey::RawKey(KeyCode::PageUp) => {
+            seek_delta = Some(30); // +30 seconds
+        }
+        DecodedKey::RawKey(KeyCode::PageDown) => {
+            seek_delta = Some(-30); // -30 seconds
+        }
+        DecodedKey::Unicode(c @ '0'..='9') => {
+            seek_pct = Some(((c as u8 - b'0') as usize) * 10);
+        }
         DecodedKey::RawKey(KeyCode::ArrowUp) | DecodedKey::Unicode('+') | DecodedKey::Unicode('=') => {
             let v = ac97::volume().saturating_add(10).min(100);
             ac97::set_volume(v);
@@ -506,9 +806,15 @@ pub fn handle_key(key: DecodedKey) {
                 st.dirty = true;
             }
         }
-        DecodedKey::Unicode('h') | DecodedKey::Unicode('H') => {
+        DecodedKey::Unicode('h') | DecodedKey::Unicode('H') | DecodedKey::Unicode('f') | DecodedKey::Unicode('F') => {
             if let Some(st) = STATE.lock().as_mut() {
                 st.show_hud = !st.show_hud;
+                st.dirty = true;
+            }
+        }
+        DecodedKey::Unicode('i') | DecodedKey::Unicode('I') => {
+            if let Some(st) = STATE.lock().as_mut() {
+                st.show_info = !st.show_info;
                 st.dirty = true;
             }
         }
@@ -538,12 +844,12 @@ pub fn handle_key(key: DecodedKey) {
             let delta_frames = delta_secs * (st.fps_num as isize);
             let max_f = st.frames.len().saturating_sub(1) as isize;
             let next = (st.cur_frame as isize + delta_frames).clamp(0, max_f) as usize;
-            st.cur_frame = next;
-            st.play_start_frame = next;
-            st.play_start_tick = interrupts::ticks();
-            st.last_decoded = None;
-            sync_audio_to_frame(st, next);
-            st.dirty = true;
+            seek_to_frame(st, next);
+        }
+    } else if let Some(pct) = seek_pct {
+        if let Some(st) = STATE.lock().as_mut() {
+            let next = (st.frames.len() * pct) / 100;
+            seek_to_frame(st, next);
         }
     }
 }
@@ -573,6 +879,9 @@ pub fn update() {
                     st.play_start_frame = 0;
                     st.play_start_tick = now;
                     st.last_decoded = None;
+                    if st.codec == VideoCodec::Mpeg1 {
+                        seek_mpeg1_to_frame(st, 0);
+                    }
                     sync_audio_to_frame(st, 0);
                 } else {
                     st.cur_frame = st.frames.len() - 1;
@@ -588,16 +897,57 @@ pub fn update() {
             }
         }
 
+        // Mouse click on bottom progress bar to seek directly!
+        let (mx_i, my_i, mbtn) = mouse::state_hd();
+        let mx = mx_i.max(0) as usize;
+        let my = my_i.max(0) as usize;
+        let mleft = (mbtn & 1) != 0;
+        let (fb_w, fb_h) = fb::dimensions();
+        if mleft && !st.prev_mouse_left && st.show_hud && fb_w > 260 && fb_h > 44 {
+            let bar_x = 120usize;
+            let bar_w = fb_w.saturating_sub(240);
+            let by = fb_h - 38;
+            if mx >= bar_x && mx < bar_x + bar_w && my >= by && my <= by + 20 {
+                let target = ((mx - bar_x) * st.frames.len()) / bar_w.max(1);
+                seek_to_frame(st, target);
+            }
+        }
+        st.prev_mouse_left = mleft;
+
         if st.last_decoded != Some(st.cur_frame) {
-            if let Some(&(off, len)) = st.frames.get(st.cur_frame) {
+            let t0 = unsafe { core::arch::x86_64::_rdtsc() };
+            let mut decoded_ok = false;
+            if st.codec == VideoCodec::Mpeg1 {
+                let prev = st.last_decoded.unwrap_or(0);
+                let steps = st.cur_frame.saturating_sub(prev).clamp(1, 6);
+                for _ in 0..steps {
+                    if decode_next_mpeg1_frame(st) {
+                        decoded_ok = true;
+                    } else {
+                        break;
+                    }
+                }
+            } else if let Some(&(off, len)) = st.frames.get(st.cur_frame) {
                 if let Some((w, h, rgb)) = decode_jpeg_frame(&st.raw[off..off + len]) {
                     st.last_w = w;
                     st.last_h = h;
                     st.last_rgb = rgb;
-                    st.last_decoded = Some(st.cur_frame);
-                    st.frames_rendered += 1;
-                    should_render = true;
+                    decoded_ok = true;
                 }
+            }
+            if decoded_ok {
+                let t1 = unsafe { core::arch::x86_64::_rdtsc() };
+                st.total_decode_cycles = st.total_decode_cycles.saturating_add(t1.wrapping_sub(t0));
+                st.last_decoded = Some(st.cur_frame);
+                st.frames_rendered += 1;
+                st.fps_win_frames += 1;
+                let now = interrupts::ticks();
+                if now.wrapping_sub(st.fps_win_tick) >= interrupts::TIMER_HZ {
+                    st.live_fps = st.fps_win_frames;
+                    st.fps_win_frames = 0;
+                    st.fps_win_tick = now;
+                }
+                should_render = true;
             }
         }
 
@@ -686,9 +1036,13 @@ fn render() {
             } else {
                 String::from("No Audio")
             };
+            let codec_lbl = match st.codec {
+                VideoCodec::Mjpeg => "MJPEG",
+                VideoCodec::Mpeg1 => "MPEG-1",
+            };
             let left_hdr = format!(
-                "ArnsVideo | {} | {}x{} @ {}fps | {}",
-                st.filename, st.width, st.height, st.fps_num, aud_lbl
+                "ArnsVideo | {} | {} {}x{} @ {}fps | {}",
+                st.filename, codec_lbl, st.width, st.height, st.fps_num, aud_lbl
             );
             f.draw_str_8x8(10, 10, &left_hdr, 125, 207, 255, 1);
 
@@ -723,8 +1077,65 @@ fn render() {
             let fx = fb_w.saturating_sub(fr_s.len() * 8 + 10);
             f.draw_str_8x8(fx, by + 7, &fr_s, 187, 154, 247, 1);
 
-            let hints = "Space:Play/Pause  <-/->:Seek +/-5s  Up/Dn:Vol  L:Loop  H:HUD  Q/Esc:Quit";
+            let hints = "Space:Play/Pause  <-/->:+/-5s  PgUp/Dn:+/-30s  0-9:Jump%  I:Info  H/F:HUD  L:Loop  Up/Dn:Vol  Esc:Quit";
             f.draw_str_8x8(10, by + 23, hints, 155, 168, 205, 1);
+        }
+
+        // Extensive toggleable Video & File Info Card (I)
+        if st.show_info {
+            let cw = 420usize.min(fb_w.saturating_sub(24));
+            let ch = 224usize;
+            let cx = 14usize;
+            let cy = top_h + 14;
+            f.fill_rect(cx, cy, cw, ch, 18, 22, 34);
+            f.draw_rect_outline(cx, cy, cw, ch, 122, 162, 247);
+            f.fill_rect(cx + 1, cy + 1, cw - 2, 20, 28, 34, 54);
+            f.draw_str_8x8(cx + 10, cy + 7, "ArnsVideo Extensive Info (I to hide)", 125, 207, 255, 1);
+
+            let total_secs = ((st.frames.len() as u64) / st.fps_num.max(1)).max(1);
+            let file_kib = st.raw.len() / 1024;
+            let file_mib = file_kib / 1024;
+            let total_kbps = ((st.raw.len() as u64) * 8) / (total_secs * 1000).max(1);
+            let (aud_desc, aud_bytes, aud_kbps) = if let Some(ref a) = st.audio {
+                let kind = if a.is_mp3 { "MP3" } else { "PCM" };
+                let kbps = ((a.total_bytes as u64) * 8) / (total_secs * 1000).max(1);
+                (
+                    format!("{} {}Hz {}ch {}b", kind, a.sample_rate, a.channels, a.bits_per_sample),
+                    a.total_bytes,
+                    kbps,
+                )
+            } else {
+                (String::from("None"), 0usize, 0u64)
+            };
+            let vid_bytes = st.raw.len().saturating_sub(aud_bytes);
+            let vid_kbps = ((vid_bytes as u64) * 8) / (total_secs * 1000).max(1);
+            let avg_dec_us = if st.frames_rendered > 0 {
+                let avg_cyc = st.total_decode_cycles / st.frames_rendered;
+                (avg_cyc * 1000) / interrupts::tsc_per_ms()
+            } else {
+                0
+            };
+            let codec_s = match st.codec {
+                VideoCodec::Mjpeg => "MJPEG (zune-jpeg)",
+                VideoCodec::Mpeg1 => "MPEG-1 (plmpeg YUV420)",
+            };
+            let lines = [
+                format!("File      : {}", st.filename),
+                format!("Container : {} ({} MiB / {} KiB)", st.container, file_mib, file_kib),
+                format!("Video     : {}", codec_s),
+                format!("Res / FPS : {}x{} @ {}fps (live: {}fps)", st.width, st.height, st.fps_num, st.live_fps),
+                format!("Bitrate   : {} kbps total ({}k vid / {}k aud)", total_kbps, vid_kbps, aud_kbps),
+                format!("Audio     : {}", aud_desc),
+                format!("Aud Track : {} KiB ({} chunks)", aud_bytes / 1024, st.audio.as_ref().map(|a| a.chunks.len()).unwrap_or(0)),
+                format!("Position  : frame {}/{} ({}/{})", st.cur_frame + 1, st.frames.len(), fmt_mmss((st.cur_frame as u64) / st.fps_num.max(1)), fmt_mmss(total_secs)),
+                format!("Decode    : {}.{:01} ms/frame avg", avg_dec_us / 1000, (avg_dec_us % 1000) / 100),
+                format!("Counters  : {} rendered | {} dropped", st.frames_rendered, st.frames_dropped),
+            ];
+            let max_c = cw.saturating_sub(20) / 8;
+            for (idx, line) in lines.iter().enumerate() {
+                let trimmed = if line.len() > max_c { &line[..max_c] } else { line.as_str() };
+                f.draw_str_8x8(cx + 10, cy + 28 + idx * 19, trimmed, 214, 222, 248, 1);
+            }
         }
 
         f.present();

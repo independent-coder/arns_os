@@ -1,4 +1,4 @@
-# ArnsOS v0.8.1
+# ArnsOS v0.8.2
 
 A freestanding 64-bit (`x86_64`) operating system written **100% in Rust**, booting on both **QEMU** and **real bare-metal hardware** via `bootloader 0.11` with a **100% native 32-bit HD double-buffered framebuffer**.
 
@@ -34,14 +34,14 @@ A freestanding 64-bit (`x86_64`) operating system written **100% in Rust**, boot
 - **Window Manager, Games & HD Apps (All Native HD 32-bit)**
   - **`wm`** (`ArnsWM 2.0`): native HD desktop environment with 6 resizable/minimizable/maximizable windows (`Apps & Games`, `ArnsFiles`, `Image Preview`, `Desktop Terminal`, `System & Network`, `Notes / Code Viewer`), separate fast cursor save/restore, bottom Dock, and live status bar
   - **`htop` / `top`** (`ArnsTop`): live native HD system monitor (Tokyo Night) with real RDTSC **CPU%** & dynamic **Heap RAM** 64-point sparklines, ArnsFS disk meter, live hardware IRQ counters (`PIT`/`KBD`/`MSE`), sortable process/thread/service table with context-switch counter, and interactive `Enter`/`R`/`X`/`D` controls
-  - **`video <file.avi|file.mjpg>`** (`ArnsVideo`): native 720p HD video player supporting RIFF `.avi` (**MJPEG** + synchronized **MP3** or **16-bit PCM stereo audio** via HDA/AC'97 DMA) & raw `.mjpg`, with `Space` Play/Pause, `←`/`→` ±5s A/V seek, `↑`/`↓` volume, loop, and fullscreen (`H`)
+  - **`video <file.avi|mpg|m1v|mjpg>`** (`ArnsVideo`): native 720p HD video player supporting **MPEG-1 (`plmpeg` BT.601 YUV420→RGB, ~3.3 ms/frame @ 720p)** & **MJPEG** inside RIFF `.avi`, **MPEG-PS** (`.mpg`/`.mpeg`), `.m1v`, `.mjpg` with synchronized **MP3** or **16-bit PCM stereo audio** (zero-flicker quiet seek), `I` extensive live info card, `Space` Play/Pause, `←`/`→` ±5s, `PgUp`/`PgDn` ±30s, `0`–`9` jump %, mouse progress-bar seek, `↑`/`↓` volume, loop, and fullscreen (`H`/`F`)
   - **`sort [-no_limit] [image]`** (`ArnsSortViz`): native HD sorting algorithm visualizer & pure-CPU RDTSC benchmark (QuickSort, MergeSort, HeapSort, ShellSort, InsertionSort, CocktailShaker) with 3 modes (**Numbers Bars**, **Native Full-Res Image Slices**, **Pixel-Sort**), up to `65536×` speed, and smooth 16-bit stereo sine-wave audio
   - **`sheet [file.csv]` / `excel`** (`ArnsSheet`): native HD spreadsheet (26×100 grid, Tokyo Night theme) with live Excel formula engine (`=A1+B2*3`, `=SUM`, `=AVG`/`=AVERAGE`, `=MIN`, `=MAX`, `=COUNT`, cycle & `#DIV/0!` detection), mouse click & wheel, and CSV import/export on ArnsFS & FAT32/USB
   - **`raster`** (`ArnsRasterPlayground`): Windows GDI-style 60 FPS raster effects (`BitBlt`, `PatBlt`, `StretchBlt` with `SRCCOPY`, `SRCINVERT`/XOR, `SRCAND`, `SRCPAINT`/OR, `NOTSRCCOPY`, `DSTINVERT`) — also exposed in **ArnsScript** (`bitblt`, `patblt`, `stretchblt`)
   - **`browse [url]`** (`ArnsWeb`): native HD graphical HTML/HTTPS web browser with clickable links, address bar, history navigation, inline image thumbnails, and `arns://home` portal
   - **`paint [file]`** (`ArnsPaint`): HD pixel-art editor with 16 colors, **`.iaz` (Image ArnsZip)** lossless save (`F2`) and **Windows 24-bit `.bmp`** export (`F3`)
   - **`view [-no_limit] <file>`** (`ArnsView 2.0`): fast true-color HD image viewer (PNG, JPEG, BMP, IAZ, PPM) with precomputed LUT + 4×4 anti-aliased downscaling, **mouse drag-to-pan & wheel zoom**, 90° rotation (`R`), horizontal mirror (`M`), distraction-free fullscreen (`H`), floating Info card (`I`), gallery counter `[X/Y]`, and `-no_limit` / `-f` dimension bypass
-  - **`getexif <file>`** (`ArnsExif`): deep metadata inspector for **JPEG** (EXIF/TIFF/GPS/JFIF), **PNG**, **BMP**, **IAZ**, **WAV** (`LIST/INFO`), **MP3** (ID3v2/ID3v1), and **AAZ1**
+  - **`getexif <file>`** (`ArnsExif`): deep metadata inspector for **JPEG** (EXIF/TIFF/GPS/JFIF), **PNG**, **BMP**, **IAZ**, **AVI / MPEG-1 / MPEG-PS**, **WAV** (`LIST/INFO`), **MP3** (ID3v2/ID3v1), and **AAZ1**
   - **`mandel`**: interactive HD Mandelbrot fractal explorer with **128-bit Q4.60** fast mode (`2^50×`) and **Extreme 256-bit Q8.248** mode (`E`, up to `2^230×` zoom, up to `16,384` iterations), 3 RGB palettes, and XOR crosshair cursor
   - **`sand`**: HD Falling Sand physics sandbox (Sand, Water, Stone, Wood, Fire, Steam) with PS/2 mouse controls
   - **`breakout`**: HD Breakout game with PS/2 mouse / keyboard controls, levels, lives, and PC Speaker SFX
