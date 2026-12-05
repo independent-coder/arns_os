@@ -835,7 +835,7 @@ fn execute(line: &str) {
                         ("audio", "Audio subsystem status (HDA / AC'97 / PC Spk)"),
                         ("audio vol <0-100>", "Set 16-bit stereo master volume"),
                         ("audio demo / stop", "Play 16-bit synth demo / stop audio"),
-                        ("play <file|stop>", "Background WAV / MP3 / AAZ1 playback"),
+                        ("play <file|stop>", "WAV / MP3 / FLAC / QOA / AIFF / AU / AAZ1"),
                         ("aaz <in.wav>", "Encode WAV to ArnsAudioZip (.aaz 4:1)"),
                         ("piano", "HD oscilloscope + 16-bit stereo synth piano"),
                         ("beep <hz> <ms>", "PC Speaker tone (sound on|off / mute)"),
@@ -2000,6 +2000,14 @@ fn execute(line: &str) {
                 if let Some(data) = data_opt {
                     let res = if data.len() >= 14 && &data[0..4] == b"AAZ1" {
                         crate::ac97::start_aaz_bg(arg, &data)
+                    } else if data.len() >= 4 && &data[0..4] == b"fLaC" {
+                        crate::ac97::start_flac_bg(arg, &data)
+                    } else if data.len() >= 16 && &data[0..4] == b"qoaf" {
+                        crate::ac97::start_qoa_bg(arg, &data)
+                    } else if data.len() >= 12 && &data[0..4] == b"FORM" && &data[8..12] == b"AIFF" {
+                        crate::ac97::start_aiff_bg(arg, &data)
+                    } else if data.len() >= 24 && &data[0..4] == b".snd" {
+                        crate::ac97::start_au_bg(arg, &data)
                     } else if arg.to_ascii_lowercase().ends_with(".mp3")
                         || (data.len() >= 3 && &data[0..3] == b"ID3")
                         || (data.len() >= 2 && data[0] == 0xFF && (data[1] & 0xE0) == 0xE0)

@@ -287,19 +287,588 @@ fn decode_jpeg(data: &[u8], no_limit: bool) -> Result<DecodedImage, &'static str
     })
 }
 
+fn decode_webp(data: &[u8], no_limit: bool) -> Result<DecodedImage, &'static str> {
+    let mut dec = ai_image_webp::WebPDecoder::new(no_std_io::io::Cursor::new(data))
+        .map_err(|_| "Invalid WebP header")?;
+    let (w_u32, h_u32) = dec.dimensions();
+    let w = w_u32 as usize;
+    let h = h_u32 as usize;
+    if w == 0 || h == 0 || (!no_limit && (w > 8192 || h > 8192)) {
+        return Err("WebP dimensions too large (try: -no_limit)");
+    }
+    let has_alpha = dec.has_alpha();
+    let buf_sz = dec.output_buffer_size().ok_or("WebP buffer size overflow")?;
+    let (_, free, _) = crate::allocator::stats();
+    if buf_sz.saturating_add(16 * 1024 * 1024) > free {
+        return Err("WebP too large for free kernel heap");
+    }
+    let mut out = vec![0u8; buf_sz];
+    dec.read_image(&mut out).map_err(|_| "WebP decode failed")?;
+    if has_alpha {
+        let mut rgb = vec![0u8; w * h * 3];
+        for i in 0..(w * h) {
+            let s = i * 4;
+            let d = i * 3;
+            let a = out[s + 3] as u16;
+            rgb[d] = ((out[s] as u16 * a + 20 * (255 - a)) / 255) as u8;
+            rgb[d + 1] = ((out[s + 1] as u16 * a + 22 * (255 - a)) / 255) as u8;
+            rgb[d + 2] = ((out[s + 2] as u16 * a + 28 * (255 - a)) / 255) as u8;
+        }
+        Ok(DecodedImage { width: w, height: h, format: "WebP", rgb })
+    } else {
+        Ok(DecodedImage { width: w, height: h, format: "WebP", rgb: out })
+    }
+}
+
+fn decode_qoi(data: &[u8], no_limit: bool) -> Result<DecodedImage, &'static str> {
+    if data.len() < 14 + 8 || &data[0..4] != b"qoif" {
+        return Err("Invalid QOI header");
+    }
+    let w = u32::from_be_bytes([data[4], data[5], data[6], data[7]]) as usize;
+    let h = u32::from_be_bytes([data[8], data[9], data[10], data[11]]) as usize;
+    let channels = data[12];
+    if w == 0 || h == 0 || (channels != 3 && channels != 4) || (!no_limit && (w > 8192 || h > 8192)) {
+        return Err("Invalid QOI dimensions");
+    }
+    let total_px = w.saturating_mul(h);
+    let (_, free, _) = crate::allocator::stats();
+    if total_px.saturating_mul(3).saturating_add(8 * 1024 * 1024) > free {
+        return Err("QOI too large for free kernel heap");
+    }
+    let mut rgb = vec![0u8; total_px * 3];
+    let mut index = [[0u8; 4]; 64];
+    let mut px = [0u8, 0u8, 0u8, 255u8];
+    let mut pos = 14usize;
+    let end = data.len().saturating_sub(8);
+    let mut run = 0usize;
+
+    for i in 0..total_px {
+        if run > 0 {
+            run -= 1;
+        } else if pos < end {
+            let b1 = data[pos];
+            pos += 1;
+            if b1 == 0xFE && pos + 3 <= end {
+                px[0] = data[pos];
+                px[1] = data[pos + 1];
+                px[2] = data[pos + 2];
+                pos += 3;
+            } else if b1 == 0xFF && pos + 4 <= end {
+                px[0] = data[pos];
+                px[1] = data[pos + 1];
+                px[2] = data[pos + 2];
+                px[3] = data[pos + 3];
+                pos += 4;
+            } else if (b1 & 0xC0) == 0x00 {
+                px = index[(b1 & 0x3F) as usize];
+            } else if (b1 & 0xC0) == 0x40 {
+                px[0] = px[0].wrapping_add(((b1 >> 4) & 3).wrapping_sub(2));
+                px[1] = px[1].wrapping_add(((b1 >> 2) & 3).wrapping_sub(2));
+                px[2] = px[2].wrapping_add((b1 & 3).wrapping_sub(2));
+            } else if (b1 & 0xC0) == 0x80 && pos < end {
+                let b2 = data[pos];
+                pos += 1;
+                let vg = (b1 & 0x3F).wrapping_sub(32);
+                px[0] = px[0].wrapping_add(vg.wrapping_sub(8).wrapping_add((b2 >> 4) & 0x0F));
+                px[1] = px[1].wrapping_add(vg);
+                px[2] = px[2].wrapping_add(vg.wrapping_sub(8).wrapping_add(b2 & 0x0F));
+            } else if (b1 & 0xC0) == 0xC0 {
+                run = (b1 & 0x3F) as usize;
+            }
+            let hash = ((px[0] as usize * 3) + (px[1] as usize * 5) + (px[2] as usize * 7) + (px[3] as usize * 11)) & 63;
+            index[hash] = px;
+        }
+        let d = i * 3;
+        if px[3] == 255 {
+            rgb[d] = px[0];
+            rgb[d + 1] = px[1];
+            rgb[d + 2] = px[2];
+        } else {
+            let a = px[3] as u16;
+            rgb[d] = ((px[0] as u16 * a + 20 * (255 - a)) / 255) as u8;
+            rgb[d + 1] = ((px[1] as u16 * a + 22 * (255 - a)) / 255) as u8;
+            rgb[d + 2] = ((px[2] as u16 * a + 28 * (255 - a)) / 255) as u8;
+        }
+    }
+    Ok(DecodedImage { width: w, height: h, format: "QOI", rgb })
+}
+
+fn decode_gif(data: &[u8], no_limit: bool) -> Result<DecodedImage, &'static str> {
+    if data.len() < 13 || (&data[0..6] != b"GIF87a" && &data[0..6] != b"GIF89a") {
+        return Err("Invalid GIF header");
+    }
+    let w = u16::from_le_bytes([data[6], data[7]]) as usize;
+    let h = u16::from_le_bytes([data[8], data[9]]) as usize;
+    if w == 0 || h == 0 || (!no_limit && (w > 8192 || h > 8192)) {
+        return Err("Invalid GIF dimensions");
+    }
+    let packed = data[10];
+    let mut pos = 13usize;
+    let gct = if (packed & 0x80) != 0 {
+        let sz = 3 * (1usize << ((packed & 7) + 1));
+        if pos + sz > data.len() {
+            return Err("Truncated GIF global palette");
+        }
+        let s = &data[pos..pos + sz];
+        pos += sz;
+        Some(s)
+    } else {
+        None
+    };
+
+    let mut transp_idx: Option<u8> = None;
+    while pos < data.len() {
+        match data[pos] {
+            0x21 => {
+                // Extension block
+                if pos + 2 >= data.len() {
+                    break;
+                }
+                let label = data[pos + 1];
+                pos += 2;
+                if label == 0xF9 && pos + 5 < data.len() && data[pos] == 4 {
+                    if (data[pos + 1] & 1) != 0 {
+                        transp_idx = Some(data[pos + 4]);
+                    }
+                }
+                while pos < data.len() {
+                    let blk = data[pos] as usize;
+                    pos += 1;
+                    if blk == 0 {
+                        break;
+                    }
+                    pos = pos.saturating_add(blk).min(data.len());
+                }
+            }
+            0x2C => {
+                // Image descriptor
+                if pos + 10 > data.len() {
+                    return Err("Truncated GIF image descriptor");
+                }
+                let ix = u16::from_le_bytes([data[pos + 1], data[pos + 2]]) as usize;
+                let iy = u16::from_le_bytes([data[pos + 3], data[pos + 4]]) as usize;
+                let iw = u16::from_le_bytes([data[pos + 5], data[pos + 6]]) as usize;
+                let ih = u16::from_le_bytes([data[pos + 7], data[pos + 8]]) as usize;
+                let ipack = data[pos + 9];
+                pos += 10;
+                let interlaced = (ipack & 0x40) != 0;
+                let palette = if (ipack & 0x80) != 0 {
+                    let sz = 3 * (1usize << ((ipack & 7) + 1));
+                    if pos + sz > data.len() {
+                        return Err("Truncated GIF local palette");
+                    }
+                    let s = &data[pos..pos + sz];
+                    pos += sz;
+                    s
+                } else {
+                    gct.ok_or("GIF missing color table")?
+                };
+                if pos >= data.len() {
+                    return Err("Truncated GIF LZW data");
+                }
+                let min_code_size = data[pos] as usize;
+                pos += 1;
+                if min_code_size < 2 || min_code_size > 11 {
+                    return Err("Invalid GIF LZW code size");
+                }
+                let mut lzw_bytes = Vec::new();
+                while pos < data.len() {
+                    let blk = data[pos] as usize;
+                    pos += 1;
+                    if blk == 0 {
+                        break;
+                    }
+                    let end = (pos + blk).min(data.len());
+                    lzw_bytes.extend_from_slice(&data[pos..end]);
+                    pos = end;
+                }
+
+                // Pure-Rust LZW Decompressor
+                let clear_code = 1usize << min_code_size;
+                let eoi_code = clear_code + 1;
+                let mut code_size = min_code_size + 1;
+                let mut next_code = eoi_code + 1;
+                let mut prefix = [0u16; 4096];
+                let mut suffix = [0u8; 4096];
+                for c in 0..clear_code {
+                    suffix[c] = c as u8;
+                }
+                let mut stack = [0u8; 4096];
+                let mut indices = Vec::with_capacity(iw.saturating_mul(ih));
+                let mut bit_buf = 0u32;
+                let mut bit_cnt = 0usize;
+                let mut bpos = 0usize;
+                let mut prev_code: Option<usize> = None;
+                let mut first_char = 0u8;
+
+                while indices.len() < iw.saturating_mul(ih) {
+                    while bit_cnt < code_size && bpos < lzw_bytes.len() {
+                        bit_buf |= (lzw_bytes[bpos] as u32) << bit_cnt;
+                        bit_cnt += 8;
+                        bpos += 1;
+                    }
+                    if bit_cnt < code_size {
+                        break;
+                    }
+                    let code = (bit_buf & ((1u32 << code_size) - 1)) as usize;
+                    bit_buf >>= code_size;
+                    bit_cnt -= code_size;
+
+                    if code == clear_code {
+                        code_size = min_code_size + 1;
+                        next_code = eoi_code + 1;
+                        prev_code = None;
+                        continue;
+                    }
+                    if code == eoi_code {
+                        break;
+                    }
+                    let mut sp = 0usize;
+                    let mut cur = code;
+                    if cur >= next_code {
+                        if let Some(pc) = prev_code {
+                            stack[sp] = first_char;
+                            sp += 1;
+                            cur = pc;
+                        } else {
+                            break;
+                        }
+                    }
+                    while cur >= clear_code && sp < 4095 {
+                        stack[sp] = suffix[cur];
+                        sp += 1;
+                        cur = prefix[cur] as usize;
+                    }
+                    first_char = suffix[cur];
+                    stack[sp] = first_char;
+                    sp += 1;
+                    while sp > 0 && indices.len() < iw * ih {
+                        sp -= 1;
+                        indices.push(stack[sp]);
+                    }
+                    if let Some(pc) = prev_code {
+                        if next_code < 4096 {
+                            prefix[next_code] = pc as u16;
+                            suffix[next_code] = first_char;
+                            next_code += 1;
+                            if next_code == (1 << code_size) && code_size < 12 {
+                                code_size += 1;
+                            }
+                        }
+                    }
+                    prev_code = Some(code);
+                }
+
+                let mut rgb = vec![0u8; w * h * 3];
+                for i in 0..(w * h) {
+                    rgb[i * 3] = 20;
+                    rgb[i * 3 + 1] = 22;
+                    rgb[i * 3 + 2] = 28;
+                }
+                let mut src_row = 0usize;
+                let passes: &[(usize, usize)] = if interlaced {
+                    &[(0, 8), (4, 8), (2, 4), (1, 2)]
+                } else {
+                    &[(0, 1)]
+                };
+                for &(start_y, step_y) in passes {
+                    let mut ry = start_y;
+                    while ry < ih && src_row < ih {
+                        let dy = iy + ry;
+                        if dy < h {
+                            for rx in 0..iw {
+                                let dx = ix + rx;
+                                let si = src_row * iw + rx;
+                                if dx < w && si < indices.len() {
+                                    let ci = indices[si];
+                                    if transp_idx == Some(ci) {
+                                        continue;
+                                    }
+                                    let po = (ci as usize) * 3;
+                                    if po + 2 < palette.len() {
+                                        let dst = (dy * w + dx) * 3;
+                                        rgb[dst] = palette[po];
+                                        rgb[dst + 1] = palette[po + 1];
+                                        rgb[dst + 2] = palette[po + 2];
+                                    }
+                                }
+                            }
+                        }
+                        src_row += 1;
+                        ry += step_y;
+                    }
+                }
+                return Ok(DecodedImage { width: w, height: h, format: "GIF", rgb });
+            }
+            0x3B => break,
+            _ => pos += 1,
+        }
+    }
+    Err("GIF contains no image frame")
+}
+
+fn decode_tga(data: &[u8], no_limit: bool) -> Result<DecodedImage, &'static str> {
+    if data.len() < 18 {
+        return Err("Invalid TGA header");
+    }
+    let id_len = data[0] as usize;
+    let cmap_type = data[1];
+    let img_type = data[2];
+    let w = u16::from_le_bytes([data[12], data[13]]) as usize;
+    let h = u16::from_le_bytes([data[14], data[15]]) as usize;
+    let bpp = data[16];
+    let desc = data[17];
+    let top_origin = (desc & 0x20) != 0;
+    if cmap_type != 0 || (img_type != 2 && img_type != 3 && img_type != 10 && img_type != 11) {
+        return Err("Unsupported TGA image type");
+    }
+    if w == 0 || h == 0 || (bpp != 8 && bpp != 24 && bpp != 32) || (!no_limit && (w > 8192 || h > 8192)) {
+        return Err("Invalid TGA dimensions or bit depth");
+    }
+    let bytes_pp = (bpp / 8) as usize;
+    let mut pos = 18 + id_len;
+    if pos >= data.len() {
+        return Err("Truncated TGA data");
+    }
+    let total = w.saturating_mul(h);
+    let mut rgb = vec![0u8; total * 3];
+    let is_rle = img_type == 10 || img_type == 11;
+
+    let mut write_px = |idx: usize, slice: &[u8]| {
+        let x = idx % w;
+        let y_raw = idx / w;
+        let y = if top_origin { y_raw } else { h - 1 - y_raw };
+        let dst = (y * w + x) * 3;
+        if bytes_pp == 1 {
+            let g = slice[0];
+            rgb[dst] = g;
+            rgb[dst + 1] = g;
+            rgb[dst + 2] = g;
+        } else if bytes_pp == 3 {
+            rgb[dst] = slice[2];
+            rgb[dst + 1] = slice[1];
+            rgb[dst + 2] = slice[0];
+        } else {
+            let a = slice[3] as u16;
+            rgb[dst] = ((slice[2] as u16 * a + 20 * (255 - a)) / 255) as u8;
+            rgb[dst + 1] = ((slice[1] as u16 * a + 22 * (255 - a)) / 255) as u8;
+            rgb[dst + 2] = ((slice[0] as u16 * a + 28 * (255 - a)) / 255) as u8;
+        }
+    };
+
+    if !is_rle {
+        for i in 0..total {
+            if pos + bytes_pp > data.len() {
+                break;
+            }
+            write_px(i, &data[pos..pos + bytes_pp]);
+            pos += bytes_pp;
+        }
+    } else {
+        let mut i = 0usize;
+        while i < total && pos < data.len() {
+            let hdr = data[pos];
+            pos += 1;
+            let count = ((hdr & 0x7F) as usize) + 1;
+            if (hdr & 0x80) != 0 {
+                if pos + bytes_pp > data.len() {
+                    break;
+                }
+                let px = &data[pos..pos + bytes_pp];
+                pos += bytes_pp;
+                for _ in 0..count {
+                    if i >= total {
+                        break;
+                    }
+                    write_px(i, px);
+                    i += 1;
+                }
+            } else {
+                for _ in 0..count {
+                    if i >= total || pos + bytes_pp > data.len() {
+                        break;
+                    }
+                    write_px(i, &data[pos..pos + bytes_pp]);
+                    pos += bytes_pp;
+                    i += 1;
+                }
+            }
+        }
+    }
+    Ok(DecodedImage { width: w, height: h, format: "TGA", rgb })
+}
+
+fn decode_ico(data: &[u8], no_limit: bool) -> Result<DecodedImage, &'static str> {
+    if data.len() < 22 || data[0] != 0 || data[1] != 0 || data[2] != 1 || data[3] != 0 {
+        return Err("Invalid ICO header");
+    }
+    let count = u16::from_le_bytes([data[4], data[5]]) as usize;
+    if count == 0 || 6 + count * 16 > data.len() {
+        return Err("Invalid ICO directory");
+    }
+    // Pick largest icon entry
+    let mut best = None;
+    let mut best_area = 0usize;
+    for i in 0..count {
+        let e = 6 + i * 16;
+        let ew = if data[e] == 0 { 256 } else { data[e] as usize };
+        let eh = if data[e + 1] == 0 { 256 } else { data[e + 1] as usize };
+        let sz = u32::from_le_bytes([data[e + 8], data[e + 9], data[e + 10], data[e + 11]]) as usize;
+        let off = u32::from_le_bytes([data[e + 12], data[e + 13], data[e + 14], data[e + 15]]) as usize;
+        if off + sz <= data.len() && ew * eh >= best_area {
+            best_area = ew * eh;
+            best = Some((ew, eh, off, sz));
+        }
+    }
+    let (ew, eh, off, sz) = best.ok_or("No valid ICO image entry")?;
+    let payload = &data[off..off + sz];
+    if payload.len() >= 8 && &payload[0..8] == b"\x89PNG\r\n\x1a\n" {
+        let mut img = decode_png(payload, no_limit)?;
+        img.format = "ICO";
+        return Ok(img);
+    }
+    // Embedded 32-bit/24-bit DIB BMP
+    if payload.len() >= 40 {
+        let hdr_sz = u32::from_le_bytes([payload[0], payload[1], payload[2], payload[3]]) as usize;
+        let bpp = u16::from_le_bytes([payload[14], payload[15]]);
+        if (bpp == 24 || bpp == 32) && hdr_sz <= payload.len() {
+            let bpp_b = (bpp / 8) as usize;
+            let stride = ((ew * bpp_b + 3) / 4) * 4;
+            let mut rgb = vec![0u8; ew * eh * 3];
+            for y in 0..eh {
+                let sy = eh - 1 - y;
+                let row = hdr_sz + sy * stride;
+                for x in 0..ew {
+                    let s = row + x * bpp_b;
+                    if s + bpp_b <= payload.len() {
+                        let d = (y * ew + x) * 3;
+                        if bpp == 32 {
+                            let a = payload[s + 3] as u16;
+                            rgb[d] = ((payload[s + 2] as u16 * a + 20 * (255 - a)) / 255) as u8;
+                            rgb[d + 1] = ((payload[s + 1] as u16 * a + 22 * (255 - a)) / 255) as u8;
+                            rgb[d + 2] = ((payload[s] as u16 * a + 28 * (255 - a)) / 255) as u8;
+                        } else {
+                            rgb[d] = payload[s + 2];
+                            rgb[d + 1] = payload[s + 1];
+                            rgb[d + 2] = payload[s];
+                        }
+                    }
+                }
+            }
+            return Ok(DecodedImage { width: ew, height: eh, format: "ICO", rgb });
+        }
+    }
+    Err("Unsupported ICO entry format")
+}
+
+fn decode_pgm_pbm(data: &[u8], no_limit: bool) -> Result<DecodedImage, &'static str> {
+    let magic = &data[0..2];
+    let mut pos = 2usize;
+    let next_num = |p: &mut usize| -> Option<usize> {
+        while *p < data.len() {
+            if data[*p] == b'#' {
+                while *p < data.len() && data[*p] != b'\n' {
+                    *p += 1;
+                }
+            } else if data[*p].is_ascii_whitespace() {
+                *p += 1;
+            } else {
+                break;
+            }
+        }
+        let start = *p;
+        while *p < data.len() && data[*p].is_ascii_digit() {
+            *p += 1;
+        }
+        core::str::from_utf8(&data[start..*p]).ok()?.parse().ok()
+    };
+    let w = next_num(&mut pos).ok_or("Invalid PNM width")?;
+    let h = next_num(&mut pos).ok_or("Invalid PNM height")?;
+    if w == 0 || h == 0 || (!no_limit && (w > 8192 || h > 8192)) {
+        return Err("Invalid PNM dimensions");
+    }
+    let mut rgb = vec![0u8; w * h * 3];
+    if magic == b"P5" {
+        let maxv = next_num(&mut pos).unwrap_or(255).max(1);
+        if pos < data.len() && data[pos].is_ascii_whitespace() {
+            pos += 1;
+        }
+        for i in 0..(w * h) {
+            let g = if pos + i < data.len() {
+                ((data[pos + i] as usize * 255) / maxv).min(255) as u8
+            } else {
+                0
+            };
+            rgb[i * 3] = g;
+            rgb[i * 3 + 1] = g;
+            rgb[i * 3 + 2] = g;
+        }
+        Ok(DecodedImage { width: w, height: h, format: "PGM", rgb })
+    } else if magic == b"P4" {
+        if pos < data.len() && data[pos].is_ascii_whitespace() {
+            pos += 1;
+        }
+        let row_bytes = (w + 7) / 8;
+        for y in 0..h {
+            for x in 0..w {
+                let bi = pos + y * row_bytes + (x / 8);
+                let bit = if bi < data.len() { (data[bi] >> (7 - (x & 7))) & 1 } else { 0 };
+                let g = if bit != 0 { 0u8 } else { 255u8 };
+                let d = (y * w + x) * 3;
+                rgb[d] = g;
+                rgb[d + 1] = g;
+                rgb[d + 2] = g;
+            }
+        }
+        Ok(DecodedImage { width: w, height: h, format: "PBM", rgb })
+    } else if magic == b"P3" {
+        let maxv = next_num(&mut pos).unwrap_or(255).max(1);
+        for i in 0..(w * h) {
+            let r = ((next_num(&mut pos).unwrap_or(0) * 255) / maxv).min(255) as u8;
+            let g = ((next_num(&mut pos).unwrap_or(0) * 255) / maxv).min(255) as u8;
+            let b = ((next_num(&mut pos).unwrap_or(0) * 255) / maxv).min(255) as u8;
+            rgb[i * 3] = r;
+            rgb[i * 3 + 1] = g;
+            rgb[i * 3 + 2] = b;
+        }
+        Ok(DecodedImage { width: w, height: h, format: "PPM", rgb })
+    } else {
+        let maxv = next_num(&mut pos).unwrap_or(255).max(1);
+        for i in 0..(w * h) {
+            let g = ((next_num(&mut pos).unwrap_or(0) * 255) / maxv).min(255) as u8;
+            rgb[i * 3] = g;
+            rgb[i * 3 + 1] = g;
+            rgb[i * 3 + 2] = g;
+        }
+        Ok(DecodedImage { width: w, height: h, format: "PGM", rgb })
+    }
+}
+
 fn decode_auto(data: &[u8], no_limit: bool) -> Result<DecodedImage, &'static str> {
     if data.len() >= 8 && &data[0..8] == b"\x89PNG\r\n\x1a\n" {
         decode_png(data, no_limit)
     } else if data.len() >= 2 && data[0] == 0xFF && data[1] == 0xD8 {
         decode_jpeg(data, no_limit)
+    } else if data.len() >= 12 && &data[0..4] == b"RIFF" && &data[8..12] == b"WEBP" {
+        decode_webp(data, no_limit)
+    } else if data.len() >= 6 && (&data[0..6] == b"GIF87a" || &data[0..6] == b"GIF89a") {
+        decode_gif(data, no_limit)
+    } else if data.len() >= 14 && &data[0..4] == b"qoif" {
+        decode_qoi(data, no_limit)
     } else if data.len() >= 4 && &data[0..4] == b"IAZ1" {
         decode_iaz(data, no_limit)
     } else if data.len() >= 2 && &data[0..2] == b"BM" {
         decode_bmp(data, no_limit)
+    } else if data.len() >= 22 && data[0] == 0 && data[1] == 0 && data[2] == 1 && data[3] == 0 {
+        decode_ico(data, no_limit)
     } else if data.len() >= 2 && &data[0..2] == b"P6" {
         decode_ppm(data, no_limit)
+    } else if data.len() >= 2 && (&data[0..2] == b"P5" || &data[0..2] == b"P4" || &data[0..2] == b"P3" || &data[0..2] == b"P2") {
+        decode_pgm_pbm(data, no_limit)
+    } else if data.len() >= 18 && data[1] == 0 && matches!(data[2], 2 | 3 | 10 | 11) && matches!(data[16], 8 | 24 | 32) {
+        decode_tga(data, no_limit)
     } else {
-        Err("Unsupported image format (supports PNG, JPEG, BMP, IAZ, PPM)")
+        Err("Unsupported image format (PNG, JPEG, WebP, GIF, QOI, BMP, TGA, ICO, IAZ, PPM/PGM/PBM)")
     }
 }
 
@@ -523,9 +1092,16 @@ fn is_image_file(name: &str) -> bool {
     lower.ends_with(".jpg")
         || lower.ends_with(".jpeg")
         || lower.ends_with(".png")
+        || lower.ends_with(".webp")
+        || lower.ends_with(".gif")
+        || lower.ends_with(".qoi")
         || lower.ends_with(".bmp")
+        || lower.ends_with(".tga")
+        || lower.ends_with(".ico")
         || lower.ends_with(".iaz")
         || lower.ends_with(".ppm")
+        || lower.ends_with(".pgm")
+        || lower.ends_with(".pbm")
 }
 
 fn cycle_image(step: isize) {

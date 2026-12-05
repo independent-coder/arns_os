@@ -754,8 +754,28 @@ pub fn run(filename: &str) {
         "BMP (Windows Bitmap)"
     } else if data.len() >= 2 && &data[0..2] == b"P6" {
         "PPM (Netpbm P6)"
+    } else if data.len() >= 12 && &data[0..4] == b"RIFF" && &data[8..12] == b"WEBP" {
+        "WebP (VP8 / VP8L)"
+    } else if data.len() >= 13 && (&data[0..6] == b"GIF87a" || &data[0..6] == b"GIF89a") {
+        "GIF (Graphics Interchange Format)"
+    } else if data.len() >= 14 && &data[0..4] == b"qoif" {
+        "QOI (Quite OK Image)"
+    } else if data.len() >= 22 && data[0] == 0 && data[1] == 0 && data[2] == 1 && data[3] == 0 {
+        "ICO (Windows Icon)"
+    } else if data.len() >= 12 && &data[0..4] == b"RIFF" && &data[8..12] == b"AVI " {
+        "AVI (RIFF Audio Video Interleave)"
     } else if data.len() >= 12 && &data[0..4] == b"RIFF" && &data[8..12] == b"WAVE" {
         "WAV (RIFF WAVE Audio)"
+    } else if data.len() >= 4 && &data[0..4] == b"fLaC" {
+        "FLAC (Free Lossless Audio Codec)"
+    } else if data.len() >= 4 && &data[0..4] == b"OggS" {
+        "Ogg / Opus Audio"
+    } else if data.len() >= 16 && &data[0..4] == b"qoaf" {
+        "QOA (Quite OK Audio)"
+    } else if data.len() >= 12 && &data[0..4] == b"FORM" && &data[8..12] == b"AIFF" {
+        "AIFF (Audio Interchange File Format)"
+    } else if data.len() >= 24 && &data[0..4] == b".snd" {
+        "AU (Sun/NeXT Audio)"
     } else if (data.len() >= 3 && &data[0..3] == b"ID3")
         || (data.len() >= 2 && data[0] == 0xFF && (data[1] & 0xE0) == 0xE0)
     {
@@ -823,8 +843,67 @@ pub fn run(filename: &str) {
             bpp,
             off
         );
+    } else if data.len() >= 12 && &data[0..4] == b"RIFF" && &data[8..12] == b"WEBP" {
+        if let Ok(dec) = ai_image_webp::WebPDecoder::new(no_std_io::io::Cursor::new(&data)) {
+            let (w, h) = dec.dimensions();
+            println!(
+                "  WebP Header: {} x {} | Alpha: {} | Animated: {}",
+                w,
+                h,
+                if dec.has_alpha() { "Yes" } else { "No" },
+                if dec.is_animated() { "Yes" } else { "No" }
+            );
+        }
+    } else if data.len() >= 13 && (&data[0..6] == b"GIF87a" || &data[0..6] == b"GIF89a") {
+        let w = u16::from_le_bytes([data[6], data[7]]);
+        let h = u16::from_le_bytes([data[8], data[9]]);
+        let ver = core::str::from_utf8(&data[0..6]).unwrap_or("GIF");
+        let colors = 1usize << ((data[10] & 7) + 1);
+        println!("  GIF Header : {} | {} x {} | Palette: {} colors", ver, w, h, colors);
+    } else if data.len() >= 14 && &data[0..4] == b"qoif" {
+        let w = u32::from_be_bytes([data[4], data[5], data[6], data[7]]);
+        let h = u32::from_be_bytes([data[8], data[9], data[10], data[11]]);
+        let ch = data[12];
+        let cs = if data[13] == 0 { "sRGB" } else { "Linear" };
+        println!("  QOI Header : {} x {} | {} ch | {}", w, h, ch, cs);
+    } else if data.len() >= 22 && data[0] == 0 && data[1] == 0 && data[2] == 1 && data[3] == 0 {
+        let cnt = u16::from_le_bytes([data[4], data[5]]);
+        println!("  ICO Header : {} icon image(s)", cnt);
     } else if data.len() >= 12 && &data[0..4] == b"RIFF" && &data[8..12] == b"WAVE" {
         inspect_wav(&data);
+    } else if data.len() >= 42 && &data[0..4] == b"fLaC" {
+        // Parse FLAC STREAMINFO block (34 bytes starting at offset 8)
+        let s = &data[8..42];
+        let sr = ((s[10] as u32) << 12) | ((s[11] as u32) << 4) | ((s[12] as u32) >> 4);
+        let ch = ((s[12] >> 1) & 7) + 1;
+        let bps = (((s[12] & 1) << 4) | (s[13] >> 4)) + 1;
+        let total = (((s[13] & 0xF) as u64) << 32)
+            | ((s[14] as u64) << 24)
+            | ((s[15] as u64) << 16)
+            | ((s[16] as u64) << 8)
+            | (s[17] as u64);
+        let dur_s = if sr > 0 { total / sr as u64 } else { 0 };
+        println!("  FLAC Info  : {} Hz | {} ch | {}-bit | {}:{:02} ({} samples)", sr, ch, bps, dur_s / 60, dur_s % 60, total);
+    } else if data.len() >= 4 && &data[0..4] == b"OggS" {
+        if let Some(pos) = data[..data.len().min(256)].windows(8).position(|w| w == b"OpusHead") {
+            if pos + 19 <= data.len() {
+                let ch = data[pos + 9];
+                let pre = u16::from_le_bytes([data[pos + 10], data[pos + 11]]);
+                let sr = u32::from_le_bytes([data[pos + 12], data[pos + 13], data[pos + 14], data[pos + 15]]);
+                println!("  Opus Head  : {} ch | Input {} Hz | Pre-skip: {}", ch, sr, pre);
+            }
+        }
+    } else if data.len() >= 16 && &data[0..4] == b"qoaf" {
+        let total = u32::from_be_bytes([data[4], data[5], data[6], data[7]]);
+        let ch = data[8];
+        let sr = ((data[9] as u32) << 16) | ((data[10] as u32) << 8) | (data[11] as u32);
+        let dur_s = if sr > 0 { total / sr } else { 0 };
+        println!("  QOA Header : {} Hz | {} ch | {}:{:02} ({} samples)", sr, ch, dur_s / 60, dur_s % 60, total);
+    } else if data.len() >= 24 && &data[0..4] == b".snd" {
+        let enc = u32::from_be_bytes([data[12], data[13], data[14], data[15]]);
+        let sr = u32::from_be_bytes([data[16], data[17], data[18], data[19]]);
+        let ch = u32::from_be_bytes([data[20], data[21], data[22], data[23]]);
+        println!("  AU Header  : {} Hz | {} ch | Encoding #{}", sr, ch, enc);
     } else if data.len() >= 12 && &data[0..4] == b"RIFF" && &data[8..12] == b"AVI " {
         inspect_avi(&data);
     } else if data.len() >= 12

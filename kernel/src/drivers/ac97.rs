@@ -830,6 +830,322 @@ pub fn start_mp3_bg_quiet(name: &str, data: Vec<u8>) -> Result<(), &'static str>
     start_mp3_bg_opts(name, data, true)
 }
 
+fn play_pcm48k_stereo(name: &str, samples: Vec<i16>) {
+    stop();
+    if let Some(ac97) = AC97.lock().as_mut() {
+        ac97.reset_pcm_out();
+    }
+    *BG_PLAYER.lock() = Some(BgPlayer {
+        name: name.to_string(),
+        track: BgTrack::Pcm {
+            samples,
+            offset: 0,
+        },
+        next_idx: 0,
+        started: false,
+    });
+    poll();
+}
+
+/// Decode and play a lossless `.flac` file in the background (`rusty_flac` pure Rust `no_std`).
+pub fn start_flac_bg(name: &str, data: &[u8]) -> Result<(), &'static str> {
+    if !is_present() {
+        return Err("No AC'97/HDA 16-bit audio device detected.");
+    }
+    let (info, chans) = rusty_flac::decode(data).map_err(|_| "FLAC decode failed")?;
+    let sr = info.sample_rate;
+    let ch = info.channels as usize;
+    let bps = info.bits_per_sample;
+    if sr == 0 || ch == 0 || chans.is_empty() || chans[0].is_empty() {
+        return Err("FLAC stream has 0 samples.");
+    }
+    let src_frames = chans[0].len();
+    let dst_frames = ((src_frames as u64 * SAMPLE_RATE as u64) / sr as u64) as usize;
+    let mut out = Vec::with_capacity(dst_frames * 2);
+    let to_i16 = |v: i32| -> i16 {
+        if bps > 16 {
+            (v >> (bps - 16)).clamp(-32768, 32767) as i16
+        } else if bps < 16 {
+            (v << (16 - bps)).clamp(-32768, 32767) as i16
+        } else {
+            v.clamp(-32768, 32767) as i16
+        }
+    };
+    for di in 0..dst_frames {
+        let si = (((di as u64 * sr as u64) / SAMPLE_RATE as u64) as usize).min(src_frames - 1);
+        let l = to_i16(chans[0][si]);
+        let r = if ch >= 2 && si < chans[1].len() { to_i16(chans[1][si]) } else { l };
+        out.push(l);
+        out.push(r);
+    }
+    let dur_ms = (src_frames as u64 * 1000) / sr as u64;
+    println!(
+        "Playing FLAC in background: {} ({} Hz, {}-bit {}ch, {}.{:01}s) — 'audio stop' to stop.",
+        name, sr, bps, ch, dur_ms / 1000, (dur_ms % 1000) / 100
+    );
+    play_pcm48k_stereo(name, out);
+    Ok(())
+}
+
+/// Decode and play a QOA (Quite OK Audio `.qoa`) file in the background (100% pure Rust).
+pub fn start_qoa_bg(name: &str, data: &[u8]) -> Result<(), &'static str> {
+    if !is_present() {
+        return Err("No AC'97/HDA 16-bit audio device detected.");
+    }
+    if data.len() < 16 || &data[0..4] != b"qoaf" {
+        return Err("Not a valid QOA file.");
+    }
+    const QOA_DEQUANT: [[i32; 8]; 16] = [
+        [1, -1, 3, -3, 5, -5, 7, -7],
+        [5, -5, 18, -18, 32, -32, 49, -49],
+        [16, -16, 53, -53, 95, -95, 147, -147],
+        [34, -34, 113, -113, 203, -203, 315, -315],
+        [63, -63, 210, -210, 378, -378, 588, -588],
+        [104, -104, 345, -345, 621, -621, 966, -966],
+        [158, -158, 528, -528, 950, -950, 1477, -1477],
+        [228, -228, 760, -760, 1368, -1368, 2128, -2128],
+        [316, -316, 1053, -1053, 1895, -1895, 2947, -2947],
+        [422, -422, 1405, -1405, 2529, -2529, 3934, -3934],
+        [548, -548, 1828, -1828, 3290, -3290, 5117, -5117],
+        [696, -696, 2320, -2320, 4176, -4176, 6496, -6496],
+        [868, -868, 2893, -2893, 5207, -5207, 8099, -8099],
+        [1064, -1064, 3548, -3548, 6386, -6386, 9933, -9933],
+        [1286, -1286, 4288, -4288, 7718, -7718, 12005, -12005],
+        [1536, -1536, 5120, -5120, 9216, -9216, 14336, -14336],
+    ];
+    let total_samples = u32::from_be_bytes([data[4], data[5], data[6], data[7]]) as usize;
+    let mut pos = 8usize;
+    let mut first_sr = 0u32;
+    let mut first_ch = 0usize;
+    let mut raw_pcm: Vec<i16> = Vec::with_capacity(total_samples.saturating_mul(2));
+
+    while pos + 8 <= data.len() {
+        let fh = u64::from_be_bytes([
+            data[pos], data[pos + 1], data[pos + 2], data[pos + 3],
+            data[pos + 4], data[pos + 5], data[pos + 6], data[pos + 7],
+        ]);
+        pos += 8;
+        let ch = ((fh >> 56) & 0xFF) as usize;
+        let sr = ((fh >> 32) & 0xFF_FFFF) as u32;
+        let fsamples = ((fh >> 16) & 0xFFFF) as usize;
+        let fsize = (fh & 0xFFFF) as usize;
+        if ch == 0 || ch > 8 || sr == 0 || fsize < 8 {
+            break;
+        }
+        if first_sr == 0 {
+            first_sr = sr;
+            first_ch = ch;
+        }
+        if pos + ch * 16 > data.len() {
+            break;
+        }
+        let mut hist = [[0i32; 4]; 8];
+        let mut weights = [[0i32; 4]; 8];
+        for c in 0..ch {
+            let h64 = u64::from_be_bytes([
+                data[pos], data[pos + 1], data[pos + 2], data[pos + 3],
+                data[pos + 4], data[pos + 5], data[pos + 6], data[pos + 7],
+            ]);
+            let w64 = u64::from_be_bytes([
+                data[pos + 8], data[pos + 9], data[pos + 10], data[pos + 11],
+                data[pos + 12], data[pos + 13], data[pos + 14], data[pos + 15],
+            ]);
+            pos += 16;
+            for k in 0..4 {
+                hist[c][k] = ((h64 >> (48 - k * 16)) as u16) as i16 as i32;
+                weights[c][k] = ((w64 >> (48 - k * 16)) as u16) as i16 as i32;
+            }
+        }
+        let base_out = raw_pcm.len();
+        raw_pcm.resize(base_out + fsamples * ch, 0);
+        let mut sample_idx = 0usize;
+        while sample_idx < fsamples {
+            let slice_len = (fsamples - sample_idx).min(20);
+            for c in 0..ch {
+                if pos + 8 > data.len() {
+                    break;
+                }
+                let mut slice = u64::from_be_bytes([
+                    data[pos], data[pos + 1], data[pos + 2], data[pos + 3],
+                    data[pos + 4], data[pos + 5], data[pos + 6], data[pos + 7],
+                ]);
+                pos += 8;
+                let sf_quant = ((slice >> 60) & 0xF) as usize;
+                slice <<= 4;
+                for si in 0..slice_len {
+                    let mut pred = 0i32;
+                    for k in 0..4 {
+                        pred += hist[c][k] * weights[c][k];
+                    }
+                    pred >>= 13;
+                    let q = ((slice >> 61) & 0x7) as usize;
+                    slice <<= 3;
+                    let deq = QOA_DEQUANT[sf_quant][q];
+                    let rec = (pred + deq).clamp(-32768, 32767);
+                    let delta = deq >> 4;
+                    for k in 0..4 {
+                        weights[c][k] += if hist[c][k] < 0 { -delta } else { delta };
+                    }
+                    hist[c][0] = hist[c][1];
+                    hist[c][1] = hist[c][2];
+                    hist[c][2] = hist[c][3];
+                    hist[c][3] = rec;
+                    raw_pcm[base_out + (sample_idx + si) * ch + c] = rec as i16;
+                }
+            }
+            sample_idx += slice_len;
+        }
+    }
+
+    if first_sr == 0 || first_ch == 0 || raw_pcm.is_empty() {
+        return Err("QOA stream has 0 samples.");
+    }
+    let src_frames = raw_pcm.len() / first_ch;
+    let dst_frames = ((src_frames as u64 * SAMPLE_RATE as u64) / first_sr as u64) as usize;
+    let mut out = Vec::with_capacity(dst_frames * 2);
+    for di in 0..dst_frames {
+        let si = (((di as u64 * first_sr as u64) / SAMPLE_RATE as u64) as usize).min(src_frames - 1);
+        let l = raw_pcm[si * first_ch];
+        let r = if first_ch >= 2 { raw_pcm[si * first_ch + 1] } else { l };
+        out.push(l);
+        out.push(r);
+    }
+    let dur_ms = (src_frames as u64 * 1000) / first_sr as u64;
+    println!(
+        "Playing QOA in background: {} ({} Hz, {}ch, {}.{:01}s) — 'audio stop' to stop.",
+        name, first_sr, first_ch, dur_ms / 1000, (dur_ms % 1000) / 100
+    );
+    play_pcm48k_stereo(name, out);
+    Ok(())
+}
+
+/// Decode and play an AIFF (`.aif`/`.aiff`) big-endian PCM file in the background.
+pub fn start_aiff_bg(name: &str, data: &[u8]) -> Result<(), &'static str> {
+    if !is_present() {
+        return Err("No AC'97/HDA 16-bit audio device detected.");
+    }
+    if data.len() < 12 || &data[0..4] != b"FORM" || &data[8..12] != b"AIFF" {
+        return Err("Not a valid AIFF file.");
+    }
+    let mut pos = 12usize;
+    let mut ch = 0usize;
+    let mut bps = 0usize;
+    let mut sr = 0u32;
+    let mut ssnd: Option<&[u8]> = None;
+
+    while pos + 8 <= data.len() {
+        let id = &data[pos..pos + 4];
+        let sz = u32::from_be_bytes([data[pos + 4], data[pos + 5], data[pos + 6], data[pos + 7]]) as usize;
+        let ps = pos + 8;
+        let pe = ps.saturating_add(sz).min(data.len());
+        if id == b"COMM" && sz >= 18 {
+            ch = u16::from_be_bytes([data[ps], data[ps + 1]]) as usize;
+            bps = u16::from_be_bytes([data[ps + 6], data[ps + 7]]) as usize;
+            // Parse 80-bit IEEE 754 extended float sample rate (16-bit exp + 64-bit mantissa)
+            let exp = u16::from_be_bytes([data[ps + 8], data[ps + 9]]) & 0x7FFF;
+            let hi = u32::from_be_bytes([data[ps + 10], data[ps + 11], data[ps + 12], data[ps + 13]]);
+            if exp >= 16383 && exp <= 16383 + 31 {
+                let shift = 31 - (exp - 16383);
+                sr = hi >> shift;
+            }
+        } else if id == b"SSND" && sz >= 8 {
+            let offset = u32::from_be_bytes([data[ps], data[ps + 1], data[ps + 2], data[ps + 3]]) as usize;
+            let start = (ps + 8 + offset).min(pe);
+            ssnd = Some(&data[start..pe]);
+        }
+        pos = pe + (sz & 1);
+    }
+    let raw = ssnd.ok_or("AIFF missing SSND chunk")?;
+    if ch == 0 || sr == 0 || (bps != 8 && bps != 16 && bps != 24) {
+        return Err("Unsupported AIFF format (supports 8/16/24-bit PCM)");
+    }
+    let bytes_ps = bps / 8;
+    let frame_b = ch * bytes_ps;
+    let src_frames = raw.len() / frame_b.max(1);
+    let dst_frames = ((src_frames as u64 * SAMPLE_RATE as u64) / sr as u64) as usize;
+    let mut out = Vec::with_capacity(dst_frames * 2);
+    let rd_s = |off: usize| -> i16 {
+        match bps {
+            8 => (raw[off] as i8 as i16) << 8,
+            16 => i16::from_be_bytes([raw[off], raw[off + 1]]),
+            _ => i16::from_be_bytes([raw[off], raw[off + 1]]), // top 16 bits of 24-bit BE
+        }
+    };
+    for di in 0..dst_frames {
+        let si = (((di as u64 * sr as u64) / SAMPLE_RATE as u64) as usize).min(src_frames - 1);
+        let base = si * frame_b;
+        let l = rd_s(base);
+        let r = if ch >= 2 { rd_s(base + bytes_ps) } else { l };
+        out.push(l);
+        out.push(r);
+    }
+    let dur_ms = (src_frames as u64 * 1000) / sr as u64;
+    println!(
+        "Playing AIFF in background: {} ({} Hz, {}-bit {}ch, {}.{:01}s) — 'audio stop' to stop.",
+        name, sr, bps, ch, dur_ms / 1000, (dur_ms % 1000) / 100
+    );
+    play_pcm48k_stereo(name, out);
+    Ok(())
+}
+
+/// Decode and play a Sun/NeXT `.au` (`.snd`) audio file (8/16-bit PCM & G.711 u-law).
+pub fn start_au_bg(name: &str, data: &[u8]) -> Result<(), &'static str> {
+    if !is_present() {
+        return Err("No AC'97/HDA 16-bit audio device detected.");
+    }
+    if data.len() < 24 || &data[0..4] != b".snd" {
+        return Err("Not a valid Sun AU (.au) file.");
+    }
+    let off = u32::from_be_bytes([data[4], data[5], data[6], data[7]]) as usize;
+    let enc = u32::from_be_bytes([data[12], data[13], data[14], data[15]]);
+    let sr = u32::from_be_bytes([data[16], data[17], data[18], data[19]]);
+    let ch = u32::from_be_bytes([data[20], data[21], data[22], data[23]]) as usize;
+    if off >= data.len() || sr == 0 || ch == 0 {
+        return Err("Invalid AU header.");
+    }
+    let raw = &data[off..];
+    let bytes_ps = match enc {
+        1 | 2 => 1usize, // 1=u-law, 2=8-bit linear
+        3 => 2usize,     // 3=16-bit linear BE
+        _ => return Err("Unsupported AU encoding (supports u-law, 8-bit, 16-bit PCM)"),
+    };
+    let ulaw_to_i16 = |u: u8| -> i16 {
+        let u = !u;
+        let sign = u & 0x80;
+        let exp = ((u >> 4) & 0x07) as i32;
+        let mant = (u & 0x0F) as i32;
+        let t = ((mant << 3) + 0x84) << exp;
+        let val = t - 0x84;
+        if sign != 0 { -(val as i16) } else { val as i16 }
+    };
+    let frame_b = ch * bytes_ps;
+    let src_frames = raw.len() / frame_b.max(1);
+    let dst_frames = ((src_frames as u64 * SAMPLE_RATE as u64) / sr as u64) as usize;
+    let mut out = Vec::with_capacity(dst_frames * 2);
+    let rd_s = |p: usize| -> i16 {
+        match enc {
+            1 => ulaw_to_i16(raw[p]),
+            2 => (raw[p] as i8 as i16) << 8,
+            _ => i16::from_be_bytes([raw[p], raw[p + 1]]),
+        }
+    };
+    for di in 0..dst_frames {
+        let si = (((di as u64 * sr as u64) / SAMPLE_RATE as u64) as usize).min(src_frames - 1);
+        let base = si * frame_b;
+        let l = rd_s(base);
+        let r = if ch >= 2 { rd_s(base + bytes_ps) } else { l };
+        out.push(l);
+        out.push(r);
+    }
+    let dur_ms = (src_frames as u64 * 1000) / sr as u64;
+    println!(
+        "Playing AU in background: {} ({} Hz, {}ch, {}.{:01}s) — 'audio stop' to stop.",
+        name, sr, ch, dur_ms / 1000, (dur_ms % 1000) / 100
+    );
+    play_pcm48k_stereo(name, out);
+    Ok(())
+}
+
 fn start_mp3_bg_opts(name: &str, data: Vec<u8>, quiet: bool) -> Result<(), &'static str> {
     if !is_present() {
         return Err("No AC'97 16-bit audio device detected.");
