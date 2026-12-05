@@ -10,7 +10,6 @@ pub mod rtc;
 pub mod rtl8168;
 pub mod sound;
 pub mod usb;
-pub mod vga_gfx;
 
 /// Trait implemented by Ethernet NIC drivers (see `e1000.rs` and `rtl8168.rs`).
 /// Any driver implementing this trait automatically gets ARP, IPv4, DHCP, DNS,

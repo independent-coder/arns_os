@@ -2,7 +2,7 @@ use alloc::format;
 use alloc::vec;
 use alloc::vec::Vec;
 use bootloader_api::info::{FrameBuffer, PixelFormat};
-use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use font8x8::{BASIC_FONTS, UnicodeFonts};
 use spin::Mutex;
 
@@ -434,6 +434,8 @@ pub fn init(fb: &'static mut FrameBuffer) {
         bpp: info.bytes_per_pixel,
         format: info.pixel_format,
     });
+    FB_WIDTH.store(info.width, Ordering::Relaxed);
+    FB_HEIGHT.store(info.height, Ordering::Relaxed);
     if let Some(f) = guard.as_mut() {
         f.clear(0, 0, 0);
         f.present();
@@ -462,7 +464,19 @@ where
     guard.as_mut().map(f)
 }
 
+static FB_WIDTH: AtomicUsize = AtomicUsize::new(0);
+static FB_HEIGHT: AtomicUsize = AtomicUsize::new(0);
+
+#[inline]
 pub fn dimensions() -> (usize, usize) {
+    (
+        FB_WIDTH.load(Ordering::Relaxed),
+        FB_HEIGHT.load(Ordering::Relaxed),
+    )
+}
+
+#[allow(dead_code)]
+fn _dimensions_legacy() -> (usize, usize) {
     let guard = FB.lock();
     match guard.as_ref() {
         Some(f) => (f.width, f.height),
@@ -476,6 +490,16 @@ pub fn clear(r: u8, g: u8, b: u8) {
 
 pub fn blit_indexed_scaled(src: &[u8; 320 * 200], palette: &[(u8, u8, u8); 256]) {
     with_fb(|f| f.blit_indexed_scaled(src, palette));
+}
+
+static SHOW_FPS: AtomicBool = AtomicBool::new(false);
+
+pub fn toggle_fps() -> bool {
+    !SHOW_FPS.fetch_xor(true, Ordering::Relaxed)
+}
+
+pub fn show_fps() -> bool {
+    SHOW_FPS.load(Ordering::Relaxed)
 }
 
 static HD_FPS_FRAMES: AtomicU32 = AtomicU32::new(0);
@@ -494,7 +518,7 @@ pub fn tick_and_draw_fps(f: &mut Framebuffer) {
         HD_FPS_FRAMES.store(0, Ordering::Relaxed);
         HD_FPS_LAST_TICK.store(now, Ordering::Relaxed);
     }
-    if crate::vga_gfx::show_fps() {
+    if show_fps() {
         let fps = HD_FPS_CURRENT.load(Ordering::Relaxed);
         let label = format!("FPS:{:>2}", fps);
         let bw = label.len() * 8 + 8;

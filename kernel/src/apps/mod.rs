@@ -13,6 +13,7 @@ pub mod piano;
 pub mod raster;
 pub mod raycast;
 pub mod sand;
+pub mod sheet;
 pub mod snake;
 pub mod viewer;
 pub mod wm;

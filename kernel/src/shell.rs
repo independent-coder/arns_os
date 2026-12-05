@@ -14,9 +14,10 @@ const BUFFER_SIZE: usize = 150; // Fits HD console width comfortably
 
 const COMMANDS: &[&str] = &[
     "aaz", "about", "append", "audio", "beep", "bench", "breakout", "browse", "calc", "cat", "cd", "clear", "color", "cpuid", "crunch", "curl",
-    "date", "df", "dhcp", "echo", "edit", "env", "fat32", "fetch", "fire", "fps", "ftpd", "getexif", "gfx", "graph", "grep", "help", "history", "httpd", "httpget", "ls", "lsblk", "lspci", "lsusb", "mandel",
+    "date", "df", "dhcp", "echo", "edit", "env", "excel", "fat32", "fetch", "fire", "fps", "ftpd", "getexif", "gfx", "graph", "grep", "help", "history", "httpd", "httpget", "ls", "lsblk", "lspci", "lsusb", "mandel",
     "matrix", "mem", "mkdir", "mkfile", "mute", "net", "nslookup", "paint", "panic", "piano", "ping", "play", "pwd", "raster", "raycast", "reboot", "rm", "run", "sand", "scale", "service", "set", "snake", "sound",
     "speedtest", "splash", "sshd", "sync", "table", "time", "touch", "unset", "unzip", "uptime", "view", "wm", "write", "zip",
+    "sheet",
 ];
 
 use core::sync::atomic::{AtomicBool, Ordering};
@@ -509,6 +510,8 @@ pub fn exec_remote(line: &str) -> String {
             | "sand"
             | "piano"
             | "edit"
+            | "sheet"
+            | "excel"
             | "view"
             | "raster"
             | "graph"
@@ -747,6 +750,7 @@ fn execute(line: &str) {
                     "GRAPHICS, WM & APPS",
                     &[
                         ("wm", "ArnsWM 2.0 native HD desktop environment"),
+                        ("sheet / excel", "ArnsSheet HD spreadsheet (formulas + CSV)"),
                         ("view [-f] <file>", "ArnsView 2.0 HD image viewer (drag/zoom/rot)"),
                         ("paint [file]", "ArnsPaint HD pixel-art (.iaz & .bmp)"),
                         ("browse [url]", "ArnsWeb HD HTML/HTTPS browser"),
@@ -785,7 +789,7 @@ fn execute(line: &str) {
                         ],
                         alloc::vec![
                             String::from("gfx"),
-                            String::from("wm view paint browse raster mandel matrix fire gfx fps"),
+                            String::from("wm sheet view paint browse raster mandel matrix fire gfx fps"),
                         ],
                         alloc::vec![
                             String::from("games"),
@@ -1094,7 +1098,7 @@ fn execute(line: &str) {
             }
         }
         "fps" => {
-            let on = crate::vga_gfx::toggle_fps();
+            let on = crate::fb::toggle_fps();
             println!("FPS counter: {}", if on { "ON" } else { "OFF" });
         }
         "scale" => match arg {
@@ -2190,6 +2194,15 @@ fn execute(line: &str) {
                 println!("Removed '{}'.", arg);
             } else {
                 println!("File not found: '{}'", arg);
+            }
+        }
+        "sheet" | "excel" => {
+            let (in_fat, cwd) = cwd_is_fat32();
+            if in_fat && !arg.is_empty() {
+                let p = resolve_fat_path(&cwd, arg);
+                crate::sheet::start_in_fat32(arg, &p);
+            } else {
+                crate::sheet::start(arg);
             }
         }
         "edit" => {

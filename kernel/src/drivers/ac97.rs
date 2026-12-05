@@ -1117,3 +1117,85 @@ pub fn play_synth_demo() {
 
     play_stereo_48k(&out);
 }
+
+/// Play a lush, non-blocking 16-bit 48 kHz stereo Cmaj9 synth boot chime via HDA/AC'97 DMA
+/// (automatically falls back to PC Speaker if no 16-bit audio hardware is present).
+pub fn play_boot_chime_bg() {
+    if crate::sound::is_muted() {
+        return;
+    }
+    if !is_present() {
+        crate::sound::play_boot_chime();
+        return;
+    }
+
+    // 1.35 seconds @ 48 kHz = 64,800 stereo frames: staggered Cmaj9 harmonic bloom
+    // Voices: (freq_hz, start_frame, pan_l_0_256, pan_r_0_256, amp_weight)
+    const TOTAL_FRAMES: usize = 64_800;
+    const VOICES: [(u32, usize, i32, i32, i32); 5] = [
+        (262, 0, 210, 175, 190),      // C4 warm root
+        (392, 3_600, 165, 220, 175),  // G4 fifth
+        (494, 7_200, 225, 155, 155),  // B4 major 7th
+        (587, 10_800, 150, 230, 150), // D5 9th
+        (659, 14_400, 200, 200, 165), // E5 bright top
+    ];
+
+    let mut phases_l = [0u32; 5];
+    let mut phases_r = [0u32; 5];
+    let mut steps_l = [0u32; 5];
+    let mut steps_r = [0u32; 5];
+    for v in 0..5 {
+        let f_hz = VOICES[v].0 as u64;
+        // Subtle 0.25% stereo chorus detune between L and R for lush width
+        steps_l[v] = ((f_hz * (1u64 << 32)) / SAMPLE_RATE as u64) as u32;
+        steps_r[v] = (((f_hz * 1002 + 500) / 1000 * (1u64 << 32)) / SAMPLE_RATE as u64) as u32;
+    }
+
+    let mut out = Vec::with_capacity(TOTAL_FRAMES * 2);
+    for i in 0..TOTAL_FRAMES {
+        let mut acc_l = 0i32;
+        let mut acc_r = 0i32;
+
+        for v in 0..5 {
+            let start = VOICES[v].1;
+            if i < start {
+                continue;
+            }
+            let age = i - start;
+            let rem = TOTAL_FRAMES - start;
+            // Smooth 25ms attack (1200 frames) + silky quadratic decay tail
+            let env = if age < 1200 {
+                ((age * 256) / 1200) as i32
+            } else {
+                let t = ((TOTAL_FRAMES - i) * 256) / rem.max(1);
+                ((t * t) >> 8) as i32
+            };
+
+            let s_l = sin_q15(phases_l[v]) + (sin_q15(phases_l[v].wrapping_mul(2)) >> 3);
+            let s_r = sin_q15(phases_r[v]) + (sin_q15(phases_r[v].wrapping_mul(2)) >> 3);
+            phases_l[v] = phases_l[v].wrapping_add(steps_l[v]);
+            phases_r[v] = phases_r[v].wrapping_add(steps_r[v]);
+
+            let w = (env * VOICES[v].4) >> 8;
+            acc_l += (((s_l * w) >> 10) * VOICES[v].2) >> 8;
+            acc_r += (((s_r * w) >> 10) * VOICES[v].3) >> 8;
+        }
+
+        out.push(acc_l.clamp(-32767, 32767) as i16);
+        out.push(acc_r.clamp(-32767, 32767) as i16);
+    }
+
+    if let Some(ac97) = AC97.lock().as_mut() {
+        ac97.reset_pcm_out();
+    }
+    *BG_PLAYER.lock() = Some(BgPlayer {
+        name: String::from("boot_chime"),
+        track: BgTrack::Pcm {
+            samples: out,
+            offset: 0,
+        },
+        next_idx: 0,
+        started: false,
+    });
+    poll();
+}

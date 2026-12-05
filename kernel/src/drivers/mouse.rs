@@ -3,6 +3,8 @@ use x86_64::instructions::port::Port;
 
 static MOUSE_X: AtomicI32 = AtomicI32::new(160);
 static MOUSE_Y: AtomicI32 = AtomicI32::new(100);
+static MOUSE_HD_X: AtomicI32 = AtomicI32::new(400);
+static MOUSE_HD_Y: AtomicI32 = AtomicI32::new(300);
 static MOUSE_BUTTONS: AtomicU8 = AtomicU8::new(0);
 static MOUSE_SCROLL: AtomicI32 = AtomicI32::new(0);
 static HAS_WHEEL: AtomicBool = AtomicBool::new(false);
@@ -138,8 +140,16 @@ fn commit_packet(flags: u8, b1: u8, b2: u8, dz: i32) {
     let x = (MOUSE_X.load(Ordering::Relaxed) + dx).clamp(0, 319);
     let y = (MOUSE_Y.load(Ordering::Relaxed) - dy).clamp(0, 199);
 
+    let (fb_w, fb_h) = crate::fb::dimensions();
+    let max_x = (fb_w as i32 - 1).max(319);
+    let max_y = (fb_h as i32 - 1).max(199);
+    let hx = (MOUSE_HD_X.load(Ordering::Relaxed) + dx).clamp(0, max_x);
+    let hy = (MOUSE_HD_Y.load(Ordering::Relaxed) - dy).clamp(0, max_y);
+
     MOUSE_X.store(x, Ordering::Relaxed);
     MOUSE_Y.store(y, Ordering::Relaxed);
+    MOUSE_HD_X.store(hx, Ordering::Relaxed);
+    MOUSE_HD_Y.store(hy, Ordering::Relaxed);
     MOUSE_BUTTONS.store(flags & 0x07, Ordering::Relaxed);
     if dz != 0 {
         MOUSE_SCROLL.fetch_add(dz, Ordering::Relaxed);
@@ -194,6 +204,15 @@ pub fn state() -> (i32, i32, u8) {
     (
         MOUSE_X.load(Ordering::Relaxed),
         MOUSE_Y.load(Ordering::Relaxed),
+        MOUSE_BUTTONS.load(Ordering::Relaxed),
+    )
+}
+
+/// Returns `(x, y, buttons)` in native HD framebuffer pixel coordinates `(0..fb_w, 0..fb_h)`.
+pub fn state_hd() -> (i32, i32, u8) {
+    (
+        MOUSE_HD_X.load(Ordering::Relaxed),
+        MOUSE_HD_Y.load(Ordering::Relaxed),
         MOUSE_BUTTONS.load(Ordering::Relaxed),
     )
 }

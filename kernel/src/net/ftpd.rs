@@ -23,7 +23,13 @@ struct TcpConn {
 
 enum PendingDataOp {
     None,
-    Send(Vec<u8>),
+    Send {
+        data: Vec<u8>,
+        base_seq: Option<u32>,
+        acked: usize,
+        next_send: usize,
+        last_tx_tick: u64,
+    },
     Recv {
         path: String,
         in_fat: bool,
@@ -128,42 +134,67 @@ impl FtpdServer {
         if !matches!(self.data.as_ref(), Some(d) if d.established) {
             return;
         }
-        if !matches!(self.pending, PendingDataOp::Send(_)) {
+        if !matches!(self.pending, PendingDataOp::Send { .. }) {
             return;
         }
-        if let Some(mut d) = self.data.take() {
-            if let PendingDataOp::Send(payload) =
-                core::mem::replace(&mut self.pending, PendingDataOp::None)
-            {
-                let mut sent = 0usize;
-                while sent < payload.len() {
-                    let n = (payload.len() - sent).min(1400);
-                    let _ = send_tcp_segment(
-                        d.client_ip,
-                        PASV_DATA_PORT,
-                        d.client_port,
-                        d.srv_seq,
-                        d.srv_ack,
-                        0x18,
-                        &payload[sent..sent + n],
-                    );
-                    d.srv_seq = d.srv_seq.wrapping_add(n as u32);
-                    sent += n;
-                }
+        const TX_WIN: usize = 24 * 1024; // 24 KiB sliding window (prevents QEMU SLIRP overflow)
+        const RTO_TICKS: u64 = 15;       // 250 ms retransmit timeout @ 60 Hz
+
+        let now = interrupts::ticks();
+        let mut finished = false;
+        let mut fin_info: Option<([u8; 4], u16, u32, u32)> = None;
+
+        if let (Some(d), PendingDataOp::Send { data, base_seq, acked, next_send, last_tx_tick }) =
+            (self.data.as_mut(), &mut self.pending)
+        {
+            let bs = *base_seq.get_or_insert(d.srv_seq);
+
+            // Retransmit unacked window on timeout (Go-Back-N)
+            if *next_send > *acked && now.wrapping_sub(*last_tx_tick) >= RTO_TICKS {
+                *next_send = *acked;
+            }
+
+            // Transmit up to 8 segments (11.2 KiB) per poll within the sliding window
+            let mut segs = 0usize;
+            while *next_send < data.len() && (*next_send - *acked) < TX_WIN && segs < 8 {
+                let n = (data.len() - *next_send).min(1400);
+                let seq = bs.wrapping_add(*next_send as u32);
+                let is_last = *next_send + n >= data.len();
+                let flags = if is_last { 0x18 } else { 0x10 }; // PSH+ACK on last segment
                 let _ = send_tcp_segment(
                     d.client_ip,
                     PASV_DATA_PORT,
                     d.client_port,
-                    d.srv_seq,
+                    seq,
                     d.srv_ack,
-                    0x11, // FIN+ACK
-                    &[],
+                    flags,
+                    &data[*next_send..*next_send + n],
                 );
-                self.pasv_listening = false;
-                self.send_ctrl("226 Transfer complete.\r\n");
-            } else {
-                self.data = Some(d);
+                *next_send += n;
+                *last_tx_tick = now;
+                d.srv_seq = bs.wrapping_add(*next_send as u32);
+                segs += 1;
             }
+
+            if *acked >= data.len() {
+                finished = true;
+                fin_info = Some((
+                    d.client_ip,
+                    d.client_port,
+                    bs.wrapping_add(data.len() as u32),
+                    d.srv_ack,
+                ));
+            }
+        }
+
+        if finished {
+            if let Some((ip, cport, seq, ack)) = fin_info {
+                let _ = send_tcp_segment(ip, PASV_DATA_PORT, cport, seq, ack, 0x11, &[]);
+            }
+            self.data = None;
+            self.pasv_listening = false;
+            self.pending = PendingDataOp::None;
+            self.send_ctrl("226 Transfer complete.\r\n");
         }
     }
 
@@ -393,7 +424,13 @@ impl FtpdServer {
             }
             "LIST" | "NLST" => {
                 let listing = self.build_list();
-                self.pending = PendingDataOp::Send(listing);
+                self.pending = PendingDataOp::Send {
+                    data: listing,
+                    base_seq: None,
+                    acked: 0,
+                    next_send: 0,
+                    last_tx_tick: interrupts::ticks(),
+                };
                 self.send_ctrl("150 Opening ASCII mode data connection for file list.\r\n");
                 self.flush_pending_send();
             }
@@ -418,7 +455,13 @@ impl FtpdServer {
                     ramfs::read(arg.trim_start_matches('/'))
                 };
                 if let Some(bytes) = data_opt {
-                    self.pending = PendingDataOp::Send(bytes);
+                    self.pending = PendingDataOp::Send {
+                        data: bytes,
+                        base_seq: None,
+                        acked: 0,
+                        next_send: 0,
+                        last_tx_tick: interrupts::ticks(),
+                    };
                     self.send_ctrl("150 Opening BINARY mode data connection.\r\n");
                     self.flush_pending_send();
                 } else {
@@ -618,11 +661,27 @@ impl FtpdServer {
                     continue;
                 }
 
-                // Complete 3-way handshake on client's ACK, then flush pending LIST/RETR data!
+                // Complete 3-way handshake & process client ACKs for sliding-window LIST/RETR sends!
                 if (flags & 0x10) != 0 && payload.is_empty() && (flags & 0x01) == 0 {
+                    let seg_ack = u32::from_be_bytes([tcp[8], tcp[9], tcp[10], tcp[11]]);
                     if let Some(d) = self.data.as_mut() {
-                        if d.client_ip == client_ip && d.client_port == client_port && !d.established {
-                            d.established = true;
+                        if d.client_ip == client_ip && d.client_port == client_port {
+                            if !d.established {
+                                d.established = true;
+                            } else if let PendingDataOp::Send {
+                                data,
+                                base_seq: Some(bs),
+                                acked,
+                                last_tx_tick,
+                                ..
+                            } = &mut self.pending
+                            {
+                                let adv = seg_ack.wrapping_sub(*bs) as usize;
+                                if adv > *acked && adv <= data.len() {
+                                    *acked = adv;
+                                    *last_tx_tick = interrupts::ticks();
+                                }
+                            }
                         }
                     }
                     self.flush_pending_send();
@@ -762,6 +821,7 @@ impl FtpdServer {
                 }
             }
         }
+        self.flush_pending_send();
     }
 }
 

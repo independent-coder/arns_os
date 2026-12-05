@@ -20,9 +20,9 @@ mod vga_buffer;
 
 pub use apps::{
     breakout, browser, crunch, editor, exif, fire, gfx_demo, grapher, mandel, matrix, paint, piano, raster, raycast, sand,
-    snake, viewer, wm,
+    sheet, snake, viewer, wm,
 };
-pub use drivers::{ac97, ahci, ata, e1000, fb, hda, mouse, pci, rtc, rtl8168, sound, usb, vga_gfx};
+pub use drivers::{ac97, ahci, ata, e1000, fb, hda, mouse, pci, rtc, rtl8168, sound, usb};
 pub use fs::{arnsaaz, arnszip, fat32, ramfs};
 pub use net::{ftpd, http, httpd, sshd};
 
@@ -187,7 +187,7 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
     fat32::init();
     draw_boot_progress(100, "Ready!");
 
-    sound::play_boot_chime();
+    ac97::play_boot_chime_bg();
     wait_ticks(10);
 
 
@@ -238,8 +238,9 @@ pub fn hlt_loop() -> ! {
             let viewer_on = viewer::is_active();
             let browser_on = browser::is_active();
             let raster_on = raster::is_active();
+            let sheet_on = sheet::is_active();
 
-            if matrix_on || fire_on || snake_on || piano_on || gfx_on || raycast_on || grapher_on || editor_on || sand_on || wm_on || mandel_on || breakout_on || paint_on || viewer_on || browser_on || raster_on {
+            if matrix_on || fire_on || snake_on || piano_on || gfx_on || raycast_on || grapher_on || editor_on || sand_on || wm_on || mandel_on || breakout_on || paint_on || viewer_on || browser_on || raster_on || sheet_on {
                 was_active = true;
                 if matrix_on {
                     matrix::update();
@@ -273,6 +274,8 @@ pub fn hlt_loop() -> ! {
                     browser::update();
                 } else if raster_on {
                     raster::update();
+                } else if sheet_on {
+                    sheet::update();
                 }
             } else if was_active {
                 was_active = false;
@@ -280,11 +283,7 @@ pub fn hlt_loop() -> ! {
                     wm::resume();
                     was_active = true;
                 } else {
-                    if vga_gfx::is_mode_13h() {
-                        vga_gfx::exit_mode_13h();
-                    } else {
-                        vga_buffer::redraw_all();
-                    }
+                    vga_buffer::redraw_all();
                     shell::print_prompt();
                 }
             } else {

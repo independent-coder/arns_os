@@ -1,4 +1,4 @@
-# ArnsOS v0.7.1
+# ArnsOS v0.7.2
 
 A freestanding 64-bit (`x86_64`) operating system written **100% in Rust**, booting on both **QEMU** and **real bare-metal hardware** via `bootloader 0.11` with a **100% native 32-bit HD double-buffered framebuffer**.
 
@@ -10,7 +10,7 @@ A freestanding 64-bit (`x86_64`) operating system written **100% in Rust**, boot
   - Freestanding `#![no_std]` `x86_64` Rust kernel (`bootloader_api 0.11`) with PII-free builds (`strip = "debuginfo"` + dynamic `--remap-path-prefix`)
   - **100% native 24/32-bit RGB/BGR HD linear framebuffer** (`kernel/src/drivers/fb.rs`) with **PAT Write-Combining (WC)** on VRAM, `u32`-aligned RAM double-buffering (zero flicker), and automatic max-resolution detection
   - **256 MiB kernel heap** (`linked_list_allocator`) + **4-level Paging MMIO mapper & physical DMA frame allocator** (`kernel/src/memory.rs`)
-  - **16-bit 48 kHz Stereo Audio (Intel HDA + Intel AC'97 DMA)** (`kernel/src/drivers/hda.rs`, `kernel/src/drivers/ac97.rs`) + **PC Speaker** (`sound.rs`): non-blocking background playback (`play`, `audio stop|vol|demo`), **WAV**, streaming pure-Rust **MP3** (`nanomp3`), and custom **`AAZ1` (ArnsAudioZip 4:1 IMA-ADPCM)** codec (`aaz`)
+  - **16-bit 48 kHz Stereo Audio (Intel HDA + Intel AC'97 DMA)** (`kernel/src/drivers/hda.rs`, `kernel/src/drivers/ac97.rs`) + **PC Speaker** (`sound.rs`): lush non-blocking **16-bit stereo Cmaj9 boot chime**, background playback (`play`, `audio stop|vol|demo`), **WAV**, streaming pure-Rust **MP3** (`nanomp3`), and custom **`AAZ1` (ArnsAudioZip 4:1 IMA-ADPCM)** codec (`aaz`)
   - **Cooperative Service Manager** (`kernel/src/services.rs`, `service list|start|stop|restart|status`): run `httpd`, `ftpd`, `sshd`, `netd`, and `autosave` in the background while using the shell or `ArnsWM 2.0`
   - **Instant HD Boot Screen** with real-time driver initialization progress bar (`AHCI` → `Audio` → `Ethernet/DHCP` → `ArnsFS` → `USB EHCI` → `FAT32`)
   - **PCI Bus Scanner** (`kernel/src/drivers/pci.rs`, `lspci`) + **100% Rust AHCI SATA 64 KiB Multi-PRDT DMA driver** (`kernel/src/drivers/ahci.rs`, `lsblk`, 128-sector scatter-gather bursts) + **USB 2.0 EHCI Host Controller & Mass Storage (BOT + SCSI 4 KiB bursts)** (`kernel/src/drivers/usb.rs`, `lsusb`): BIOS-to-OS handoff (`USBLEGSUP`), hot-rescan (`lsusb rescan`), verified on real USB flash drives on bare-metal hardware
@@ -31,6 +31,7 @@ A freestanding 64-bit (`x86_64`) operating system written **100% in Rust**, boot
 
 - **Window Manager, Games & HD Apps (All Native HD 32-bit)**
   - **`wm`** (`ArnsWM 2.0`): native HD desktop environment with 6 resizable/minimizable/maximizable windows (`Apps & Games`, `ArnsFiles`, `Image Preview`, `Desktop Terminal`, `System & Network`, `Notes / Code Viewer`), separate fast cursor save/restore, bottom Dock, and live status bar
+  - **`sheet [file.csv]` / `excel`** (`ArnsSheet`): native HD spreadsheet (26×100 grid, Tokyo Night theme) with live Excel formula engine (`=A1+B2*3`, `=SUM`, `=AVG`/`=AVERAGE`, `=MIN`, `=MAX`, `=COUNT`, cycle & `#DIV/0!` detection), mouse click & wheel, and CSV import/export on ArnsFS & FAT32/USB
   - **`raster`** (`ArnsRasterPlayground`): Windows GDI-style 60 FPS raster effects (`BitBlt`, `PatBlt`, `StretchBlt` with `SRCCOPY`, `SRCINVERT`/XOR, `SRCAND`, `SRCPAINT`/OR, `NOTSRCCOPY`, `DSTINVERT`) — also exposed in **ArnsScript** (`bitblt`, `patblt`, `stretchblt`)
   - **`browse [url]`** (`ArnsWeb`): native HD graphical HTML/HTTPS web browser with clickable links, address bar, history navigation, inline image thumbnails, and `arns://home` portal
   - **`paint [file]`** (`ArnsPaint`): HD pixel-art editor with 16 colors, **`.iaz` (Image ArnsZip)** lossless save (`F2`) and **Windows 24-bit `.bmp`** export (`F3`)
@@ -92,7 +93,7 @@ Flash the appropriate `.img` to a USB drive using **Rufus** (DD Image mode) or *
 | **System** | `about`, `fetch`, `cpuid`, `lspci`, `lsblk`, `lsusb`, `service`, `net`, `dhcp`, `ping`, `nslookup`, `curl`, `httpget`, `browse`, `httpd`, `ftpd`, `sshd`, `speedtest`, `bench`, `mem`, `uptime`, `date`, `time`, `audio`, `play`, `aaz`, `beep`, `sound`, `mute`, `clear`, `splash`, `panic`, `reboot` |
 | **Shell & Math** | `help [cat]`, `echo`, `table`, `set`, `unset`, `env`, `history`, `color`, `scale <1\|1.5\|2>`, `calc`, `crunch`, `graph` |
 | **Files & Scripts** | `cd`, `pwd`, `mkdir`, `ls`, `df`, `fat32`, `grep`, `cat`, `touch`, `write`, `append`, `rm`, `mkfile`, `sync`, `zip`, `unzip`, `getexif`, `edit`, `run` |
-| **GFX & WM** | `wm`, `raster`, `browse`, `paint`, `view`, `mandel`, `matrix`, `fire`, `gfx`, `fps` |
+| **GFX & WM** | `wm`, `sheet` / `excel`, `raster`, `browse`, `paint`, `view`, `mandel`, `matrix`, `fire`, `gfx`, `fps` |
 | **Games** | `sand`, `breakout`, `raycast`, `snake`, `piano` |
 
 ---

@@ -117,6 +117,8 @@ struct EditorState {
     search_query: String,
     undo: Vec<UndoSnap>,
     last_sec: u8,
+    mouse_x: i32,
+    mouse_y: i32,
     prev_mouse_left: bool,
     dirty: bool,
 }
@@ -426,9 +428,42 @@ impl EditorState {
                     f.draw_str_8x8(10, by + 8, msg, col.0, col.1, col.2, 1);
                 }
             }
+
+            // 7. Crisp HD Mouse Arrow Cursor
+            draw_arrow_cursor(f, self.mouse_x, self.mouse_y);
         });
 
         self.dirty = false;
+    }
+}
+
+fn draw_arrow_cursor(f: &mut Framebuffer, mx: i32, my: i32) {
+    const SHAPE: [&[u8]; 14] = [
+        b"X",
+        b"XX",
+        b"X.X",
+        b"X..X",
+        b"X...X",
+        b"X....X",
+        b"X.....X",
+        b"X......X",
+        b"X.......X",
+        b"X.....XXXX",
+        b"X..X..X",
+        b"X.X X..X",
+        b"XX   X..X",
+        b"X     XX",
+    ];
+    let bx = mx.max(0) as usize;
+    let by = my.max(0) as usize;
+    for (dy, row) in SHAPE.iter().enumerate() {
+        for (dx, &c) in row.iter().enumerate() {
+            match c {
+                b'X' => f.put_pixel(bx + dx, by + dy, 0, 0, 0),
+                b'.' => f.put_pixel(bx + dx, by + dy, 255, 255, 255),
+                _ => {}
+            }
+        }
     }
 }
 
@@ -465,6 +500,8 @@ static STATE: Mutex<EditorState> = Mutex::new(EditorState {
     search_query: String::new(),
     undo: Vec::new(),
     last_sec: 255,
+    mouse_x: 400,
+    mouse_y: 300,
     prev_mouse_left: false,
     dirty: false,
 });
@@ -509,8 +546,13 @@ pub fn update() {
         state.dirty = true;
     }
 
-    // Handle mouse click-to-position cursor
-    let (mx, my, buttons) = crate::mouse::state();
+    // Handle mouse click-to-position cursor + live HD cursor tracking
+    let (mx, my, buttons) = crate::mouse::state_hd();
+    if mx != state.mouse_x || my != state.mouse_y {
+        state.mouse_x = mx;
+        state.mouse_y = my;
+        state.dirty = true;
+    }
     let left = (buttons & 1) != 0;
     if left && !state.prev_mouse_left {
         let mx = mx as usize;

@@ -2,7 +2,7 @@ use core::arch::x86_64::{__cpuid, _rdtsc};
 use core::hint::black_box;
 
 use crate::vga_buffer::{self, Color};
-use crate::{print, println, vga_gfx};
+use crate::{print, println};
 
 #[inline]
 fn rdtsc() -> u64 {
@@ -126,17 +126,17 @@ pub fn run_bench() {
         prime_cycles, count
     );
 
-    // 3. RAM fill on shared 64 KB backbuffer (500 passes = 32 MB)
+    // 3. RAM fill on 64 KiB buffer (500 passes = 32 MB)
     const MEM_PASSES: u64 = 500;
-    let mem_cycles = vga_gfx::with_backbuffer(|buf| {
-        let t0 = rdtsc();
-        for i in 0..MEM_PASSES {
-            buf.fill(black_box(i as u8));
-            black_box(buf.as_ptr());
-        }
-        rdtsc().wrapping_sub(t0)
-    });
-    let kb_total = (MEM_PASSES * vga_gfx::FB_SIZE as u64) / 1024;
+    const BUF_SIZE: usize = 64 * 1024;
+    let mut buf = alloc::vec![0u8; BUF_SIZE];
+    let t0 = rdtsc();
+    for i in 0..MEM_PASSES {
+        buf.fill(black_box(i as u8));
+        black_box(buf.as_ptr());
+    }
+    let mem_cycles = rdtsc().wrapping_sub(t0);
+    let kb_total = (MEM_PASSES * BUF_SIZE as u64) / 1024;
     println!(
         "  [RAM]  fill 32 MB      : {:10} cycles ({} cyc/KB)",
         mem_cycles,
