@@ -119,7 +119,7 @@ fn boot_splash_anim() {
         wait_ticks(2);
     }
 
-    let sub = "x86_64 Rust Kernel  |  v0.7.1";
+    let sub = concat!("x86_64 Rust Kernel  |  v", env!("CARGO_PKG_VERSION"));
     let sub_col = cols.saturating_sub(sub.len()) / 2;
     for (x, &b) in sub.as_bytes().iter().enumerate() {
         vga_buffer::write_char_at(start_row + 6, sub_col + x, b, Color::DarkGray, Color::Black);
@@ -197,7 +197,7 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
     print_splash();
     vga_buffer::set_color(Color::White, Color::Black);
     let (fb_w, fb_h) = fb::dimensions();
-    println!("Welcome to ArnsOS v0.7.1 (x86_64 Rust Kernel | HD {}x{})", fb_w, fb_h);
+    println!("Welcome to ArnsOS v{} (x86_64 Rust Kernel | HD {}x{})", env!("CARGO_PKG_VERSION"), fb_w, fb_h);
     println!("Type 'help' for a list of commands.\n");
     shell::print_prompt();
 

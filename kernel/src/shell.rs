@@ -768,7 +768,7 @@ fn execute(line: &str) {
                 ),
                 _ => {
                     vga_buffer::set_color(Color::LightCyan, Color::Black);
-                    println!("=== ArnsOS v0.7 Command Reference (use 'help <category>') ===");
+                    println!("=== ArnsOS v{} Command Reference (use 'help <category>') ===", env!("CARGO_PKG_VERSION"));
                     vga_buffer::clear_color();
                     let rows = alloc::vec![
                         alloc::vec![
@@ -944,7 +944,7 @@ fn execute(line: &str) {
         }
         "about" => {
             let (fb_w, fb_h) = crate::fb::dimensions();
-            println!("ArnsOS v0.7.1 - 64-bit freestanding Rust kernel");
+            println!("ArnsOS v{} - 64-bit freestanding Rust kernel", env!("CARGO_PKG_VERSION"));
             println!(
                 "Arch: x86_64 | Video: HD {}x{} 32bpp | Input: PS/2 KB+Mouse",
                 fb_w, fb_h
@@ -2257,7 +2257,7 @@ fn print_fetch() {
     let files = crate::ramfs::list().len();
 
     let info: [(&str, String); 6] = [
-        ("OS     ", alloc::format!("ArnsOS v0.7.1 (x86_64 Rust)")),
+        ("OS     ", alloc::format!("ArnsOS v{} (x86_64 Rust)", env!("CARGO_PKG_VERSION"))),
         ("CPU    ", cpu),
         ("Video  ", alloc::format!("HD {}x{} 32bpp (Double-Buffered)", fb_w, fb_h)),
         ("Memory ", alloc::format!("{} / {} KiB Heap", used / 1024, total / 1024)),

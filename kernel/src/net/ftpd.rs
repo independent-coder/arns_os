@@ -543,7 +543,7 @@ impl FtpdServer {
                     });
                     self.in_fat = false;
                     self.fat_cwd = String::from("/");
-                    self.send_ctrl("220 ArnsOS v0.7 FTP Server Ready.\r\n");
+                    self.send_ctrl(concat!("220 ArnsOS v", env!("CARGO_PKG_VERSION"), " FTP Server Ready.\r\n"));
                     continue;
                 }
 

@@ -32,7 +32,7 @@ use crate::{interrupts, println, rtc, shell, sound};
 type Aes128Ctr = ctr::Ctr128BE<Aes128>;
 type HmacSha256 = Hmac<Sha256>;
 
-const SERVER_BANNER: &[u8] = b"SSH-2.0-ArnsOS_0.7";
+const SERVER_BANNER: &[u8] = concat!("SSH-2.0-ArnsOS_", env!("CARGO_PKG_VERSION")).as_bytes();
 const TCP_MSS: usize = 1380;
 
 // SSH-2 Message Numbers
@@ -782,7 +782,8 @@ impl SshdServer {
                                 conn.send_packet(port, &mut self.rng, &ok);
                             }
                             let welcome = format!(
-                                "\x1b[36m=== ArnsOS v0.7 SSH-2 Shell (user: {}) ===\x1b[0m\nType 'help' for commands, 'exit' to disconnect.\n\x1b[32m{}\x1b[0m",
+                                "\x1b[36m=== ArnsOS v{} SSH-2 Shell (user: {}) ===\x1b[0m\nType 'help' for commands, 'exit' to disconnect.\n\x1b[32m{}\x1b[0m",
+                                env!("CARGO_PKG_VERSION"),
                                 conn.username,
                                 shell::remote_prompt()
                             );

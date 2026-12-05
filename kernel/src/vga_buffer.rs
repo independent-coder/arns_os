@@ -629,54 +629,9 @@ pub fn clear_color() {
 pub fn redraw_all() {
     let (cols, rows) = grid_dims();
     let sh = TEXT_SCALE_HALF.load(Ordering::Relaxed);
-    let cell_w = (BASE_CELL_W * sh) / 2;
-    let cell_h = (BASE_CELL_H * sh) / 2;
     interrupts::without_interrupts(|| {
         let w = WRITER.lock();
-        fb::with_fb(|f| {
-            f.clear(0, 0, 0);
-            for r in 0..rows {
-                for c in 0..cols {
-                    let ch = w.cells[r][c];
-                    let is_cur = w.cursor_visible && w.cursor_row == r && w.cursor_col == c;
-                    if ch.ascii_character == b' ' && ch.bg == Color::Black && !is_cur {
-                        continue;
-                    }
-                    let px = c * cell_w;
-                    let py = r * cell_h;
-                    let (fr, fg, fb_c) = color_to_rgb(ch.fg);
-                    let (br, bg, bb) = color_to_rgb(ch.bg);
-                    f.fill_rect(px, py, cell_w, cell_h, br, bg, bb);
-                    let glyph = BASIC_FONTS.get(ch.ascii_character as char).unwrap_or([0; 8]);
-                    for gy in 0..8usize {
-                        let bits = glyph[gy];
-                        if bits == 0 {
-                            continue;
-                        }
-                        let y0 = py + ((gy + 2) * sh) / 2;
-                        let y1 = py + ((gy + 3) * sh) / 2;
-                        let gh = (y1 - y0).max(1);
-                        for gx in 0..8usize {
-                            if (bits & (1 << gx)) != 0 {
-                                let x0 = px + (gx * sh) / 2;
-                                let x1 = px + ((gx + 1) * sh) / 2;
-                                let gw = (x1 - x0).max(1);
-                                if gw == 1 && gh == 1 {
-                                    f.put_pixel(x0, y0, fr, fg, fb_c);
-                                } else {
-                                    f.fill_rect(x0, y0, gw, gh, fr, fg, fb_c);
-                                }
-                            }
-                        }
-                    }
-                    if is_cur {
-                        let ch_h = sh.max(2);
-                        f.fill_rect(px, py + cell_h - ch_h, cell_w, ch_h, 255, 255, 255);
-                    }
-                }
-            }
-            f.present();
-        });
+        fb::with_fb(|f| w.render_view_into(f, cols, rows, sh));
     });
 }
 

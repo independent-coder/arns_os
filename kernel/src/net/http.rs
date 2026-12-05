@@ -363,7 +363,7 @@ fn fetch_once(url: &ParsedUrl) -> Option<Vec<u8>> {
     };
 
     let req = format!(
-        "GET {} HTTP/1.0\r\nHost: {}\r\nUser-Agent: ArnsOS/0.5.1\r\nAccept: */*\r\nConnection: close\r\n\r\n",
+        concat!("GET {} HTTP/1.0\r\nHost: {}\r\nUser-Agent: ArnsOS/", env!("CARGO_PKG_VERSION"), "\r\nAccept: */*\r\nConnection: close\r\n\r\n"),
         url.path, url.host
     );
 
@@ -737,7 +737,7 @@ pub fn speedtest(arg: &str) {
     println!("  TCP Connect: {}:{} ({} ms RTT)", url.host, url.port, tcp_ms);
 
     let req = format!(
-        "GET {} HTTP/1.0\r\nHost: {}\r\nUser-Agent: ArnsOS/0.5.1\r\nAccept: */*\r\nConnection: close\r\n\r\n",
+        concat!("GET {} HTTP/1.0\r\nHost: {}\r\nUser-Agent: ArnsOS/", env!("CARGO_PKG_VERSION"), "\r\nAccept: */*\r\nConnection: close\r\n\r\n"),
         url.path, url.host
     );
 

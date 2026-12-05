@@ -150,7 +150,7 @@ location.reload();\
 
 fn build_http_response(status: &str, content_type: &str, body: &[u8]) -> Vec<u8> {
     let hdr = format!(
-        "HTTP/1.0 {}\r\nServer: ArnsHTTPD/0.6\r\nContent-Type: {}\r\nContent-Length: {}\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n",
+        concat!("HTTP/1.0 {}\r\nServer: ArnsHTTPD/", env!("CARGO_PKG_VERSION"), "\r\nContent-Type: {}\r\nContent-Length: {}\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n"),
         status,
         content_type,
         body.len()
@@ -404,7 +404,7 @@ impl HttpdServer {
                     let (du, dt_b, dc) = ramfs::disk_usage();
                     let up_s = interrupts::ticks() / interrupts::TIMER_HZ;
                     let json = format!(
-                        "{{\"os\":\"ArnsOS\",\"version\":\"0.6.1\",\"uptime_s\":{},\"heap_used\":{},\"heap_free\":{},\"heap_total\":{},\"disk_used\":{},\"disk_total\":{},\"files\":{}}}",
+                        concat!("{{\"os\":\"ArnsOS\",\"version\":\"", env!("CARGO_PKG_VERSION"), "\",\"uptime_s\":{},\"heap_used\":{},\"heap_free\":{},\"heap_total\":{},\"disk_used\":{},\"disk_total\":{},\"files\":{}}}"),
                         up_s, hu, hf, ht, du, dt_b, dc
                     );
                     ("200 OK", "application/json", json.into_bytes())
