@@ -70,6 +70,30 @@ const LOGO_LINES: [&str; 5] = [
     r"/_/  |_/_/  /_/ /_/____/\____//____/  ",
 ];
 
+fn draw_boot_progress(pct: usize, label: &str) {
+    let (fb_w, fb_h) = fb::dimensions();
+    if fb_w < 320 || fb_h < 200 {
+        return;
+    }
+    let bar_w = 340usize.min(fb_w.saturating_sub(80));
+    let bar_h = 10usize;
+    let bx = (fb_w - bar_w) / 2;
+    let by = (fb_h / 2) + 74;
+    let fill_w = (bar_w.saturating_sub(4) * pct.min(100)) / 100;
+
+    fb::with_fb_no_present(|f| {
+        f.fill_rect(bx.saturating_sub(60), by.saturating_sub(4), bar_w + 120, 40, 0, 0, 0);
+        f.draw_rect_outline(bx, by, bar_w, bar_h, 55, 95, 130);
+        if fill_w > 0 {
+            f.fill_rect(bx + 2, by + 2, fill_w, bar_h - 4, 85, 235, 255);
+        }
+        let lw = label.len() * 8;
+        let lx = fb_w.saturating_sub(lw) / 2;
+        f.draw_str_8x8(lx, by + 18, label, 150, 170, 195, 1);
+        f.present_rect(bx.saturating_sub(60), by.saturating_sub(4), bar_w + 120, 40);
+    });
+}
+
 fn boot_splash_anim() {
 
     vga_buffer::clear_screen();
@@ -95,13 +119,13 @@ fn boot_splash_anim() {
         wait_ticks(2);
     }
 
-    let sub = "x86_64 Rust Kernel  |  v0.7.0";
+    let sub = "x86_64 Rust Kernel  |  v0.7.1";
     let sub_col = cols.saturating_sub(sub.len()) / 2;
     for (x, &b) in sub.as_bytes().iter().enumerate() {
         vga_buffer::write_char_at(start_row + 6, sub_col + x, b, Color::DarkGray, Color::Black);
     }
 
-    wait_ticks(18);
+    wait_ticks(4);
 }
 
 pub fn print_splash() {
@@ -130,10 +154,10 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
     if let Some(framebuffer) = boot_info.framebuffer.as_mut() {
         fb::init(framebuffer);
     }
-    ahci::init();
-    ac97::init();
-    net::init();
-    ramfs::init();
+    // Hardware drivers initialize with live progress right after boot_splash_anim()
+
+
+
 
     interrupts::init_idt();
     unsafe {
@@ -145,17 +169,35 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
     interrupts::init_pit(interrupts::TIMER_HZ as u32);
     mouse::init();
     x86_64::instructions::interrupts::enable();
+
+    // Show boot animation IMMEDIATELY (zero dead delay after bootloader!)
+    boot_splash_anim();
+
+    draw_boot_progress(15, "Initializing AHCI SATA DMA...");
+    ahci::init();
+    draw_boot_progress(30, "Initializing Audio (HDA / AC'97)...");
+    ac97::init();
+    draw_boot_progress(45, "Initializing Ethernet & DHCP...");
+    net::init();
+    draw_boot_progress(65, "Mounting ArnsFS disk...");
+    ramfs::init();
+    draw_boot_progress(85, "Scanning USB 2.0 EHCI Mass Storage...");
     usb::init();
+    draw_boot_progress(95, "Mounting FAT32 volumes...");
     fat32::init();
+    draw_boot_progress(100, "Ready!");
 
     sound::play_boot_chime();
-    boot_splash_anim();
+    wait_ticks(10);
+
+
+
 
     vga_buffer::clear_screen();
     print_splash();
     vga_buffer::set_color(Color::White, Color::Black);
     let (fb_w, fb_h) = fb::dimensions();
-    println!("Welcome to ArnsOS v0.7.0 (x86_64 Rust Kernel | HD {}x{})", fb_w, fb_h);
+    println!("Welcome to ArnsOS v0.7.1 (x86_64 Rust Kernel | HD {}x{})", fb_w, fb_h);
     println!("Type 'help' for a list of commands.\n");
     shell::print_prompt();
 
@@ -244,6 +286,11 @@ pub fn hlt_loop() -> ! {
                         vga_buffer::redraw_all();
                     }
                     shell::print_prompt();
+                }
+            } else {
+                let wheel = mouse::take_scroll();
+                if wheel != 0 {
+                    vga_buffer::scroll_view((-wheel as isize) * 3);
                 }
             }
         }

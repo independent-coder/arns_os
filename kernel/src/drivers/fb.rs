@@ -275,6 +275,28 @@ impl Framebuffer {
         self.fill_rect(0, 0, self.width, self.height, r, g, b);
     }
 
+    /// Scroll the entire backbuffer up by `dy` pixels using a single RAM memmove,
+    /// and fill the bottom `dy` rows with `(r, g, b)`.
+    pub fn scroll_up_pixels(&mut self, dy: usize, r: u8, g: u8, b: u8) {
+        if dy == 0 {
+            return;
+        }
+        if dy >= self.height {
+            self.clear(r, g, b);
+            return;
+        }
+        let row_bytes = self.stride * self.bpp;
+        let shift_bytes = dy * row_bytes;
+        let keep_bytes = (self.height - dy) * row_bytes;
+        if shift_bytes + keep_bytes <= self.buf_len {
+            let ptr = self.back.as_mut_ptr() as *mut u8;
+            unsafe {
+                core::ptr::copy(ptr.add(shift_bytes), ptr, keep_bytes);
+            }
+        }
+        self.fill_rect(0, self.height - dy, self.width, dy, r, g, b);
+    }
+
     pub fn draw_rect_outline(
         &mut self,
         x: usize,

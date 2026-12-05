@@ -16,7 +16,7 @@ const COMMANDS: &[&str] = &[
     "aaz", "about", "append", "audio", "beep", "bench", "breakout", "browse", "calc", "cat", "cd", "clear", "color", "cpuid", "crunch", "curl",
     "date", "df", "dhcp", "echo", "edit", "env", "fat32", "fetch", "fire", "fps", "ftpd", "getexif", "gfx", "graph", "grep", "help", "history", "httpd", "httpget", "ls", "lsblk", "lspci", "lsusb", "mandel",
     "matrix", "mem", "mkdir", "mkfile", "mute", "net", "nslookup", "paint", "panic", "piano", "ping", "play", "pwd", "raster", "raycast", "reboot", "rm", "run", "sand", "scale", "service", "set", "snake", "sound",
-    "speedtest", "splash", "sshd", "sync", "time", "touch", "unset", "unzip", "uptime", "view", "wm", "write", "zip",
+    "speedtest", "splash", "sshd", "sync", "table", "time", "touch", "unset", "unzip", "uptime", "view", "wm", "write", "zip",
 ];
 
 use core::sync::atomic::{AtomicBool, Ordering};
@@ -422,6 +422,14 @@ pub fn handle_key(key: DecodedKey) {
                 vga_buffer::redraw_input(current_prompt_len(), &snapshot[..len], cursor, prev_len);
             }
         }
+        DecodedKey::RawKey(KeyCode::PageUp) => {
+            vga_buffer::scroll_view(12);
+            return;
+        }
+        DecodedKey::RawKey(KeyCode::PageDown) => {
+            vga_buffer::scroll_view(-12);
+            return;
+        }
         DecodedKey::RawKey(KeyCode::ArrowDown) => {
             let mut snapshot = [0u8; BUFFER_SIZE];
             let mut redraw = None;
@@ -447,6 +455,7 @@ pub fn handle_key(key: DecodedKey) {
             }
         }
         DecodedKey::Unicode(c) if c.is_ascii() && !c.is_ascii_control() => {
+            vga_buffer::snap_to_bottom();
             let mut snapshot = [0u8; BUFFER_SIZE];
             let mut redraw = None;
             {
@@ -525,6 +534,138 @@ pub fn exec_remote(line: &str) -> String {
     vga_buffer::stop_capture()
 }
 
+/// Render a clean, auto-sized ASCII box table to the console (also works over SSH).
+pub fn print_table(headers: &[&str], rows: &[Vec<String>]) {
+    if headers.is_empty() {
+        return;
+    }
+    let ncols = headers.len();
+    let mut widths: Vec<usize> = headers.iter().map(|h| h.len()).collect();
+    for row in rows {
+        for (i, cell) in row.iter().enumerate().take(ncols) {
+            if cell.len() > widths[i] {
+                widths[i] = cell.len();
+            }
+        }
+    }
+
+    // Clamp last column if table exceeds console width
+    let (screen_cols, _) = vga_buffer::dims();
+    let border_overhead = 1 + ncols * 3; // '|' + " cell |" per col
+    let total_w: usize = border_overhead + widths.iter().sum::<usize>();
+    if total_w > screen_cols && screen_cols > border_overhead + 8 {
+        let excess = total_w - screen_cols;
+        let last = ncols - 1;
+        widths[last] = widths[last].saturating_sub(excess).max(8);
+    }
+
+    let build_rule = |left: char, mid: char, right: char| -> String {
+        let mut s = String::with_capacity(screen_cols * 3);
+        s.push(left);
+        for (idx, &w) in widths.iter().enumerate() {
+            for _ in 0..(w + 2) {
+                s.push('─');
+            }
+            s.push(if idx + 1 == ncols { right } else { mid });
+        }
+        s
+    };
+
+    let top_rule = build_rule('┌', '┬', '┐');
+    let mid_rule = build_rule('├', '┼', '┤');
+    let bot_rule = build_rule('└', '┴', '┘');
+
+    // Top border
+    vga_buffer::set_color(Color::Cyan, Color::Black);
+    println!("{}", top_rule);
+
+    // Header row (styled with dark blue background so headers pop!)
+    print!("│");
+    for (i, h) in headers.iter().enumerate() {
+        let w = widths[i];
+        let text = if h.len() > w { &h[..w] } else { *h };
+        vga_buffer::set_color(Color::Yellow, Color::Blue);
+        print!(" {:<width$} ", text, width = w);
+        vga_buffer::set_color(Color::Cyan, Color::Black);
+        print!("│");
+    }
+    println!();
+    println!("{}", mid_rule);
+
+    // Data rows
+    for row in rows {
+        vga_buffer::set_color(Color::Cyan, Color::Black);
+        print!("│");
+        for i in 0..ncols {
+            let w = widths[i];
+            let raw = row.get(i).map(|s| s.as_str()).unwrap_or("");
+            let text = if raw.len() > w { &raw[..w] } else { raw };
+            let col = if i == 0 {
+                Color::LightCyan
+            } else if raw == "RUNNING" {
+                Color::LightGreen
+            } else if raw == "STOPPED" {
+                Color::DarkGray
+            } else {
+                Color::White
+            };
+            vga_buffer::set_color(col, Color::Black);
+            print!(" {:<width$} ", text, width = w);
+            vga_buffer::set_color(Color::Cyan, Color::Black);
+            print!("│");
+        }
+        println!();
+    }
+
+    // Bottom border
+    vga_buffer::set_color(Color::Cyan, Color::Black);
+    println!("{}", bot_rule);
+    vga_buffer::clear_color();
+}
+
+fn print_help_table(title: &str, entries: &[(&str, &str)]) {
+    vga_buffer::set_color(Color::LightCyan, Color::Black);
+    println!("=== {} ===", title);
+    vga_buffer::clear_color();
+    let rows: Vec<Vec<String>> = entries
+        .iter()
+        .map(|(c, d)| alloc::vec![(*c).to_string(), (*d).to_string()])
+        .collect();
+    print_table(&["Command", "Description"], &rows);
+}
+
+fn parse_quoted_args(s: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let b = s.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        while i < b.len() && b[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= b.len() {
+            break;
+        }
+        if b[i] == b'"' {
+            i += 1;
+            let start = i;
+            while i < b.len() && b[i] != b'"' {
+                i += 1;
+            }
+            out.push(core::str::from_utf8(&b[start..i]).unwrap_or("").to_string());
+            if i < b.len() && b[i] == b'"' {
+                i += 1;
+            }
+        } else {
+            let start = i;
+            while i < b.len() && !b[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            out.push(core::str::from_utf8(&b[start..i]).unwrap_or("").to_string());
+        }
+    }
+    out
+}
+
 fn execute(line: &str) {
     if line.is_empty() {
         return;
@@ -536,7 +677,127 @@ fn execute(line: &str) {
     };
 
     match cmd {
-        "help" => match arg {
+        "table" => {
+            let parts = parse_quoted_args(arg);
+            if parts.is_empty() {
+                println!("Usage: table \"Col1|Col2\" \"Val1|Val2\" ...");
+                return;
+            }
+            let headers: Vec<&str> = parts[0].split('|').map(|s| s.trim()).collect();
+            let rows: Vec<Vec<String>> = parts[1..]
+                .iter()
+                .map(|r| r.split('|').map(|s| s.trim().to_string()).collect())
+                .collect();
+            print_table(&headers, &rows);
+        }
+        "help" => {
+            match arg {
+                "sys" => print_help_table(
+                    "SYSTEM, NETWORK & AUDIO",
+                    &[
+                        ("about / fetch", "System info / Neofetch summary"),
+                        ("cpuid / lspci", "CPU brand & features / PCI bus scan"),
+                        ("lsblk / lsusb", "AHCI SATA, ATA & USB 2.0 EHCI drives"),
+                        ("service <cmd>", "Background services (httpd|ftpd|sshd|netd|autosave)"),
+                        ("net / dhcp", "Ethernet NIC status / DHCP lease"),
+                        ("ping / nslookup", "ICMP ping / UDP DNS lookup"),
+                        ("curl / speedtest", "HTTP/HTTPS (TLS 1.3) fetch & speedtest"),
+                        ("httpd / ftpd", "Web server (:80) / RFC 959 FTP server (:21)"),
+                        ("sshd [port]", "Pure-Rust SSH-2 server (:22, ECDH-P256)"),
+                        ("audio / play", "HDA/AC'97 16-bit audio (WAV/MP3/AAZ1)"),
+                        ("aaz <in.wav>", "Encode WAV to ArnsAudioZip (.aaz)"),
+                        ("bench / mem", "CPU/RAM benchmark / kernel heap stats"),
+                        ("uptime / date", "Uptime & hardware RTC date/time"),
+                        ("beep / sound", "PC Speaker beep / mute toggle"),
+                        ("clear / reboot", "Clear console / reboot system"),
+                    ],
+                ),
+                "shell" => print_help_table(
+                    "SHELL, TABLES & MATH",
+                    &[
+                        ("echo <text>", "Print text (supports $VAR)"),
+                        ("table \"H1|H2\" ...", "Render a formatted ASCII table"),
+                        ("set K=V / env", "Set, unset, or list environment variables"),
+                        ("history", "Command history (PgUp/PgDn/Wheel scrolls)"),
+                        ("color <name>", "white, cyan, green, yellow, red, pink"),
+                        ("scale <1|1.5|2>", "Set HD console text scale"),
+                        ("calc <expr>", "Evaluate math (e.g. calc 2^10 + 42)"),
+                        ("crunch <mode>", "pi, factor, primes, fib, collatz"),
+                        ("graph <expr>", "Plot f(x) in HD"),
+                    ],
+                ),
+                "files" => print_help_table(
+                    "FILES, USB/FAT32 & ARNSSCRIPT",
+                    &[
+                        ("cd /usb | /fat", "Browse USB/FAT32 volumes (cd / for ArnsFS)"),
+                        ("pwd / mkdir", "Show current path / create FAT32 folder"),
+                        ("ls [glob|/re/]", "List files (supports *, ? and /regex/)"),
+                        ("df", "ArnsFS disk & kernel heap usage"),
+                        ("cat / grep", "Print file / regex search across files"),
+                        ("touch / write", "Create / overwrite file (append, rm, mkfile)"),
+                        ("edit <file>", "ArnsEdit 2.0 HD code editor (ArnsFS & FAT32)"),
+                        ("run <file.as>", "Execute ArnsScript program"),
+                        ("sync", "Flush ArnsFS to AHCI/ATA disk"),
+                        ("zip / unzip", "ArnsZip (.az) LZ77 + CRC32 compression"),
+                        ("getexif <file>", "EXIF/JPEG/PNG/BMP/IAZ/WAV/MP3/AAZ1 inspector"),
+                        ("fat32 <cmd>", "FAT32 admin CLI (info|mount|import|export)"),
+                    ],
+                ),
+                "gfx" => print_help_table(
+                    "GRAPHICS, WM & APPS",
+                    &[
+                        ("wm", "ArnsWM 2.0 native HD desktop environment"),
+                        ("view [-f] <file>", "ArnsView 2.0 HD image viewer (drag/zoom/rot)"),
+                        ("paint [file]", "ArnsPaint HD pixel-art (.iaz & .bmp)"),
+                        ("browse [url]", "ArnsWeb HD HTML/HTTPS browser"),
+                        ("raster", "ArnsRasterPlayground GDI BitBlt/PatBlt 60 FPS"),
+                        ("mandel", "HD Mandelbrot fractal (128-bit & 256-bit)"),
+                        ("matrix / fire", "HD Matrix rain / DOOM fire effect"),
+                        ("gfx / fps", "Graphics demo / FPS overlay toggle"),
+                    ],
+                ),
+                "games" => print_help_table(
+                    "GAMES & SANDBOX",
+                    &[
+                        ("snake", "Classic HD Snake game"),
+                        ("breakout", "HD Breakout (PS/2 Mouse / A-D)"),
+                        ("raycast", "3D Wolfenstein raycaster (Q16.16 fixed-point)"),
+                        ("sand", "HD Falling Sand physics sandbox"),
+                        ("piano", "HD oscilloscope + 16-bit stereo synth piano"),
+                    ],
+                ),
+                _ => {
+                    vga_buffer::set_color(Color::LightCyan, Color::Black);
+                    println!("=== ArnsOS v0.7 Command Reference (use 'help <category>') ===");
+                    vga_buffer::clear_color();
+                    let rows = alloc::vec![
+                        alloc::vec![
+                            String::from("sys"),
+                            String::from("about fetch cpuid lspci lsblk lsusb service net dhcp ping curl httpd ftpd sshd audio play bench mem reboot"),
+                        ],
+                        alloc::vec![
+                            String::from("shell"),
+                            String::from("echo table set unset env history color scale calc crunch graph"),
+                        ],
+                        alloc::vec![
+                            String::from("files"),
+                            String::from("cd pwd mkdir ls df cat grep touch write append rm edit run sync zip unzip getexif fat32"),
+                        ],
+                        alloc::vec![
+                            String::from("gfx"),
+                            String::from("wm view paint browse raster mandel matrix fire gfx fps"),
+                        ],
+                        alloc::vec![
+                            String::from("games"),
+                            String::from("snake breakout raycast sand piano"),
+                        ],
+                    ];
+                    print_table(&["Category", "Commands"], &rows);
+                }
+            }
+            return;
+        }
+        "__help_legacy" => match arg {
             "sys" => {
                 vga_buffer::set_color(Color::Yellow, Color::Black);
                 println!("--- SYSTEM ---");
@@ -683,7 +944,7 @@ fn execute(line: &str) {
         }
         "about" => {
             let (fb_w, fb_h) = crate::fb::dimensions();
-            println!("ArnsOS v0.7.0 - 64-bit freestanding Rust kernel");
+            println!("ArnsOS v0.7.1 - 64-bit freestanding Rust kernel");
             println!(
                 "Arch: x86_64 | Video: HD {}x{} 32bpp | Input: PS/2 KB+Mouse",
                 fb_w, fb_h
@@ -885,6 +1146,25 @@ fn execute(line: &str) {
         }
         "lspci" => {
             let devs = crate::pci::scan();
+            let rows: Vec<Vec<String>> = devs
+                .iter()
+                .map(|d| {
+                    alloc::vec![
+                        alloc::format!("{:02x}:{:02x}.{}", d.bus, d.device, d.function),
+                        alloc::format!("{:04x}:{:04x}", d.vendor_id, d.device_id),
+                        alloc::format!("{:02x}.{:02x}.{:02x}", d.class_code, d.subclass, d.prog_if),
+                        d.class_name().to_string(),
+                    ]
+                })
+                .collect();
+            vga_buffer::set_color(Color::LightCyan, Color::Black);
+            println!("=== PCI Bus ({} devices) ===", devs.len());
+            vga_buffer::clear_color();
+            print_table(&["BDF", "VID:DID", "Class", "Device"], &rows);
+            return;
+        }
+        "__lspci_legacy" => {
+            let devs = crate::pci::scan();
             vga_buffer::set_color(Color::Yellow, Color::Black);
             println!("PCI Devices ({} found):", devs.len());
             vga_buffer::clear_color();
@@ -904,6 +1184,59 @@ fn execute(line: &str) {
             }
         }
         "lsblk" => {
+            let ctrls = crate::ahci::controller_count();
+            let (maj, min) = crate::ahci::hba_version();
+            vga_buffer::set_color(Color::LightCyan, Color::Black);
+            println!(
+                "=== Block Devices (Backend: {} | AHCI: {} v{}.{:x} | EHCI: {}) ===",
+                crate::ramfs::backend_name(),
+                ctrls,
+                maj,
+                min,
+                crate::usb::controller_count()
+            );
+            vga_buffer::clear_color();
+            let mut rows: Vec<Vec<String>> = Vec::new();
+            let active_idx = crate::ramfs::ahci_drive_index();
+            for d in crate::ahci::list_drives() {
+                let size_mib = (d.sectors * 512) / (1024 * 1024);
+                let kind = if d.is_atapi { "ATAPI" } else { "SATA" };
+                let tag = if active_idx == Some(d.index) { " [ArnsFS]" } else { "" };
+                rows.push(alloc::vec![
+                    alloc::format!("ahci{}", d.index),
+                    alloc::format!("port {}", d.port),
+                    kind.to_string(),
+                    alloc::format!("{} MiB", size_mib),
+                    alloc::format!("{}{}", d.model, tag),
+                ]);
+            }
+            if crate::ata::probe_slave() {
+                rows.push(alloc::vec![
+                    String::from("ata0"),
+                    String::from("slave"),
+                    String::from("PIO"),
+                    String::from("-"),
+                    String::from("Legacy ATA slave"),
+                ]);
+            }
+            for u in crate::usb::list_drives() {
+                let size_mib = (u.sectors * u.block_size as u64) / (1024 * 1024);
+                rows.push(alloc::vec![
+                    alloc::format!("usb{}", u.index),
+                    alloc::format!("addr {}", u.addr),
+                    String::from("USB2"),
+                    alloc::format!("{} MiB", size_mib),
+                    alloc::format!("{} [{:04x}:{:04x}]", u.model, u.vid, u.pid),
+                ]);
+            }
+            if rows.is_empty() {
+                println!("  (no block devices detected)");
+            } else {
+                print_table(&["Device", "Port", "Type", "Size", "Model"], &rows);
+            }
+            return;
+        }
+        "__lsblk_legacy" => {
             let ctrls = crate::ahci::controller_count();
             let (maj, min) = crate::ahci::hba_version();
             vga_buffer::set_color(Color::Yellow, Color::Black);
@@ -964,9 +1297,9 @@ fn execute(line: &str) {
             }
             let ctrls = crate::usb::controller_count();
             let drives = crate::usb::list_drives();
-            vga_buffer::set_color(Color::Yellow, Color::Black);
+            vga_buffer::set_color(Color::LightCyan, Color::Black);
             println!(
-                "USB 2.0 EHCI Controllers: {} | Mass Storage Drives: {}",
+                "=== USB 2.0 EHCI ({} controller(s) | {} drive(s)) ===",
                 ctrls,
                 drives.len()
             );
@@ -974,13 +1307,20 @@ fn execute(line: &str) {
             if drives.is_empty() {
                 println!("  (no High-Speed USB Mass Storage devices detected)");
             } else {
-                for u in drives {
-                    let size_mib = (u.sectors * u.block_size as u64) / (1024 * 1024);
-                    println!(
-                        "  usb{}  addr={}  [{:04x}:{:04x}]  {} MiB ({} sectors)  {}",
-                        u.index, u.addr, u.vid, u.pid, size_mib, u.sectors, u.model
-                    );
-                }
+                let rows: Vec<Vec<String>> = drives
+                    .iter()
+                    .map(|u| {
+                        let size_mib = (u.sectors * u.block_size as u64) / (1024 * 1024);
+                        alloc::vec![
+                            alloc::format!("usb{}", u.index),
+                            alloc::format!("{}", u.addr),
+                            alloc::format!("{:04x}:{:04x}", u.vid, u.pid),
+                            alloc::format!("{} MiB", size_mib),
+                            u.model.clone(),
+                        ]
+                    })
+                    .collect();
+                print_table(&["Device", "Addr", "VID:PID", "Size", "Model"], &rows);
             }
             let diag = crate::usb::diagnostics();
             if !diag.is_empty() {
@@ -1728,8 +2068,8 @@ fn execute(line: &str) {
             let (used, total, count) = crate::ramfs::disk_usage();
             let free = total.saturating_sub(used);
             let pct = ((used * 100) / total.max(1)).min(100);
-            let filled = (pct * 20) / 100;
-            let mut bar = [b' '; 20];
+            let filled = (pct * 16) / 100;
+            let mut bar = [b'.'; 16];
             for b in bar.iter_mut().take(filled) {
                 *b = b'#';
             }
@@ -1737,34 +2077,32 @@ fn execute(line: &str) {
 
             let (h_used, h_free, h_total) = crate::allocator::stats();
             let h_pct = ((h_used * 100) / h_total.max(1)).min(100);
-            let h_filled = (h_pct * 20) / 100;
-            let mut h_bar = [b' '; 20];
+            let h_filled = (h_pct * 16) / 100;
+            let mut h_bar = [b'.'; 16];
             for b in h_bar.iter_mut().take(h_filled) {
                 *b = b'#';
             }
             let h_bar_str = core::str::from_utf8(&h_bar).unwrap_or("");
 
-            vga_buffer::set_color(Color::Yellow, Color::Black);
-            println!("Filesystem    Backend          Used       Free      Total   Use%");
-            vga_buffer::clear_color();
-            println!(
-                "ArnsFS ({:>2}f)  {:<14} {:>6} KiB {:>6} KiB {:>6} KiB {:>4}% [{}]",
-                count,
-                crate::ramfs::backend_name(),
-                used / 1024,
-                free / 1024,
-                total / 1024,
-                pct,
-                bar_str
-            );
-            println!(
-                "Kernel Heap   RAM            {:>6} KiB {:>6} KiB {:>6} KiB {:>4}% [{}]",
-                h_used / 1024,
-                h_free / 1024,
-                h_total / 1024,
-                h_pct,
-                h_bar_str
-            );
+            let rows = alloc::vec![
+                alloc::vec![
+                    alloc::format!("ArnsFS ({}f)", count),
+                    crate::ramfs::backend_name().to_string(),
+                    alloc::format!("{} KiB", used / 1024),
+                    alloc::format!("{} KiB", free / 1024),
+                    alloc::format!("{} KiB", total / 1024),
+                    alloc::format!("{:>3}% [{}]", pct, bar_str),
+                ],
+                alloc::vec![
+                    String::from("Kernel Heap"),
+                    String::from("RAM"),
+                    alloc::format!("{} KiB", h_used / 1024),
+                    alloc::format!("{} KiB", h_free / 1024),
+                    alloc::format!("{} KiB", h_total / 1024),
+                    alloc::format!("{:>3}% [{}]", h_pct, h_bar_str),
+                ],
+            ];
+            print_table(&["Filesystem", "Backend", "Used", "Free", "Total", "Usage"], &rows);
         }
         "cat" => {
             if arg.is_empty() {
@@ -1858,7 +2196,13 @@ fn execute(line: &str) {
             if arg.is_empty() {
                 println!("Usage: edit <filename>");
             } else {
-                crate::editor::start(arg);
+                let (in_fat, cwd) = cwd_is_fat32();
+                if in_fat {
+                    let p = resolve_fat_path(&cwd, arg);
+                    crate::editor::start_in_fat32(arg, &p);
+                } else {
+                    crate::editor::start(arg);
+                }
             }
         }
         "date" => {
@@ -1913,7 +2257,7 @@ fn print_fetch() {
     let files = crate::ramfs::list().len();
 
     let info: [(&str, String); 6] = [
-        ("OS     ", alloc::format!("ArnsOS v0.7.0 (x86_64 Rust)")),
+        ("OS     ", alloc::format!("ArnsOS v0.7.1 (x86_64 Rust)")),
         ("CPU    ", cpu),
         ("Video  ", alloc::format!("HD {}x{} 32bpp (Double-Buffered)", fb_w, fb_h)),
         ("Memory ", alloc::format!("{} / {} KiB Heap", used / 1024, total / 1024)),

@@ -55,13 +55,17 @@ pub struct AhciDriveInfo {
     pub sectors: u64,
 }
 
+pub const MAX_BURST_SECTORS: usize = 128; // 16 x 4 KiB PRDT pages = 64 KiB per DMA command
+const DMA_PAGES: usize = 16;
+
 struct AhciPort {
     port_num: u8,
     port_mmio: usize, // virtual address of port registers
     ctrl_phys: u64,
     ctrl_virt: usize, // Page 1: CLB (0x000), FB (0x400), CTBA (0x800)
-    data_phys: u64,
-    data_virt: usize, // Page 2: 4 KiB DMA buffer
+    data_phys: [u64; DMA_PAGES],
+    data_virt: [usize; DMA_PAGES], // 16 x 4 KiB = 64 KiB scatter-gather DMA buffer
+    data_pages: usize,
     is_atapi: bool,
     model: String,
     sectors: u64,
@@ -129,9 +133,11 @@ impl AhciPort {
     /// Issue a single-PRDT DMA command on slot 0 and poll until completion.
     fn issue_cmd(&mut self, ata_cmd: u8, lba: u64, sector_count: u16, is_write: bool) -> bool {
         let byte_count = (sector_count as usize) * 512;
-        if byte_count == 0 || byte_count > 4096 {
+        let max_bytes = self.data_pages * 4096;
+        if byte_count == 0 || byte_count > max_bytes {
             return false;
         }
+        let prdt_count = (byte_count + 4095) / 4096;
 
         unsafe {
             // Wait until port is not busy (BSY | DRQ)
@@ -151,8 +157,8 @@ impl AhciPort {
             // Command Header slot 0 at ctrl_virt + 0x000
             let hdr = self.ctrl_virt as *mut u32;
             let ctba_phys = self.ctrl_phys + 0x800;
-            // CFL = 5 DWORDS (20-byte H2D FIS), W bit = bit 6, PRDTL = 1 (bits 16..31)
-            let dw0: u32 = 5 | (if is_write { 1 << 6 } else { 0 }) | (1 << 16);
+            // CFL = 5 DWORDS (20-byte H2D FIS), W bit = bit 6, PRDTL = prdt_count (bits 16..31)
+            let dw0: u32 = 5 | (if is_write { 1 << 6 } else { 0 }) | ((prdt_count as u32) << 16);
             write_volatile(hdr.add(0), dw0);
             write_volatile(hdr.add(1), 0); // PRDBC = 0
             write_volatile(hdr.add(2), ctba_phys as u32);
@@ -161,9 +167,9 @@ impl AhciPort {
                 write_volatile(hdr.add(i), 0);
             }
 
-            // Command Table at ctrl_virt + 0x800 (clear 256 bytes)
+            // Command Table at ctrl_virt + 0x800 (clear 128B header + 16*16B PRDT = 384B)
             let ctba_virt = (self.ctrl_virt + 0x800) as *mut u8;
-            core::ptr::write_bytes(ctba_virt, 0, 256);
+            core::ptr::write_bytes(ctba_virt, 0, 128 + prdt_count * 16);
 
             // Build Register H2D FIS (20 bytes)
             let fis = core::slice::from_raw_parts_mut(ctba_virt, 20);
@@ -182,13 +188,19 @@ impl AhciPort {
             fis[12] = (sector_count & 0xFF) as u8;
             fis[13] = ((sector_count >> 8) & 0xFF) as u8;
 
-            // PRDT[0] at ctba_virt + 0x80
+            // PRDT[0..prdt_count] at ctba_virt + 0x80 (each entry covers up to 4 KiB)
             let prdt = (self.ctrl_virt + 0x880) as *mut u32;
-            write_volatile(prdt.add(0), self.data_phys as u32);
-            write_volatile(prdt.add(1), (self.data_phys >> 32) as u32);
-            write_volatile(prdt.add(2), 0);
-            // DBC is 0-based byte count (byte_count - 1)
-            write_volatile(prdt.add(3), (byte_count as u32) - 1);
+            let mut rem = byte_count;
+            for i in 0..prdt_count {
+                let chunk = rem.min(4096);
+                let base = prdt.add(i * 4);
+                write_volatile(base.add(0), self.data_phys[i] as u32);
+                write_volatile(base.add(1), (self.data_phys[i] >> 32) as u32);
+                write_volatile(base.add(2), 0);
+                // DBC is 0-based byte count (chunk - 1)
+                write_volatile(base.add(3), (chunk as u32) - 1);
+                rem -= chunk;
+            }
 
             // Memory barrier before ringing the Command Issue doorbell
             fence(Ordering::SeqCst);
@@ -218,7 +230,7 @@ impl AhciPort {
         if !self.issue_cmd(ATA_CMD_IDENTIFY, 0, 1, false) {
             return;
         }
-        let words = unsafe { core::slice::from_raw_parts(self.data_virt as *const u16, 256) };
+        let words = unsafe { core::slice::from_raw_parts(self.data_virt[0] as *const u16, 256) };
 
         // Model string: words 27..47, each u16 is big-endian ASCII pair
         let mut model = String::new();
@@ -300,8 +312,9 @@ pub fn init() {
                         port_mmio,
                         ctrl_phys: 0,
                         ctrl_virt: 0,
-                        data_phys: 0,
-                        data_virt: 0,
+                        data_phys: [0; DMA_PAGES],
+                        data_virt: [0; DMA_PAGES],
+                        data_pages: 0,
                         is_atapi: true,
                         model: String::from("SATAPI Optical Drive"),
                         sectors: 0,
@@ -319,9 +332,21 @@ pub fn init() {
                 let Some((ctrl_phys, ctrl_virt)) = memory::alloc_dma_page() else {
                     continue;
                 };
-                let Some((data_phys, data_virt)) = memory::alloc_dma_page() else {
+                let mut data_phys = [0u64; DMA_PAGES];
+                let mut data_virt = [0usize; DMA_PAGES];
+                let mut data_pages = 0usize;
+                for i in 0..DMA_PAGES {
+                    if let Some((dp, dv)) = memory::alloc_dma_page() {
+                        data_phys[i] = dp;
+                        data_virt[i] = dv as usize;
+                        data_pages += 1;
+                    } else {
+                        break;
+                    }
+                }
+                if data_pages == 0 {
                     continue;
-                };
+                }
 
                 let fb_phys = ctrl_phys + 0x400;
                 mmio_write32(port_mmio, PORT_CLB, ctrl_phys as u32);
@@ -342,7 +367,8 @@ pub fn init() {
                     ctrl_phys,
                     ctrl_virt: ctrl_virt as usize,
                     data_phys,
-                    data_virt: data_virt as usize,
+                    data_virt,
+                    data_pages,
                     is_atapi: false,
                     model: String::from("SATA Disk"),
                     sectors: 0,
@@ -379,43 +405,84 @@ pub fn list_drives() -> Vec<AhciDriveInfo> {
         .collect()
 }
 
-/// Read up to 8 contiguous 512-byte sectors (max 4 KiB) from AHCI drive `drive_idx` in one DMA command.
+/// Read up to 128 contiguous 512-byte sectors (max 64 KiB) from AHCI drive `drive_idx` in one DMA command.
 pub fn read_sectors(drive_idx: usize, lba: u64, count: usize, buf: &mut [u8]) -> bool {
-    if count == 0 || count > 8 || buf.len() < count * 512 {
+    if count == 0 || count > MAX_BURST_SECTORS || buf.len() < count * 512 {
         return false;
     }
     let mut state = AHCI.lock();
     let Some(drive) = state.drives.get_mut(drive_idx) else {
         return false;
     };
-    if drive.is_atapi || drive.ctrl_virt == 0 {
+    if drive.is_atapi || drive.ctrl_virt == 0 || drive.data_pages == 0 {
         return false;
     }
-    if !drive.issue_cmd(ATA_CMD_READ_DMA_EXT, lba, count as u16, false) {
-        return false;
-    }
-    unsafe {
-        core::ptr::copy_nonoverlapping(drive.data_virt as *const u8, buf.as_mut_ptr(), count * 512);
+    let max_sec = drive.data_pages * 8;
+    let mut done = 0usize;
+    while done < count {
+        let chunk_sec = (count - done).min(max_sec);
+        if !drive.issue_cmd(ATA_CMD_READ_DMA_EXT, lba + done as u64, chunk_sec as u16, false) {
+            return false;
+        }
+        let mut rem_bytes = chunk_sec * 512;
+        let mut dst_off = done * 512;
+        let mut page = 0usize;
+        while rem_bytes > 0 {
+            let take = rem_bytes.min(4096);
+            unsafe {
+                core::ptr::copy_nonoverlapping(
+                    drive.data_virt[page] as *const u8,
+                    buf.as_mut_ptr().add(dst_off),
+                    take,
+                );
+            }
+            dst_off += take;
+            rem_bytes -= take;
+            page += 1;
+        }
+        done += chunk_sec;
     }
     true
 }
 
-/// Write up to 8 contiguous 512-byte sectors (max 4 KiB) to AHCI drive `drive_idx` in one DMA command.
+/// Write up to 128 contiguous 512-byte sectors (max 64 KiB) to AHCI drive `drive_idx` in one DMA command.
 pub fn write_sectors(drive_idx: usize, lba: u64, count: usize, buf: &[u8]) -> bool {
-    if count == 0 || count > 8 || buf.len() < count * 512 {
+    if count == 0 || count > MAX_BURST_SECTORS || buf.len() < count * 512 {
         return false;
     }
     let mut state = AHCI.lock();
     let Some(drive) = state.drives.get_mut(drive_idx) else {
         return false;
     };
-    if drive.is_atapi || drive.ctrl_virt == 0 {
+    if drive.is_atapi || drive.ctrl_virt == 0 || drive.data_pages == 0 {
         return false;
     }
-    unsafe {
-        core::ptr::copy_nonoverlapping(buf.as_ptr(), drive.data_virt as *mut u8, count * 512);
+    let max_sec = drive.data_pages * 8;
+    let mut done = 0usize;
+    while done < count {
+        let chunk_sec = (count - done).min(max_sec);
+        let mut rem_bytes = chunk_sec * 512;
+        let mut src_off = done * 512;
+        let mut page = 0usize;
+        while rem_bytes > 0 {
+            let take = rem_bytes.min(4096);
+            unsafe {
+                core::ptr::copy_nonoverlapping(
+                    buf.as_ptr().add(src_off),
+                    drive.data_virt[page] as *mut u8,
+                    take,
+                );
+            }
+            src_off += take;
+            rem_bytes -= take;
+            page += 1;
+        }
+        if !drive.issue_cmd(ATA_CMD_WRITE_DMA_EXT, lba + done as u64, chunk_sec as u16, true) {
+            return false;
+        }
+        done += chunk_sec;
     }
-    drive.issue_cmd(ATA_CMD_WRITE_DMA_EXT, lba, count as u16, true)
+    true
 }
 
 /// Read a single 512-byte sector from AHCI drive `drive_idx` at LBA48 `lba`.

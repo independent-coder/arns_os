@@ -1,3 +1,4 @@
+use alloc::collections::VecDeque;
 use core::fmt;
 use core::sync::atomic::{AtomicUsize, Ordering};
 use font8x8::{BASIC_FONTS, UnicodeFonts};
@@ -8,6 +9,7 @@ use crate::fb;
 
 const MAX_ROWS: usize = 64;
 const MAX_COLS: usize = 160;
+const SCROLLBACK_MAX: usize = 512;
 const BASE_CELL_W: usize = 8;
 const BASE_CELL_H: usize = 12;
 
@@ -108,6 +110,87 @@ fn grid_dims() -> (usize, usize) {
     (cols, rows)
 }
 
+fn render_cell_into(
+    f: &mut fb::Framebuffer,
+    row: usize,
+    col: usize,
+    ch: ScreenChar,
+    underline_cursor: bool,
+) {
+    let sh = TEXT_SCALE_HALF.load(Ordering::Relaxed);
+    let cell_w = (BASE_CELL_W * sh) / 2;
+    let cell_h = (BASE_CELL_H * sh) / 2;
+    let px = col * cell_w;
+    let py = row * cell_h;
+    let (fr, fg, fb_c) = color_to_rgb(ch.fg);
+    let (br, bg, bb) = color_to_rgb(ch.bg);
+    f.fill_rect(px, py, cell_w, cell_h, br, bg, bb);
+
+    // Pixel-perfect continuous HD box-drawing lines (0x80..=0x8A) — zero gaps between cells!
+    if matches!(ch.ascii_character, 0x80..=0x8A) {
+        let thick = if sh >= 4 { 2 } else { 2 };
+        let mx = px + (cell_w - thick) / 2;
+        let my = py + (cell_h - thick) / 2;
+        let (up, down, left, right) = match ch.ascii_character {
+            0x80 => (false, false, true, true),   // ─
+            0x81 => (true, true, false, false),   // │
+            0x82 => (false, true, false, true),   // ┌
+            0x83 => (false, true, true, false),   // ┐
+            0x84 => (true, false, false, true),   // └
+            0x85 => (true, false, true, false),   // ┘
+            0x86 => (false, true, true, true),    // ┬
+            0x87 => (true, false, true, true),    // ┴
+            0x88 => (true, true, false, true),    // ├
+            0x89 => (true, true, true, false),    // ┤
+            _ => (true, true, true, true),        // ┼
+        };
+        if up {
+            f.fill_rect(mx, py, thick, (my - py) + thick, fr, fg, fb_c);
+        }
+        if down {
+            f.fill_rect(mx, my, thick, (py + cell_h) - my, fr, fg, fb_c);
+        }
+        if left {
+            f.fill_rect(px, my, (mx - px) + thick, thick, fr, fg, fb_c);
+        }
+        if right {
+            f.fill_rect(mx, my, (px + cell_w) - mx, thick, fr, fg, fb_c);
+        }
+        if underline_cursor {
+            let ch_h = sh.max(2);
+            f.fill_rect(px, py + cell_h - ch_h, cell_w, ch_h, 255, 255, 255);
+        }
+        return;
+    }
+
+    let glyph = BASIC_FONTS.get(ch.ascii_character as char).unwrap_or([0; 8]);
+    for gy in 0..8usize {
+        let bits = glyph[gy];
+        if bits == 0 {
+            continue;
+        }
+        let y0 = py + ((gy + 2) * sh) / 2;
+        let y1 = py + ((gy + 3) * sh) / 2;
+        let gh = (y1 - y0).max(1);
+        for gx in 0..8usize {
+            if (bits & (1 << gx)) != 0 {
+                let x0 = px + (gx * sh) / 2;
+                let x1 = px + ((gx + 1) * sh) / 2;
+                let gw = (x1 - x0).max(1);
+                if gw == 1 && gh == 1 {
+                    f.put_pixel(x0, y0, fr, fg, fb_c);
+                } else {
+                    f.fill_rect(x0, y0, gw, gh, fr, fg, fb_c);
+                }
+            }
+        }
+    }
+    if underline_cursor {
+        let ch_h = sh.max(2);
+        f.fill_rect(px, py + cell_h - ch_h, cell_w, ch_h, 255, 255, 255);
+    }
+}
+
 fn render_cell(row: usize, col: usize, ch: ScreenChar, underline_cursor: bool) {
     let sh = TEXT_SCALE_HALF.load(Ordering::Relaxed);
     let cell_w = (BASE_CELL_W * sh) / 2;
@@ -157,6 +240,8 @@ pub struct Writer {
     cursor_row: usize,
     cursor_col: usize,
     cells: [[ScreenChar; MAX_COLS]; MAX_ROWS],
+    scrollback: VecDeque<[ScreenChar; MAX_COLS]>,
+    scroll_offset: usize,
 }
 
 impl Writer {
@@ -183,6 +268,8 @@ impl Writer {
         self.cursor_visible = true;
         self.cursor_row = 0;
         self.cursor_col = 0;
+        self.scrollback.clear();
+        self.scroll_offset = 0;
         render_cell(0, 0, blank, true);
     }
 
@@ -238,6 +325,151 @@ impl Writer {
     }
 
     pub fn write_string(&mut self, s: &str) {
+        let (cols, rows) = grid_dims();
+        let sh = TEXT_SCALE_HALF.load(Ordering::Relaxed);
+        let cell_h = (BASE_CELL_H * sh) / 2;
+        let mut scrolled = false;
+        let mut min_row = rows;
+        let mut max_row = 0usize;
+
+        fb::with_fb_no_present(|f| {
+            if self.scroll_offset > 0 {
+                self.scroll_offset = 0;
+                self.render_view_into(f, cols, rows, sh);
+                scrolled = true;
+            }
+            // Erase old cursor directly in backbuffer
+            if self.cursor_visible {
+                let cr = self.cursor_row.min(rows - 1);
+                let cc = self.cursor_col.min(cols - 1);
+                render_cell_into(f, cr, cc, self.cells[cr][cc], false);
+                min_row = min_row.min(cr);
+                max_row = max_row.max(cr);
+            }
+
+            for ch in s.chars() {
+                let byte = match ch {
+                    '─' => 0x80,
+                    '│' => 0x81,
+                    '┌' => 0x82,
+                    '┐' => 0x83,
+                    '└' => 0x84,
+                    '┘' => 0x85,
+                    '┬' => 0x86,
+                    '┴' => 0x87,
+                    '├' => 0x88,
+                    '┤' => 0x89,
+                    '┼' => 0x8A,
+                    '\n' => b'\n',
+                    '\r' => b'\r',
+                    '\x08' => 0x08,
+                    c if c.is_ascii() && (c as u8) >= 0x20 && (c as u8) <= 0x7e => c as u8,
+                    _ => 0xfe,
+                };
+                match byte {
+                    b'\n' => {
+                        self.col = 0;
+                        if self.row < rows - 1 {
+                            self.row += 1;
+                        } else {
+                            if self.scrollback.len() >= SCROLLBACK_MAX {
+                                self.scrollback.pop_front();
+                            }
+                            self.scrollback.push_back(self.cells[0]);
+                            for r in 1..rows {
+                                self.cells[r - 1] = self.cells[r];
+                            }
+                            let blank = ScreenChar {
+                                ascii_character: b' ',
+                                fg: self.fg,
+                                bg: self.bg,
+                            };
+                            self.cells[rows - 1] = [blank; MAX_COLS];
+                            let (br, bg, bb) = color_to_rgb(self.bg);
+                            f.scroll_up_pixels(cell_h, br, bg, bb);
+                            scrolled = true;
+                        }
+                    }
+                    b'\r' => self.col = 0,
+                    0x08 => {
+                        if self.col > 0 {
+                            self.col -= 1;
+                            let blank = ScreenChar {
+                                ascii_character: b' ',
+                                fg: self.fg,
+                                bg: self.bg,
+                            };
+                            self.cells[self.row][self.col] = blank;
+                            render_cell_into(f, self.row, self.col, blank, false);
+                            min_row = min_row.min(self.row);
+                            max_row = max_row.max(self.row);
+                        }
+                    }
+                    ch_b => {
+                        if self.col >= cols {
+                            self.col = 0;
+                            if self.row < rows - 1 {
+                                self.row += 1;
+                            } else {
+                                if self.scrollback.len() >= SCROLLBACK_MAX {
+                                    self.scrollback.pop_front();
+                                }
+                                self.scrollback.push_back(self.cells[0]);
+                                for r in 1..rows {
+                                    self.cells[r - 1] = self.cells[r];
+                                }
+                                let blank = ScreenChar {
+                                    ascii_character: b' ',
+                                    fg: self.fg,
+                                    bg: self.bg,
+                                };
+                                self.cells[rows - 1] = [blank; MAX_COLS];
+                                let (br, bg, bb) = color_to_rgb(self.bg);
+                                f.scroll_up_pixels(cell_h, br, bg, bb);
+                                scrolled = true;
+                            }
+                        }
+                        let ch = ScreenChar {
+                            ascii_character: ch_b,
+                            fg: self.fg,
+                            bg: self.bg,
+                        };
+                        self.cells[self.row][self.col] = ch;
+                        render_cell_into(f, self.row, self.col, ch, false);
+                        min_row = min_row.min(self.row);
+                        max_row = max_row.max(self.row);
+                        self.col += 1;
+                    }
+                }
+            }
+
+            // Draw new cursor directly in backbuffer
+            self.cursor_visible = true;
+            self.cursor_row = self.row.min(rows - 1);
+            self.cursor_col = self.col.min(cols - 1);
+            render_cell_into(
+                f,
+                self.cursor_row,
+                self.cursor_col,
+                self.cells[self.cursor_row][self.cursor_col],
+                true,
+            );
+            min_row = min_row.min(self.cursor_row);
+            max_row = max_row.max(self.cursor_row);
+
+            if scrolled {
+                f.present();
+            } else if min_row <= max_row {
+                let w = f.width();
+                let y = min_row * cell_h;
+                let h = (max_row - min_row + 1) * cell_h;
+                f.present_rect(0, y, w, h);
+            }
+        });
+    }
+
+    #[allow(dead_code)]
+    fn write_string_legacy(&mut self, s: &str) {
         self.erase_old_cursor();
         for byte in s.bytes() {
             match byte {
@@ -301,7 +533,79 @@ pub static WRITER: Mutex<Writer> = Mutex::new(Writer {
     cursor_row: 0,
     cursor_col: 0,
     cells: [[ScreenChar::blank(); MAX_COLS]; MAX_ROWS],
+    scrollback: VecDeque::new(),
+    scroll_offset: 0,
 });
+
+impl Writer {
+    fn render_view_into(&self, f: &mut fb::Framebuffer, cols: usize, rows: usize, _sh: usize) {
+        f.clear(0, 0, 0);
+        let sb_len = self.scrollback.len();
+        let off = self.scroll_offset.min(sb_len);
+        let start = sb_len - off;
+
+        for r in 0..rows {
+            let vline = start + r;
+            let row_slice = if vline < sb_len {
+                &self.scrollback[vline]
+            } else {
+                &self.cells[(vline - sb_len).min(rows - 1)]
+            };
+            for c in 0..cols {
+                let ch = row_slice[c];
+                let is_cur = off == 0 && self.cursor_visible && self.cursor_row == r && self.cursor_col == c;
+                if ch.ascii_character == b' ' && ch.bg == Color::Black && !is_cur {
+                    continue;
+                }
+                render_cell_into(f, r, c, ch, is_cur);
+            }
+        }
+
+        if off > 0 {
+            let label = alloc::format!(" SCROLL -{} / {} (PgUp/PgDn/Wheel) ", off, sb_len);
+            let lw = label.len() * 8 + 8;
+            let lx = f.width().saturating_sub(lw + 8);
+            f.fill_rect(lx, 4, lw, 16, 20, 60, 140);
+            f.draw_rect_outline(lx, 4, lw, 16, 100, 210, 255);
+            f.draw_str_8x8(lx + 4, 8, &label, 255, 255, 120, 1);
+        }
+    }
+}
+
+pub fn scroll_view(delta: isize) {
+    let (cols, rows) = grid_dims();
+    let sh = TEXT_SCALE_HALF.load(Ordering::Relaxed);
+    interrupts::without_interrupts(|| {
+        let mut w = WRITER.lock();
+        let max_off = w.scrollback.len();
+        if max_off == 0 && w.scroll_offset == 0 {
+            return;
+        }
+        let next = if delta > 0 {
+            w.scroll_offset.saturating_add(delta as usize).min(max_off)
+        } else {
+            w.scroll_offset.saturating_sub((-delta) as usize)
+        };
+        if next == w.scroll_offset {
+            return;
+        }
+        w.scroll_offset = next;
+        fb::with_fb(|f| w.render_view_into(f, cols, rows, sh));
+    });
+}
+
+pub fn snap_to_bottom() {
+    let (cols, rows) = grid_dims();
+    let sh = TEXT_SCALE_HALF.load(Ordering::Relaxed);
+    interrupts::without_interrupts(|| {
+        let mut w = WRITER.lock();
+        if w.scroll_offset == 0 {
+            return;
+        }
+        w.scroll_offset = 0;
+        fb::with_fb(|f| w.render_view_into(f, cols, rows, sh));
+    });
+}
 
 pub fn clear_screen() {
     interrupts::without_interrupts(|| {

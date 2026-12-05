@@ -33,6 +33,94 @@ impl FatBlockDev {
         }
     }
 
+    fn max_burst_sectors(&self) -> usize {
+        match *self {
+            FatBlockDev::Ahci(_) => ahci::MAX_BURST_SECTORS,
+            FatBlockDev::Usb(_) => 8,
+            FatBlockDev::AtaSlave => 1,
+        }
+    }
+
+    fn read_sectors(&self, lba: u64, count: usize, buf: &mut [u8]) -> bool {
+        if count == 0 || buf.len() < count * 512 {
+            return false;
+        }
+        match *self {
+            FatBlockDev::Ahci(idx) => {
+                let mut done = 0;
+                while done < count {
+                    let c = (count - done).min(ahci::MAX_BURST_SECTORS);
+                    if !ahci::read_sectors(idx, lba + done as u64, c, &mut buf[done * 512..(done + c) * 512]) {
+                        return false;
+                    }
+                    done += c;
+                }
+                true
+            }
+            FatBlockDev::Usb(idx) => {
+                let mut done = 0;
+                while done < count {
+                    let c = (count - done).min(8);
+                    if !usb::read_sectors(idx, lba + done as u64, c, &mut buf[done * 512..(done + c) * 512]) {
+                        return false;
+                    }
+                    done += c;
+                }
+                true
+            }
+            FatBlockDev::AtaSlave => {
+                let mut sec = [0u8; 512];
+                for i in 0..count {
+                    if !self.read_sector(lba + i as u64, &mut sec) {
+                        return false;
+                    }
+                    buf[i * 512..(i + 1) * 512].copy_from_slice(&sec);
+                }
+                true
+            }
+        }
+    }
+
+    fn write_sectors(&self, lba: u64, count: usize, buf: &[u8]) -> bool {
+        if count == 0 || buf.len() < count * 512 {
+            return false;
+        }
+        match *self {
+            FatBlockDev::Ahci(idx) => {
+                let mut done = 0;
+                while done < count {
+                    let c = (count - done).min(ahci::MAX_BURST_SECTORS);
+                    if !ahci::write_sectors(idx, lba + done as u64, c, &buf[done * 512..(done + c) * 512]) {
+                        return false;
+                    }
+                    done += c;
+                }
+                true
+            }
+            FatBlockDev::Usb(idx) => {
+                let mut done = 0;
+                while done < count {
+                    let c = (count - done).min(8);
+                    if !usb::write_sectors(idx, lba + done as u64, c, &buf[done * 512..(done + c) * 512]) {
+                        return false;
+                    }
+                    done += c;
+                }
+                true
+            }
+            FatBlockDev::AtaSlave => {
+                let mut sec = [0u8; 512];
+                for i in 0..count {
+                    sec.copy_from_slice(&buf[i * 512..(i + 1) * 512]);
+                    if !self.write_sector(lba + i as u64, &sec) {
+                        return false;
+                    }
+                }
+                true
+            }
+        }
+    }
+
     fn read_sector(&self, lba: u64, buf: &mut [u8; 512]) -> bool {
         match *self {
             FatBlockDev::Ahci(idx) => ahci::read_sector(idx, lba, buf),
@@ -196,11 +284,11 @@ impl Fat32Volume {
         true
     }
 
-    fn alloc_cluster(&self, prev: Option<u32>) -> Option<u32> {
+    fn alloc_cluster_from(&self, prev: Option<u32>, start_fat_sec: u64, zero_data: bool) -> Option<(u32, u64)> {
         let max_cluster = self.total_clusters().saturating_add(2);
         let mut sec = [0u8; 512];
 
-        for rel_sec in 0..(self.fat_size_sectors as u64) {
+        for rel_sec in start_fat_sec..(self.fat_size_sectors as u64) {
             if !self.dev.read_sector(self.fat_start_lba() + rel_sec, &mut sec) {
                 return None;
             }
@@ -224,12 +312,18 @@ impl Fat32Volume {
                             return None;
                         }
                     }
-                    let _ = self.zero_cluster(cluster);
-                    return Some(cluster);
+                    if zero_data {
+                        let _ = self.zero_cluster(cluster);
+                    }
+                    return Some((cluster, rel_sec));
                 }
             }
         }
         None
+    }
+
+    fn alloc_cluster(&self, prev: Option<u32>) -> Option<u32> {
+        self.alloc_cluster_from(prev, 0, true).map(|(c, _)| c)
     }
 
     fn free_chain(&self, start_cluster: u32) {
@@ -278,15 +372,34 @@ impl Fat32Volume {
         let mut chain = Vec::new();
         let mut cur = start_cluster;
         let max_steps = self.total_clusters().clamp(1, 65536);
+        // 1-sector FAT cache avoids re-reading the same FAT sector 128x per cluster run!
+        let mut cached_lba: Option<u64> = None;
+        let mut fat_sec = [0u8; 512];
+
         for _ in 0..max_steps {
             if cur < 2 || cur >= FAT32_EOC_MIN {
                 break;
             }
             chain.push(cur);
-            match self.read_fat_entry(cur) {
-                Some(next) if next >= 2 && next < FAT32_EOC_MIN => cur = next,
-                _ => break,
+            let fat_offset = (cur as u64) * 4;
+            let lba = self.fat_start_lba() + (fat_offset / 512);
+            let ent_off = (fat_offset % 512) as usize;
+            if cached_lba != Some(lba) {
+                if !self.dev.read_sector(lba, &mut fat_sec) {
+                    break;
+                }
+                cached_lba = Some(lba);
             }
+            let next = u32::from_le_bytes([
+                fat_sec[ent_off],
+                fat_sec[ent_off + 1],
+                fat_sec[ent_off + 2],
+                fat_sec[ent_off + 3],
+            ]) & 0x0FFF_FFFF;
+            if next < 2 || next >= FAT32_EOC_MIN || next == cur {
+                break;
+            }
+            cur = next;
         }
         chain
     }
@@ -462,26 +575,38 @@ impl Fat32Volume {
         let chain = self.cluster_chain(entry.first_cluster);
         let mut out = Vec::with_capacity(entry.size as usize);
         let mut remaining = entry.size as usize;
-        let mut sec = [0u8; 512];
+        let spc = self.sectors_per_cluster as usize;
+        let max_burst = self.dev.max_burst_sectors().max(1);
+        let mut burst_buf = vec![0u8; max_burst * 512];
 
-        for cluster in chain {
-            if remaining == 0 {
-                break;
-            }
-            let Some(base_lba) = self.cluster_to_lba(cluster) else {
+        let mut ci = 0usize;
+        while ci < chain.len() && remaining > 0 {
+            let start_cluster = chain[ci];
+            let Some(base_lba) = self.cluster_to_lba(start_cluster) else {
                 break;
             };
-            for s in 0..(self.sectors_per_cluster as u64) {
-                if remaining == 0 {
-                    break;
-                }
-                if !self.dev.read_sector(base_lba + s, &mut sec) {
+            // Coalesce contiguous clusters into a single multi-sector DMA/USB burst
+            let mut run_clusters = 1usize;
+            while ci + run_clusters < chain.len()
+                && chain[ci + run_clusters] == start_cluster + run_clusters as u32
+                && (run_clusters + 1) * spc <= max_burst
+                && (run_clusters * spc * 512) < remaining
+            {
+                run_clusters += 1;
+            }
+            let total_secs = ((remaining + 511) / 512).min(run_clusters * spc);
+            let mut sec_done = 0usize;
+            while sec_done < total_secs && remaining > 0 {
+                let c = (total_secs - sec_done).min(max_burst);
+                if !self.dev.read_sectors(base_lba + sec_done as u64, c, &mut burst_buf[..c * 512]) {
                     return Err("Disk read error while reading FAT32 file.");
                 }
-                let take = remaining.min(512);
-                out.extend_from_slice(&sec[..take]);
+                let take = remaining.min(c * 512);
+                out.extend_from_slice(&burst_buf[..take]);
                 remaining -= take;
+                sec_done += c;
             }
+            ci += run_clusters;
         }
 
         Ok(out)
@@ -492,39 +617,63 @@ impl Fat32Volume {
             return Ok(0);
         }
         let cluster_bytes = self.cluster_size_bytes();
+        let spc = self.sectors_per_cluster as usize;
         let needed = (data.len() + cluster_bytes - 1) / cluster_bytes;
-        let mut first_cluster = 0u32;
+        let mut allocated = Vec::with_capacity(needed);
         let mut prev_cluster: Option<u32> = None;
-        let mut offset = 0usize;
+        let mut fat_hint: u64 = 0;
 
         for _ in 0..needed {
-            let Some(c) = self.alloc_cluster(prev_cluster) else {
-                if first_cluster >= 2 {
-                    self.free_chain(first_cluster);
+            let Some((c, next_hint)) = self.alloc_cluster_from(prev_cluster, fat_hint, false) else {
+                if let Some(&first) = allocated.first() {
+                    self.free_chain(first);
                 }
                 return Err("FAT32 disk full (no free clusters).");
             };
-            if first_cluster == 0 {
-                first_cluster = c;
-            }
+            allocated.push(c);
             prev_cluster = Some(c);
-
-            let base_lba = self.cluster_to_lba(c).ok_or("Invalid allocated cluster.")?;
-            for s in 0..(self.sectors_per_cluster as u64) {
-                let mut sec = [0u8; 512];
-                if offset < data.len() {
-                    let take = (data.len() - offset).min(512);
-                    sec[..take].copy_from_slice(&data[offset..offset + take]);
-                    offset += take;
-                }
-                if !self.dev.write_sector(base_lba + s, &sec) {
-                    self.free_chain(first_cluster);
-                    return Err("Disk write error while writing FAT32 file.");
-                }
-            }
+            fat_hint = next_hint;
         }
 
-        Ok(first_cluster)
+        // Burst-write contiguous cluster runs
+        let max_burst = self.dev.max_burst_sectors().max(1);
+        let mut burst_buf = vec![0u8; max_burst * 512];
+        let mut offset = 0usize;
+        let mut ci = 0usize;
+        while ci < allocated.len() {
+            let start_c = allocated[ci];
+            let base_lba = self.cluster_to_lba(start_c).ok_or("Invalid allocated cluster.")?;
+            let mut run = 1usize;
+            while ci + run < allocated.len()
+                && allocated[ci + run] == start_c + run as u32
+                && (run + 1) * spc <= max_burst
+            {
+                run += 1;
+            }
+            let total_secs = run * spc;
+            let mut sec_done = 0usize;
+            while sec_done < total_secs {
+                let c = (total_secs - sec_done).min(max_burst);
+                let bytes = c * 512;
+                let avail = data.len().saturating_sub(offset);
+                let take = avail.min(bytes);
+                if take > 0 {
+                    burst_buf[..take].copy_from_slice(&data[offset..offset + take]);
+                    offset += take;
+                }
+                if take < bytes {
+                    burst_buf[take..bytes].fill(0);
+                }
+                if !self.dev.write_sectors(base_lba + sec_done as u64, c, &burst_buf[..bytes]) {
+                    self.free_chain(allocated[0]);
+                    return Err("Disk write error while writing FAT32 file.");
+                }
+                sec_done += c;
+            }
+            ci += run;
+        }
+
+        Ok(allocated[0])
     }
 
     fn find_or_alloc_dir_slots(

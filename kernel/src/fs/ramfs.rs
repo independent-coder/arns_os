@@ -99,7 +99,7 @@ fn load_from_disk(fs: &mut BTreeMap<String, Vec<u8>>) -> bool {
         backend: DiskBackend,
         total_sectors: usize,
         next_lba: usize,
-        buf: [u8; 4096],
+        buf: Vec<u8>,
         pos: usize,
         len: usize,
         bytes_read: usize,
@@ -119,7 +119,7 @@ fn load_from_disk(fs: &mut BTreeMap<String, Vec<u8>>) -> bool {
                     let rem = self.total_sectors - self.next_lba;
                     match self.backend {
                         DiskBackend::Ahci(idx) => {
-                            let chunk = rem.min(8);
+                            let chunk = rem.min(ahci::MAX_BURST_SECTORS);
                             if !ahci::read_sectors(
                                 idx,
                                 self.next_lba as u64,
@@ -160,7 +160,7 @@ fn load_from_disk(fs: &mut BTreeMap<String, Vec<u8>>) -> bool {
         backend,
         total_sectors,
         next_lba: 1,
-        buf: [0u8; 4096],
+        buf: vec![0u8; ahci::MAX_BURST_SECTORS * 512],
         pos: 16,
         len: 512,
         bytes_read: 16,
@@ -219,12 +219,13 @@ fn save_to_disk_locked(fs: &BTreeMap<String, Vec<u8>>) -> bool {
         file_count += 1;
     }
 
-    // Pass 2: stream directly to AHCI/ATA through a fixed 4 KiB stack buffer (0 giant Vec!)
-    let mut chunk = [0u8; 4096];
+    // Pass 2: stream directly to AHCI/ATA through a 64 KiB burst buffer (128 sectors/DMA!)
+    const CHUNK_CAP: usize = ahci::MAX_BURST_SECTORS * 512;
+    let mut chunk = vec![0u8; CHUNK_CAP];
     let mut chunk_pos: usize = 0;
     let mut lba: u32 = 0;
 
-    let flush_chunk = |buf: &mut [u8; 4096], pos: &mut usize, cur_lba: &mut u32| -> bool {
+    let flush_chunk = |buf: &mut [u8], pos: &mut usize, cur_lba: &mut u32| -> bool {
         if *pos == 0 {
             return true;
         }
@@ -255,17 +256,17 @@ fn save_to_disk_locked(fs: &BTreeMap<String, Vec<u8>>) -> bool {
     };
 
     let push_bytes = |mut src: &[u8],
-                      buf: &mut [u8; 4096],
+                      buf: &mut [u8],
                       pos: &mut usize,
                       cur_lba: &mut u32|
      -> bool {
         while !src.is_empty() {
-            let space = 4096 - *pos;
+            let space = CHUNK_CAP - *pos;
             let take = src.len().min(space);
             buf[*pos..*pos + take].copy_from_slice(&src[..take]);
             *pos += take;
             src = &src[take..];
-            if *pos == 4096 && !flush_chunk(buf, pos, cur_lba) {
+            if *pos == CHUNK_CAP && !flush_chunk(buf, pos, cur_lba) {
                 return false;
             }
         }

@@ -10,6 +10,7 @@ use crate::fb::{self, Framebuffer};
 use crate::{arnszip, ramfs};
 
 const HUD_H: usize = 28;
+const BOT_H: usize = 22;
 
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 
@@ -25,11 +26,21 @@ struct ViewerState {
     filename: String,
     fat_dir: Option<String>,
     no_limit: bool,
+    file_bytes: usize,
+    gallery_pos: usize,
+    gallery_total: usize,
     img: DecodedImage,
     fit_mode: bool,
     zoom_pct: usize,
     pan_x: isize,
     pan_y: isize,
+    rotation: u8,
+    flip_h: bool,
+    show_hud: bool,
+    show_info: bool,
+    dragging: bool,
+    drag_x: i32,
+    drag_y: i32,
     dirty: bool,
 }
 
@@ -354,19 +365,54 @@ fn start_from_bytes_in(label: &str, data: &[u8], fat_dir: Option<String>, no_lim
         }
     };
 
+    let (gallery_pos, gallery_total) = gallery_position(label, fat_dir.as_deref());
     *STATE.lock() = Some(ViewerState {
         filename: label.to_string(),
         fat_dir,
         no_limit,
+        file_bytes: data.len(),
+        gallery_pos,
+        gallery_total,
         img,
         fit_mode: true,
         zoom_pct: 100,
         pan_x: 0,
         pan_y: 0,
+        rotation: 0,
+        flip_h: false,
+        show_hud: true,
+        show_info: false,
+        dragging: false,
+        drag_x: 0,
+        drag_y: 0,
         dirty: true,
     });
     ACTIVE.store(true, Ordering::Relaxed);
     update();
+}
+
+fn gallery_position(cur_name: &str, fat_dir: Option<&str>) -> (usize, usize) {
+    let imgs: Vec<String> = if let Some(dir) = fat_dir {
+        crate::fat32::list_dir(dir)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|e| !e.is_dir && is_image_file(&e.name))
+            .map(|e| e.name)
+            .collect()
+    } else {
+        ramfs::list()
+            .into_iter()
+            .map(|(n, _)| n)
+            .filter(|n| is_image_file(n))
+            .collect()
+    };
+    let total = imgs.len();
+    let pos = imgs
+        .iter()
+        .position(|n| n.eq_ignore_ascii_case(cur_name))
+        .map(|i| i + 1)
+        .unwrap_or(1);
+    (pos, total.max(1))
 }
 
 pub fn start(filename: &str) {
@@ -396,15 +442,26 @@ pub fn start_with_opts(filename: &str, no_limit: bool) {
         }
     };
 
+    let (gallery_pos, gallery_total) = gallery_position(filename, None);
     *STATE.lock() = Some(ViewerState {
         filename: filename.to_string(),
         fat_dir: None,
         no_limit,
+        file_bytes: data.len(),
+        gallery_pos,
+        gallery_total,
         img,
         fit_mode: true,
         zoom_pct: 100,
         pan_x: 0,
         pan_y: 0,
+        rotation: 0,
+        flip_h: false,
+        show_hud: true,
+        show_info: false,
+        dragging: false,
+        drag_x: 0,
+        drag_y: 0,
         dirty: true,
     });
     ACTIVE.store(true, Ordering::Relaxed);
@@ -498,11 +555,49 @@ pub fn handle_key(key: DecodedKey) {
                 }
             }
         }
-        DecodedKey::Unicode('0') | DecodedKey::Unicode('r') | DecodedKey::Unicode('R') => {
+        DecodedKey::Unicode('0') | DecodedKey::Unicode(' ') => {
             if let Some(st) = STATE.lock().as_mut() {
+                st.fit_mode = true;
                 st.zoom_pct = 100;
                 st.pan_x = 0;
                 st.pan_y = 0;
+                st.rotation = 0;
+                st.flip_h = false;
+                st.dirty = true;
+            }
+        }
+        DecodedKey::Unicode('1') => {
+            if let Some(st) = STATE.lock().as_mut() {
+                st.fit_mode = false;
+                st.zoom_pct = 100;
+                st.pan_x = 0;
+                st.pan_y = 0;
+                st.dirty = true;
+            }
+        }
+        DecodedKey::Unicode('r') | DecodedKey::Unicode('R') => {
+            if let Some(st) = STATE.lock().as_mut() {
+                st.rotation = (st.rotation + 1) & 3;
+                st.pan_x = 0;
+                st.pan_y = 0;
+                st.dirty = true;
+            }
+        }
+        DecodedKey::Unicode('m') | DecodedKey::Unicode('M') => {
+            if let Some(st) = STATE.lock().as_mut() {
+                st.flip_h = !st.flip_h;
+                st.dirty = true;
+            }
+        }
+        DecodedKey::Unicode('h') | DecodedKey::Unicode('H') => {
+            if let Some(st) = STATE.lock().as_mut() {
+                st.show_hud = !st.show_hud;
+                st.dirty = true;
+            }
+        }
+        DecodedKey::Unicode('i') | DecodedKey::Unicode('I') => {
+            if let Some(st) = STATE.lock().as_mut() {
+                st.show_info = !st.show_info;
                 st.dirty = true;
             }
         }
@@ -597,6 +692,30 @@ pub fn update() {
             st.dirty = true;
         }
     }
+
+    // Smooth mouse click-and-drag panning
+    let (mx, my, buttons) = crate::mouse::state();
+    let left = (buttons & 1) != 0;
+    if left {
+        if st.dragging {
+            let dx = (mx - st.drag_x) as isize;
+            let dy = (my - st.drag_y) as isize;
+            if dx != 0 || dy != 0 {
+                st.pan_x -= dx;
+                st.pan_y -= dy;
+                st.drag_x = mx;
+                st.drag_y = my;
+                st.dirty = true;
+            }
+        } else {
+            st.dragging = true;
+            st.drag_x = mx;
+            st.drag_y = my;
+        }
+    } else {
+        st.dragging = false;
+    }
+
     if !st.dirty {
         return;
     }
@@ -605,25 +724,40 @@ pub fn update() {
     fb::with_fb(|f| render(f, st, fb_w, fb_h));
 }
 
+#[inline]
+fn map_rot_flip(
+    x: usize,
+    y: usize,
+    ow: usize,
+    oh: usize,
+    rot: u8,
+    flip_h: bool,
+) -> (usize, usize) {
+    let fx = if flip_h { ow - 1 - x } else { x };
+    match rot & 3 {
+        1 => (y, ow - 1 - fx),         // 90° CW
+        2 => (ow - 1 - fx, oh - 1 - y), // 180°
+        3 => (oh - 1 - y, fx),          // 270° CW
+        _ => (fx, y),
+    }
+}
+
 fn render(f: &mut Framebuffer, st: &mut ViewerState, fb_w: usize, fb_h: usize) {
-    // Background
-    f.clear(18, 20, 26);
+    // Deep dark Tokyo Night canvas
+    f.clear(14, 16, 22);
 
-    // Top HUD bar
-    f.fill_rect(0, 0, fb_w, HUD_H, 28, 34, 46);
-    f.fill_rect(0, HUD_H - 1, fb_w, 1, 60, 140, 210);
-
-    let mode_str = if st.fit_mode { "FIT" } else { "1:1" };
-    let title = format!(
-        "ArnsView | {} [{} {}x{}] [{} {}%]  <-/->:Prev/Next  +/-:Zoom  WASD:Pan  F:Fit/1:1  Esc:Quit",
-        st.filename, st.img.format, st.img.width, st.img.height, mode_str, st.zoom_pct
-    );
-    f.draw_str_8x8(10, 10, &title, 235, 240, 250, 1);
-
+    let top_h = if st.show_hud { HUD_H } else { 0 };
+    let bot_h = if st.show_hud { BOT_H } else { 0 };
     let view_w = fb_w;
-    let view_h = fb_h - HUD_H;
-    let iw = st.img.width;
-    let ih = st.img.height;
+    let view_h = fb_h.saturating_sub(top_h + bot_h).max(1);
+
+    let raw_w = st.img.width;
+    let raw_h = st.img.height;
+    let (iw, ih) = if (st.rotation & 1) == 1 {
+        (raw_h, raw_w)
+    } else {
+        (raw_w, raw_h)
+    };
 
     let (base_w, base_h) = if st.fit_mode {
         if iw * view_h >= ih * view_w {
@@ -651,61 +785,199 @@ fn render(f: &mut Framebuffer, st: &mut ViewerState, fb_w: usize, fb_h: usize) {
     let draw_w = virt_w.min(view_w);
     let draw_h = virt_h.min(view_h);
     let ox = (view_w - draw_w) / 2;
-    let oy = HUD_H + (view_h - draw_h) / 2;
+    let oy = top_h + (view_h - draw_h) / 2;
 
-    // Top-left offset inside the virtual zoomed canvas (0..virt_w, 0..virt_h)
     let vx0 = ((virt_w as isize - draw_w as isize) / 2 + st.pan_x).max(0) as usize;
     let vy0 = ((virt_h as isize - draw_h as isize) / 2 + st.pan_y).max(0) as usize;
 
     let downscale = iw > virt_w || ih > virt_h;
     let rgb = &st.img.rgb;
+    let rot = st.rotation & 3;
+    let flip = st.flip_h;
+    let fast_identity = rot == 0 && !flip;
+
+    // Precompute X coordinate mapping once per frame (eliminates draw_w * draw_h divisions!)
+    let mut x_lut = Vec::with_capacity(draw_w);
+    for dx in 0..draw_w {
+        let vx = vx0 + dx;
+        let sx0 = ((vx * iw) / virt_w).min(iw - 1);
+        let sx1 = (((vx + 1) * iw) / virt_w).max(sx0 + 1).min(iw);
+        x_lut.push((sx0, sx1));
+    }
+
+    let is_u32 = f.is_u32_fb();
+    let stride = f.stride();
 
     if downscale {
-        // Area-averaging box filter for smooth, anti-aliased photo downscaling at any zoom level
+        // Fast capped 4x4 area-averaging filter (smooth anti-aliasing + 5x-10x faster on high-MP photos)
         for dy in 0..draw_h {
             let vy = vy0 + dy;
             let sy0 = ((vy * ih) / virt_h).min(ih - 1);
             let sy1 = (((vy + 1) * ih) / virt_h).max(sy0 + 1).min(ih);
-            for dx in 0..draw_w {
-                let vx = vx0 + dx;
-                let sx0 = ((vx * iw) / virt_w).min(iw - 1);
-                let sx1 = (((vx + 1) * iw) / virt_w).max(sx0 + 1).min(iw);
-                let mut r_sum = 0u32;
-                let mut g_sum = 0u32;
-                let mut b_sum = 0u32;
-                let count = ((sy1 - sy0) * (sx1 - sx0)) as u32;
-                for sy in sy0..sy1 {
-                    let row_off = sy * iw * 3;
-                    for sx in sx0..sx1 {
-                        let p = row_off + sx * 3;
-                        r_sum += rgb[p] as u32;
-                        g_sum += rgb[p + 1] as u32;
-                        b_sum += rgb[p + 2] as u32;
+            let y_step = ((sy1 - sy0) / 4).max(1);
+            let py = oy + dy;
+
+            if fast_identity && is_u32 {
+                let row_dst = py * stride + ox;
+                for dx in 0..draw_w {
+                    let (sx0, sx1) = x_lut[dx];
+                    let x_step = ((sx1 - sx0) / 4).max(1);
+                    let mut r_sum = 0u32;
+                    let mut g_sum = 0u32;
+                    let mut b_sum = 0u32;
+                    let mut count = 0u32;
+                    let mut sy = sy0;
+                    while sy < sy1 {
+                        let row_off = sy * raw_w * 3;
+                        let mut sx = sx0;
+                        while sx < sx1 {
+                            let p = row_off + sx * 3;
+                            r_sum += rgb[p] as u32;
+                            g_sum += rgb[p + 1] as u32;
+                            b_sum += rgb[p + 2] as u32;
+                            count += 1;
+                            sx += x_step;
+                        }
+                        sy += y_step;
+                    }
+                    let px_u32 = f.pack_rgb(
+                        (r_sum / count) as u8,
+                        (g_sum / count) as u8,
+                        (b_sum / count) as u8,
+                    );
+                    if let Some(buf) = f.backbuffer_u32_mut() {
+                        buf[row_dst + dx] = px_u32;
                     }
                 }
-                f.put_pixel(
-                    ox + dx,
-                    oy + dy,
-                    (r_sum / count) as u8,
-                    (g_sum / count) as u8,
-                    (b_sum / count) as u8,
-                );
+            } else {
+                for dx in 0..draw_w {
+                    let (sx0, sx1) = x_lut[dx];
+                    let x_step = ((sx1 - sx0) / 4).max(1);
+                    let mut r_sum = 0u32;
+                    let mut g_sum = 0u32;
+                    let mut b_sum = 0u32;
+                    let mut count = 0u32;
+                    let mut sy = sy0;
+                    while sy < sy1 {
+                        let mut sx = sx0;
+                        while sx < sx1 {
+                            let (rx, ry) = if fast_identity {
+                                (sx, sy)
+                            } else {
+                                map_rot_flip(sx, sy, iw, ih, rot, flip)
+                            };
+                            let p = (ry * raw_w + rx) * 3;
+                            r_sum += rgb[p] as u32;
+                            g_sum += rgb[p + 1] as u32;
+                            b_sum += rgb[p + 2] as u32;
+                            count += 1;
+                            sx += x_step;
+                        }
+                        sy += y_step;
+                    }
+                    f.put_pixel(
+                        ox + dx,
+                        py,
+                        (r_sum / count) as u8,
+                        (g_sum / count) as u8,
+                        (b_sum / count) as u8,
+                    );
+                }
             }
         }
     } else {
-        // Nearest-neighbor when zoomed in past 1:1 native pixel resolution
+        // Fast nearest-neighbor when zoomed in past 1:1 native pixel resolution
         for dy in 0..draw_h {
             let vy = vy0 + dy;
             let sy = ((vy * ih) / virt_h).min(ih - 1);
-            let row_off = sy * iw * 3;
-            for dx in 0..draw_w {
-                let vx = vx0 + dx;
-                let sx = ((vx * iw) / virt_w).min(iw - 1);
-                let p = row_off + sx * 3;
-                f.put_pixel(ox + dx, oy + dy, rgb[p], rgb[p + 1], rgb[p + 2]);
+            let py = oy + dy;
+            if fast_identity && is_u32 {
+                let row_off = sy * raw_w * 3;
+                let row_dst = py * stride + ox;
+                for dx in 0..draw_w {
+                    let sx = x_lut[dx].0;
+                    let p = row_off + sx * 3;
+                    let px_u32 = f.pack_rgb(rgb[p], rgb[p + 1], rgb[p + 2]);
+                    if let Some(buf) = f.backbuffer_u32_mut() {
+                        buf[row_dst + dx] = px_u32;
+                    }
+                }
+            } else {
+                for dx in 0..draw_w {
+                    let sx = x_lut[dx].0;
+                    let (rx, ry) = if fast_identity {
+                        (sx, sy)
+                    } else {
+                        map_rot_flip(sx, sy, iw, ih, rot, flip)
+                    };
+                    let p = (ry * raw_w + rx) * 3;
+                    f.put_pixel(ox + dx, py, rgb[p], rgb[p + 1], rgb[p + 2]);
+                }
             }
         }
     }
 
-    f.present();
+    // Subtle 1px frame around image when smaller than viewport
+    if draw_w + 2 <= view_w && draw_h + 2 <= view_h && ox > 0 && oy > top_h {
+        f.draw_rect_outline(ox - 1, oy - 1, draw_w + 2, draw_h + 2, 48, 56, 78);
+    }
+
+    // Top & Bottom Tokyo Night HUD bars (toggleable with H)
+    if st.show_hud {
+        f.fill_rect(0, 0, fb_w, HUD_H, 16, 18, 28);
+        f.fill_rect(0, HUD_H - 1, fb_w, 1, 122, 162, 247);
+
+        let mode_str = if st.fit_mode { "FIT" } else { "1:1" };
+        let rot_str = match rot {
+            1 => " 90deg",
+            2 => " 180deg",
+            3 => " 270deg",
+            _ => "",
+        };
+        let flip_str = if flip { " FLIP" } else { "" };
+        let title_left = format!(
+            "ArnsView 2.0 | {} [{}/{}] | {} {}x{}",
+            st.filename, st.gallery_pos, st.gallery_total, st.img.format, raw_w, raw_h
+        );
+        f.draw_str_8x8(10, 10, &title_left, 225, 232, 250, 1);
+
+        let title_right = format!("[{} {}%]{}{}", mode_str, st.zoom_pct, rot_str, flip_str);
+        let rx = fb_w.saturating_sub(title_right.len() * 8 + 10);
+        f.draw_str_8x8(rx, 10, &title_right, 125, 207, 255, 1);
+
+        let by = fb_h - BOT_H;
+        f.fill_rect(0, by, fb_w, BOT_H, 22, 26, 40);
+        f.fill_rect(0, by, fb_w, 1, 56, 66, 98);
+        let hints = "<-/->:Prev/Next  Drag/WASD:Pan  Wheel/+/-:Zoom  R:Rot  M:Flip  I:Info  H:HUD  F:Fit  0:Reset  Esc:Quit";
+        f.draw_str_8x8(10, by + 7, hints, 160, 170, 205, 1);
+    }
+
+    // Floating EXIF / Image Info overlay card (toggleable with I)
+    if st.show_info {
+        let cw = 330usize.min(fb_w.saturating_sub(24));
+        let ch = 152usize;
+        let cx = 14usize;
+        let cy = top_h + 14;
+        f.fill_rect(cx, cy, cw, ch, 18, 22, 34);
+        f.draw_rect_outline(cx, cy, cw, ch, 122, 162, 247);
+        f.fill_rect(cx + 1, cy + 1, cw - 2, 20, 28, 34, 54);
+        f.draw_str_8x8(cx + 10, cy + 7, "Image Information (I to hide)", 125, 207, 255, 1);
+
+        let mp_tenths = ((raw_w as u64 * raw_h as u64) + 50_000) / 100_000;
+        let storage = if st.fat_dir.is_some() { "FAT32 / USB" } else { "ArnsFS" };
+        let ram_kib = st.img.rgb.len() / 1024;
+        let info_lines = [
+            format!("File    : {}", st.filename),
+            format!("Storage : {} ({}/{})", storage, st.gallery_pos, st.gallery_total),
+            format!("Format  : {} ({} KiB)", st.img.format, st.file_bytes / 1024),
+            format!("Size    : {} x {} ({}.{} MP)", raw_w, raw_h, mp_tenths / 10, mp_tenths % 10),
+            format!("RAM RGB : {} KiB ({} MiB)", ram_kib, ram_kib / 1024),
+            format!("View    : {}% | Rot {}deg | Flip: {}", st.zoom_pct, rot as usize * 90, if flip { "On" } else { "Off" }),
+        ];
+        for (i, line) in info_lines.iter().enumerate() {
+            let max_chars = (cw.saturating_sub(20)) / 8;
+            let trimmed = if line.len() > max_chars { &line[..max_chars] } else { line.as_str() };
+            f.draw_str_8x8(cx + 10, cy + 30 + i * 18, trimmed, 212, 220, 248, 1);
+        }
+    }
 }

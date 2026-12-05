@@ -894,8 +894,8 @@ pub fn list_drives() -> Vec<UsbDriveInfo> {
         .collect()
 }
 
-pub fn read_sector(drive_idx: usize, lba: u64, buf: &mut [u8; 512]) -> bool {
-    if lba > u32::MAX as u64 {
+pub fn read_sectors(drive_idx: usize, lba: u64, count: usize, buf: &mut [u8]) -> bool {
+    if count == 0 || count > 8 || lba > u32::MAX as u64 || buf.len() < count * 512 {
         return false;
     }
     let mut state = USB.lock();
@@ -908,25 +908,44 @@ pub fn read_sector(drive_idx: usize, lba: u64, buf: &mut [u8; 512]) -> bool {
 
     let lba32 = lba as u32;
     let b = lba32.to_be_bytes();
-    let cdb = [0x28, 0, b[0], b[1], b[2], b[3], 0, 0, 1, 0]; // SCSI READ(10), 1 block
-    scsi_command(ctrl, drv, &cdb, 512, true, Some(buf)).is_ok()
+    let cnt = (count as u16).to_be_bytes();
+    let cdb = [0x28, 0, b[0], b[1], b[2], b[3], 0, cnt[0], cnt[1], 0]; // SCSI READ(10)
+    scsi_command(
+        ctrl,
+        drv,
+        &cdb,
+        count * 512,
+        true,
+        Some(&mut buf[..count * 512]),
+    )
+    .is_ok()
+}
+
+pub fn write_sectors(drive_idx: usize, lba: u64, count: usize, buf: &[u8]) -> bool {
+    if count == 0 || count > 8 || lba > u32::MAX as u64 || buf.len() < count * 512 {
+        return false;
+    }
+    let mut state = USB.lock();
+    let Some(ctrl_idx) = state.drives.get(drive_idx).map(|d| d.ctrl_idx) else {
+        return false;
+    };
+    let s = &mut *state;
+    let ctrl = &mut s.controllers[ctrl_idx];
+    let drv = &mut s.drives[drive_idx];
+
+    let mut tmp = alloc::vec![0u8; count * 512];
+    tmp.copy_from_slice(&buf[..count * 512]);
+    let lba32 = lba as u32;
+    let b = lba32.to_be_bytes();
+    let cnt = (count as u16).to_be_bytes();
+    let cdb = [0x2A, 0, b[0], b[1], b[2], b[3], 0, cnt[0], cnt[1], 0]; // SCSI WRITE(10)
+    scsi_command(ctrl, drv, &cdb, count * 512, false, Some(&mut tmp)).is_ok()
+}
+
+pub fn read_sector(drive_idx: usize, lba: u64, buf: &mut [u8; 512]) -> bool {
+    read_sectors(drive_idx, lba, 1, buf)
 }
 
 pub fn write_sector(drive_idx: usize, lba: u64, buf: &[u8; 512]) -> bool {
-    if lba > u32::MAX as u64 {
-        return false;
-    }
-    let mut state = USB.lock();
-    let Some(ctrl_idx) = state.drives.get(drive_idx).map(|d| d.ctrl_idx) else {
-        return false;
-    };
-    let s = &mut *state;
-    let ctrl = &mut s.controllers[ctrl_idx];
-    let drv = &mut s.drives[drive_idx];
-
-    let mut tmp = *buf;
-    let lba32 = lba as u32;
-    let b = lba32.to_be_bytes();
-    let cdb = [0x2A, 0, b[0], b[1], b[2], b[3], 0, 0, 1, 0]; // SCSI WRITE(10), 1 block
-    scsi_command(ctrl, drv, &cdb, 512, false, Some(&mut tmp)).is_ok()
+    write_sectors(drive_idx, lba, 1, buf)
 }

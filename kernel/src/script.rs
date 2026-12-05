@@ -500,6 +500,25 @@ fn exec_block(lines: &[&str], env: &mut Env) -> Result<(), String> {
         } else if raw == "clear" {
             vga_buffer::clear_screen();
             pc += 1;
+        } else if let Some(rest) = raw.strip_prefix("table ") {
+            let toks = tokenize(rest)?;
+            let mut p = Parser { toks: &toks, pos: 0 };
+            let mut row_strs: Vec<String> = Vec::new();
+            while p.pos < p.toks.len() {
+                row_strs.push(p.eval_expr(env)?.as_str());
+                if p.peek() == Some(&Tok::Comma) {
+                    p.next();
+                }
+            }
+            if !row_strs.is_empty() {
+                let headers: Vec<&str> = row_strs[0].split('|').map(|s| s.trim()).collect();
+                let rows: Vec<Vec<String>> = row_strs[1..]
+                    .iter()
+                    .map(|r| r.split('|').map(|s| s.trim().to_string()).collect())
+                    .collect();
+                crate::shell::print_table(&headers, &rows);
+            }
+            pc += 1;
         } else if raw == "dhcp" {
             crate::net::dhcp();
             pc += 1;

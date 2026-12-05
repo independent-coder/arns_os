@@ -6,7 +6,6 @@ use crate::ftpd::FtpdServer;
 use crate::httpd::HttpdServer;
 use crate::sshd::SshdServer;
 use crate::net::{ETHERTYPE_ARP, handle_arp, nic_is_present, nic_recv, summary};
-use crate::vga_buffer::{self, Color};
 use crate::{interrupts, println, ramfs};
 
 struct ServiceManager {
@@ -233,85 +232,95 @@ pub fn restart(name: &str, arg: Option<&str>) -> Result<String, &'static str> {
 pub fn list() {
     let mgr = MGR.lock();
     let now = interrupts::ticks();
+    let mut rows: alloc::vec::Vec<alloc::vec::Vec<String>> = alloc::vec::Vec::new();
 
-    vga_buffer::set_color(Color::LightCyan, Color::Black);
-    println!("SERVICE      STATE      UPTIME   INFO");
-    vga_buffer::set_color(Color::DarkGray, Color::Black);
-    println!("------------------------------------------------------------------");
-    vga_buffer::clear_color();
-
-    // httpd
     if let Some(srv) = mgr.httpd.as_ref() {
         let up = now.wrapping_sub(mgr.httpd_started_tick) / interrupts::TIMER_HZ;
-        vga_buffer::set_color(Color::LightGreen, Color::Black);
-        println!(
-            "httpd        RUNNING    {:>5}s   port {} | {} reqs",
-            up,
-            srv.port(),
-            srv.reqs_served()
-        );
+        rows.push(alloc::vec![
+            String::from("httpd"),
+            String::from("RUNNING"),
+            format!("{}s", up),
+            format!("port {} | {} reqs", srv.port(), srv.reqs_served()),
+        ]);
     } else {
-        vga_buffer::set_color(Color::LightGray, Color::Black);
-        println!("httpd        STOPPED        -    Web Control Center (TCP :80)");
+        rows.push(alloc::vec![
+            String::from("httpd"),
+            String::from("STOPPED"),
+            String::from("-"),
+            String::from("Web Control Center (TCP :80)"),
+        ]);
     }
 
-    // ftpd
     if let Some(srv) = mgr.ftpd.as_ref() {
         let up = now.wrapping_sub(mgr.ftpd_started_tick) / interrupts::TIMER_HZ;
-        vga_buffer::set_color(Color::LightGreen, Color::Black);
-        println!(
-            "ftpd         RUNNING    {:>5}s   port {} | {} cmds",
-            up,
-            srv.port(),
-            srv.cmds_served()
-        );
+        rows.push(alloc::vec![
+            String::from("ftpd"),
+            String::from("RUNNING"),
+            format!("{}s", up),
+            format!("port {} | {} cmds", srv.port(), srv.cmds_served()),
+        ]);
     } else {
-        vga_buffer::set_color(Color::LightGray, Color::Black);
-        println!("ftpd         STOPPED        -    FTP Server (TCP :21, PASV :2122)");
+        rows.push(alloc::vec![
+            String::from("ftpd"),
+            String::from("STOPPED"),
+            String::from("-"),
+            String::from("FTP Server (TCP :21, PASV :2122)"),
+        ]);
     }
 
-    // sshd
     if let Some(srv) = mgr.sshd.as_ref() {
         let up = now.wrapping_sub(mgr.sshd_started_tick) / interrupts::TIMER_HZ;
-        vga_buffer::set_color(Color::LightGreen, Color::Black);
-        println!(
-            "sshd         RUNNING    {:>5}s   port {} | {} sessions",
-            up,
-            srv.port(),
-            srv.sessions_served()
-        );
+        rows.push(alloc::vec![
+            String::from("sshd"),
+            String::from("RUNNING"),
+            format!("{}s", up),
+            format!("port {} | {} sessions", srv.port(), srv.sessions_served()),
+        ]);
     } else {
-        vga_buffer::set_color(Color::LightGray, Color::Black);
-        println!("sshd         STOPPED        -    SSH-2 Server (TCP :22)");
+        rows.push(alloc::vec![
+            String::from("sshd"),
+            String::from("STOPPED"),
+            String::from("-"),
+            String::from("SSH-2 Server (TCP :22)"),
+        ]);
     }
 
-    // netd
     if mgr.netd_running {
         let up = now.wrapping_sub(mgr.netd_started_tick) / interrupts::TIMER_HZ;
-        vga_buffer::set_color(Color::LightGreen, Color::Black);
-        println!(
-            "netd         RUNNING    {:>5}s   {} ARP replies",
-            up, mgr.netd_arp_replies
-        );
+        rows.push(alloc::vec![
+            String::from("netd"),
+            String::from("RUNNING"),
+            format!("{}s", up),
+            format!("{} ARP replies", mgr.netd_arp_replies),
+        ]);
     } else {
-        vga_buffer::set_color(Color::LightGray, Color::Black);
-        println!("netd         STOPPED        -    Background ARP responder");
+        rows.push(alloc::vec![
+            String::from("netd"),
+            String::from("STOPPED"),
+            String::from("-"),
+            String::from("Background ARP responder"),
+        ]);
     }
 
-    // autosave
     if mgr.autosave_running {
         let up = now.wrapping_sub(mgr.autosave_started_tick) / interrupts::TIMER_HZ;
-        vga_buffer::set_color(Color::LightGreen, Color::Black);
-        println!(
-            "autosave     RUNNING    {:>5}s   {} disk syncs (60s interval)",
-            up, mgr.autosave_syncs
-        );
+        rows.push(alloc::vec![
+            String::from("autosave"),
+            String::from("RUNNING"),
+            format!("{}s", up),
+            format!("{} disk syncs (60s)", mgr.autosave_syncs),
+        ]);
     } else {
-        vga_buffer::set_color(Color::LightGray, Color::Black);
-        println!("autosave     STOPPED        -    Periodic ArnsFS disk sync (60s)");
+        rows.push(alloc::vec![
+            String::from("autosave"),
+            String::from("STOPPED"),
+            String::from("-"),
+            String::from("Periodic ArnsFS sync (60s)"),
+        ]);
     }
 
-    vga_buffer::clear_color();
+    drop(mgr);
+    crate::shell::print_table(&["Service", "State", "Uptime", "Info"], &rows);
 }
 
 pub fn status(name: &str) {
