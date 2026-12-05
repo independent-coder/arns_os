@@ -8,7 +8,7 @@ use spin::Mutex;
 use crate::{ahci, ata};
 
 const MAGIC: &[u8; 8] = b"ARNSFS01";
-pub const MAX_DISK_BYTES: usize = 128 * 1024 * 1024; // 128 MiB
+pub const MAX_DISK_BYTES: usize = 256 * 1024 * 1024; // 256 MiB
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum DiskBackend {

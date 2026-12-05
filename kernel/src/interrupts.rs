@@ -221,6 +221,8 @@ pub fn process_keyboard_events() {
                     crate::editor::handle_key(key);
                 } else if crate::sheet::is_active() {
                     crate::sheet::handle_key(key);
+                } else if crate::hex::is_active() {
+                    crate::hex::handle_key(key);
                 } else if crate::sand::is_active() {
                     crate::sand::handle_key(key);
                 } else if crate::wm::is_active() {

@@ -19,16 +19,73 @@ struct SimpleFrameAllocator {
     next_addr: u64,
 }
 
+/// Select the largest usable physical RAM region for the dynamic kernel heap,
+/// reserving a low-address DMA slice (8–32 MiB) for AHCI/USB/NIC/Audio frames.
+/// Returns `(Option<(phys_start, virt_start, heap_size)>, total_usable_ram_bytes)`.
+pub fn select_dynamic_heap(
+    phys_offset: Option<u64>,
+    memory_regions: &MemoryRegions,
+) -> (Option<(u64, *mut u8, usize)>, u64) {
+    let mut total_usable: u64 = 0;
+    let mut best: Option<(u64, u64)> = None;
+
+    for r in memory_regions.iter() {
+        if r.kind == MemoryRegionKind::Usable {
+            let start = (r.start.max(0x10_0000) + 0xFFF) & !0xFFF;
+            let end = r.end & !0xFFF;
+            if end > start {
+                let len = end - start;
+                total_usable = total_usable.saturating_add(len);
+                if best.map(|(bs, be)| len > (be - bs)).unwrap_or(true) {
+                    best = Some((start, end));
+                }
+            }
+        }
+    }
+
+    let Some(phys_off) = phys_offset else {
+        return (None, total_usable);
+    };
+    let Some((start, end)) = best else {
+        return (None, total_usable);
+    };
+
+    let len = end - start;
+    // Reserve 8..32 MiB at the bottom of the region for physical DMA frames (< 4 GiB friendly)
+    let dma_reserve = (len / 8).clamp(8 * 1024 * 1024, 32 * 1024 * 1024) & !0xFFF;
+    if len <= dma_reserve + 4 * 1024 * 1024 {
+        return (None, total_usable);
+    }
+
+    let heap_phys = start + dma_reserve;
+    let heap_size = (end - heap_phys) as usize;
+    let heap_virt = (phys_off + heap_phys) as *mut u8;
+    (Some((heap_phys, heap_virt, heap_size)), total_usable)
+}
+
 impl SimpleFrameAllocator {
-    fn new(memory_regions: &MemoryRegions) -> Self {
+    fn new(memory_regions: &MemoryRegions, reserved_heap: Option<(u64, u64)>) -> Self {
         let mut regions = Vec::new();
         for r in memory_regions.iter() {
             if r.kind == MemoryRegionKind::Usable {
                 // Skip low memory below 1 MiB (BIOS/VGA/IVT)
                 let start = (r.start.max(0x10_0000) + 0xFFF) & !0xFFF;
-                if start + 0x1000 <= r.end {
-                    regions.push((start, r.end));
+                let end = r.end & !0xFFF;
+                if start + 0x1000 > end {
+                    continue;
                 }
+                if let Some((hs, he)) = reserved_heap {
+                    if he > start && hs < end {
+                        if start + 0x1000 <= hs {
+                            regions.push((start, hs));
+                        }
+                        if he + 0x1000 <= end {
+                            regions.push((he, end));
+                        }
+                        continue;
+                    }
+                }
+                regions.push((start, end));
             }
         }
         Self {
@@ -72,7 +129,11 @@ struct MemoryState {
 static MEM: Mutex<Option<MemoryState>> = Mutex::new(None);
 
 /// Initialize physical memory offset, page table mapper, and frame allocator.
-pub fn init(phys_offset: Option<u64>, memory_regions: &MemoryRegions) {
+pub fn init(
+    phys_offset: Option<u64>,
+    memory_regions: &MemoryRegions,
+    reserved_heap: Option<(u64, u64)>,
+) {
     let Some(phys_offset) = phys_offset else {
         return;
     };
@@ -82,7 +143,7 @@ pub fn init(phys_offset: Option<u64>, memory_regions: &MemoryRegions) {
     let virt = VirtAddr::new(phys_offset + phys.as_u64());
     let l4_table: &'static mut PageTable = unsafe { &mut *virt.as_mut_ptr() };
     let mapper = unsafe { OffsetPageTable::new(l4_table, VirtAddr::new(phys_offset)) };
-    let frame_alloc = SimpleFrameAllocator::new(memory_regions);
+    let frame_alloc = SimpleFrameAllocator::new(memory_regions, reserved_heap);
 
     *MEM.lock() = Some(MemoryState {
         phys_offset,

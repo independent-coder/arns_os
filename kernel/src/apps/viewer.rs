@@ -245,11 +245,20 @@ fn decode_jpeg(data: &[u8], no_limit: bool) -> Result<DecodedImage, &'static str
     }
     let needed = w.saturating_mul(h).saturating_mul(3);
     let (_, free, _) = crate::allocator::stats();
-    let headroom = if no_limit { 4 * 1024 * 1024 } else { 16 * 1024 * 1024 };
-    if needed.saturating_add(headroom) > free {
+    let is_progressive = data.windows(2).any(|w2| w2 == [0xFF, 0xC2]);
+    let peak_needed = if is_progressive {
+        needed.saturating_mul(2).saturating_add(32 * 1024 * 1024)
+    } else {
+        needed.saturating_add(if no_limit { 8 * 1024 * 1024 } else { 16 * 1024 * 1024 })
+    };
+    if peak_needed > free {
         crate::println!(
-            "  ({}x{} needs {} MiB decoded RGB, only {} MiB kernel heap free)",
-            w, h, needed / (1024 * 1024), free / (1024 * 1024)
+            "  ({}x{} {} needs ~{} MiB peak RAM, only {} MiB kernel heap free)",
+            w,
+            h,
+            if is_progressive { "Progressive JPEG" } else { "JPEG" },
+            peak_needed / (1024 * 1024),
+            free / (1024 * 1024)
         );
         return Err("JPEG too large for free kernel heap");
     }

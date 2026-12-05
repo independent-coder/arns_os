@@ -19,7 +19,7 @@ mod sysinfo;
 mod vga_buffer;
 
 pub use apps::{
-    breakout, browser, crunch, editor, exif, fire, gfx_demo, grapher, mandel, matrix, paint, piano, raster, raycast, sand,
+    breakout, browser, crunch, editor, exif, fire, gfx_demo, grapher, hex, mandel, matrix, paint, piano, raster, raycast, sand,
     sheet, snake, viewer, wm,
 };
 pub use drivers::{ac97, ahci, ata, e1000, fb, hda, mouse, pci, rtc, rtl8168, sound, usb};
@@ -146,11 +146,11 @@ entry_point!(kernel_main, config = &BOOTLOADER_CONFIG);
 
 fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
     enable_fpu_sse();
-    allocator::init();
-    memory::init(
-        boot_info.physical_memory_offset.into_option(),
-        &boot_info.memory_regions,
-    );
+    let phys_offset = boot_info.physical_memory_offset.into_option();
+    let (dyn_heap, total_phys) = memory::select_dynamic_heap(phys_offset, &boot_info.memory_regions);
+    let reserved_range = dyn_heap.map(|(phys, _, size)| (phys, phys + size as u64));
+    allocator::init_dynamic(dyn_heap.map(|(_, virt, size)| (virt, size)), total_phys);
+    memory::init(phys_offset, &boot_info.memory_regions, reserved_range);
     if let Some(framebuffer) = boot_info.framebuffer.as_mut() {
         fb::init(framebuffer);
     }
@@ -239,8 +239,9 @@ pub fn hlt_loop() -> ! {
             let browser_on = browser::is_active();
             let raster_on = raster::is_active();
             let sheet_on = sheet::is_active();
+            let hex_on = hex::is_active();
 
-            if matrix_on || fire_on || snake_on || piano_on || gfx_on || raycast_on || grapher_on || editor_on || sand_on || wm_on || mandel_on || breakout_on || paint_on || viewer_on || browser_on || raster_on || sheet_on {
+            if matrix_on || fire_on || snake_on || piano_on || gfx_on || raycast_on || grapher_on || editor_on || sand_on || wm_on || mandel_on || breakout_on || paint_on || viewer_on || browser_on || raster_on || sheet_on || hex_on {
                 was_active = true;
                 if matrix_on {
                     matrix::update();
@@ -276,6 +277,8 @@ pub fn hlt_loop() -> ! {
                     raster::update();
                 } else if sheet_on {
                     sheet::update();
+                } else if hex_on {
+                    hex::update();
                 }
             } else if was_active {
                 was_active = false;

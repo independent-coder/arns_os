@@ -14,7 +14,7 @@ const BUFFER_SIZE: usize = 150; // Fits HD console width comfortably
 
 const COMMANDS: &[&str] = &[
     "aaz", "about", "append", "audio", "beep", "bench", "breakout", "browse", "calc", "cat", "cd", "clear", "color", "cpuid", "crunch", "curl",
-    "date", "df", "dhcp", "echo", "edit", "env", "excel", "fat32", "fetch", "fire", "fps", "ftpd", "getexif", "gfx", "graph", "grep", "help", "history", "httpd", "httpget", "ls", "lsblk", "lspci", "lsusb", "mandel",
+    "date", "df", "dhcp", "echo", "edit", "env", "excel", "fat32", "fetch", "fire", "fps", "ftpd", "getexif", "gfx", "graph", "grep", "help", "hex", "hexdump", "history", "httpd", "httpget", "ls", "lsblk", "lspci", "lsusb", "mandel",
     "matrix", "mem", "mkdir", "mkfile", "mute", "net", "nslookup", "paint", "panic", "piano", "ping", "play", "pwd", "raster", "raycast", "reboot", "rm", "run", "sand", "scale", "service", "set", "snake", "sound",
     "speedtest", "splash", "sshd", "sync", "table", "time", "touch", "unset", "unzip", "uptime", "view", "wm", "write", "zip",
     "sheet",
@@ -512,6 +512,8 @@ pub fn exec_remote(line: &str) -> String {
             | "edit"
             | "sheet"
             | "excel"
+            | "hex"
+            | "hexdump"
             | "view"
             | "raster"
             | "graph"
@@ -739,6 +741,7 @@ fn execute(line: &str) {
                         ("cat / grep", "Print file / regex search across files"),
                         ("touch / write", "Create / overwrite file (append, rm, mkfile)"),
                         ("edit <file>", "ArnsEdit 2.0 HD code editor (ArnsFS & FAT32)"),
+                        ("hex <file>", "ArnsHex HD hex viewer & binary inspector"),
                         ("run <file.as>", "Execute ArnsScript program"),
                         ("sync", "Flush ArnsFS to AHCI/ATA disk"),
                         ("zip / unzip", "ArnsZip (.az) LZ77 + CRC32 compression"),
@@ -785,7 +788,7 @@ fn execute(line: &str) {
                         ],
                         alloc::vec![
                             String::from("files"),
-                            String::from("cd pwd mkdir ls df cat grep touch write append rm edit run sync zip unzip getexif fat32"),
+                            String::from("cd pwd mkdir ls df cat grep touch write append rm edit hex run sync zip unzip getexif fat32"),
                         ],
                         alloc::vec![
                             String::from("gfx"),
@@ -1040,7 +1043,67 @@ fn execute(line: &str) {
         }
         "zip" => {
             if arg.is_empty() {
+                println!("Usage: zip <file|glob|/regex/>");
+                return;
+            }
+            let targets = if is_pattern(arg) {
+                expand_files(arg)
+            } else {
+                alloc::vec![arg.to_string()]
+            };
+            if targets.is_empty() {
+                println!("No files match '{}'.", arg);
+                return;
+            }
+            for fname in targets {
+                if let Some(data) = crate::ramfs::read(&fname) {
+                    let t0 = unsafe { core::arch::x86_64::_rdtsc() };
+                    let compressed = crate::arnszip::compress(&data);
+                    let cycles = unsafe { core::arch::x86_64::_rdtsc() }.wrapping_sub(t0);
+                    let out_name = alloc::format!("{}.az", fname);
+                    let orig = data.len();
+                    let comp = compressed.len();
+                    crate::ramfs::write(&out_name, &compressed);
+                    let saved_pct = if orig > 0 && comp < orig {
+                        ((orig - comp) * 100) / orig
+                    } else {
+                        0
+                    };
+                    println!(
+                        "ArnsZip: '{}' -> '{}' ({} B -> {} B, {}% saved, {} cycles)",
+                        fname, out_name, orig, comp, saved_pct, cycles
+                    );
+                } else {
+                    println!("File not found: '{}'", fname);
+                }
+            }
+            return;
+        }
+        "__zip_legacy" => {
+            if arg.is_empty() {
                 println!("Usage: zip <filename>");
+            } else if is_pattern(arg) {
+                let targets = expand_files(arg);
+                if targets.is_empty() {
+                    println!("No files match '{}'.", arg);
+                } else {
+                    for f in targets {
+                        if let Some(data) = crate::ramfs::read(&f) {
+                            vga_buffer::set_color(Color::LightCyan, Color::Black);
+                            println!("=== {} ===", f);
+                            vga_buffer::clear_color();
+                            match core::str::from_utf8(&data) {
+                                Ok(text) => {
+                                    print!("{}", text);
+                                    if !text.ends_with('\n') {
+                                        println!();
+                                    }
+                                }
+                                Err(_) => println!("<binary file: {} bytes>", data.len()),
+                            }
+                        }
+                    }
+                }
             } else if let Some(data) = crate::ramfs::read(arg) {
                 let t0 = unsafe { core::arch::x86_64::_rdtsc() };
                 let compressed = crate::arnszip::compress(&data);
@@ -1064,7 +1127,65 @@ fn execute(line: &str) {
         }
         "unzip" => {
             if arg.is_empty() {
+                println!("Usage: unzip <file.az|glob|/regex/>");
+                return;
+            }
+            let targets = if is_pattern(arg) {
+                expand_files(arg)
+            } else {
+                alloc::vec![arg.to_string()]
+            };
+            if targets.is_empty() {
+                println!("No files match '{}'.", arg);
+                return;
+            }
+            for fname in targets {
+                if let Some(data) = crate::ramfs::read(&fname) {
+                    let t0 = unsafe { core::arch::x86_64::_rdtsc() };
+                    match crate::arnszip::decompress(&data) {
+                        Ok(raw) => {
+                            let cycles = unsafe { core::arch::x86_64::_rdtsc() }.wrapping_sub(t0);
+                            let out_name = fname.strip_suffix(".az").unwrap_or("unzipped.bin");
+                            let len = raw.len();
+                            crate::ramfs::write(out_name, &raw);
+                            println!(
+                                "ArnsZip: '{}' -> '{}' ({} B, CRC32 OK, {} cycles)",
+                                fname, out_name, len, cycles
+                            );
+                        }
+                        Err(e) => println!("ArnsZip error ({}): {}", fname, e),
+                    }
+                } else {
+                    println!("File not found: '{}'", fname);
+                }
+            }
+            return;
+        }
+        "__unzip_legacy" => {
+            if arg.is_empty() {
                 println!("Usage: unzip <file.az>");
+            } else if is_pattern(arg) {
+                let targets = expand_files(arg);
+                if targets.is_empty() {
+                    println!("No files match '{}'.", arg);
+                } else {
+                    for f in targets {
+                        if let Some(data) = crate::ramfs::read(&f) {
+                            vga_buffer::set_color(Color::LightCyan, Color::Black);
+                            println!("=== {} ===", f);
+                            vga_buffer::clear_color();
+                            match core::str::from_utf8(&data) {
+                                Ok(text) => {
+                                    print!("{}", text);
+                                    if !text.ends_with('\n') {
+                                        println!();
+                                    }
+                                }
+                                Err(_) => println!("<binary file: {} bytes>", data.len()),
+                            }
+                        }
+                    }
+                }
             } else if let Some(data) = crate::ramfs::read(arg) {
                 let t0 = unsafe { core::arch::x86_64::_rdtsc() };
                 match crate::arnszip::decompress(&data) {
@@ -1365,6 +1486,15 @@ fn execute(line: &str) {
         "getexif" | "exif" => {
             if arg.is_empty() {
                 println!("Usage: getexif <file> (inspects EXIF/TIFF/JFIF/SOF/PNG/BMP/IAZ metadata)");
+            } else if is_pattern(arg) {
+                let targets = expand_files(arg);
+                if targets.is_empty() {
+                    println!("No files match '{}'.", arg);
+                } else {
+                    for f in targets {
+                        crate::exif::run(&f);
+                    }
+                }
             } else {
                 crate::exif::run(arg);
             }
@@ -1458,13 +1588,15 @@ fn execute(line: &str) {
         }
         "mem" => {
             let (used, free, total) = crate::allocator::stats();
+            let phys_mib = crate::allocator::phys_ram_bytes() / (1024 * 1024);
             println!(
-                "Heap: {} B ({} KiB) used | {} B ({} KiB) free | {} KiB total",
-                used,
+                "Heap: {} MiB ({} KiB) used | {} MiB ({} KiB) free | {} MiB total | Phys RAM: {} MiB",
+                used / (1024 * 1024),
                 used / 1024,
-                free,
+                free / (1024 * 1024),
                 free / 1024,
-                total / 1024
+                total / (1024 * 1024),
+                phys_mib
             );
         }
         "history" => {
@@ -2125,6 +2257,28 @@ fn execute(line: &str) {
                     },
                     Err(e) => println!("cat error: {}", e),
                 }
+            } else if is_pattern(arg) {
+                let targets = expand_files(arg);
+                if targets.is_empty() {
+                    println!("No files match '{}'.", arg);
+                } else {
+                    for f in targets {
+                        if let Some(data) = crate::ramfs::read(&f) {
+                            vga_buffer::set_color(Color::LightCyan, Color::Black);
+                            println!("=== {} ===", f);
+                            vga_buffer::clear_color();
+                            match core::str::from_utf8(&data) {
+                                Ok(text) => {
+                                    print!("{}", text);
+                                    if !text.ends_with('\n') {
+                                        println!();
+                                    }
+                                }
+                                Err(_) => println!("<binary file: {} bytes>", data.len()),
+                            }
+                        }
+                    }
+                }
             } else if let Some(data) = crate::ramfs::read(arg) {
                 match core::str::from_utf8(&data) {
                     Ok(text) => {
@@ -2177,10 +2331,28 @@ fn execute(line: &str) {
             if arg.is_empty() {
                 println!("Usage: rm <filename | glob | /regex/>  (e.g. rm *.jpg)");
             } else if in_fat {
-                let p = resolve_fat_path(&cwd, arg);
-                match crate::fat32::remove(&p) {
-                    Ok(()) => println!("Removed '{}'.", p),
-                    Err(e) => println!("rm error: {}", e),
+                if is_pattern(arg) {
+                    match crate::fat32::list_dir(&cwd) {
+                        Ok(entries) => {
+                            let mut removed = 0usize;
+                            for e in entries {
+                                if !e.is_dir && match_pattern(arg, &e.name) {
+                                    let p = resolve_fat_path(&cwd, &e.name);
+                                    if crate::fat32::remove(&p).is_ok() {
+                                        removed += 1;
+                                    }
+                                }
+                            }
+                            println!("Removed {} FAT32 file(s) matching '{}'.", removed, arg);
+                        }
+                        Err(e) => println!("rm error: {}", e),
+                    }
+                } else {
+                    let p = resolve_fat_path(&cwd, arg);
+                    match crate::fat32::remove(&p) {
+                        Ok(()) => println!("Removed '{}'.", p),
+                        Err(e) => println!("rm error: {}", e),
+                    }
                 }
             } else if is_pattern(arg) {
                 let targets = expand_files(arg);
@@ -2194,6 +2366,58 @@ fn execute(line: &str) {
                 println!("Removed '{}'.", arg);
             } else {
                 println!("File not found: '{}'", arg);
+            }
+        }
+        "hex" | "hexdump" => {
+            if arg.is_empty() {
+                println!("Usage: hex [-n <bytes>] <file> [> <out.txt>]");
+                return;
+            }
+            let (left, out_opt) = match arg.split_once('>') {
+                Some((l, r)) => (l.trim(), Some(r.trim())),
+                None => (arg.trim(), None),
+            };
+            let mut limit: Option<usize> = None;
+            let mut src = left;
+            if let Some(rest) = src.strip_prefix("-n ") {
+                if let Some((num_s, file_s)) = rest.trim().split_once(' ') {
+                    if let Ok(n) = num_s.trim().parse::<usize>() {
+                        limit = Some(n);
+                        src = file_s.trim();
+                    }
+                }
+            }
+            let (in_fat, cwd) = cwd_is_fat32();
+            if let Some(out_file) = out_opt {
+                if out_file.is_empty() || src.is_empty() {
+                    println!("Usage: hex [-n <bytes>] <file> > <out.txt>");
+                    return;
+                }
+                let data_opt = if in_fat {
+                    crate::fat32::read_file(&resolve_fat_path(&cwd, src)).ok()
+                } else {
+                    crate::ramfs::read(src)
+                };
+                if let Some(data) = data_opt {
+                    let dump = crate::hex::dump_to_string(&data, limit);
+                    if in_fat {
+                        let p = resolve_fat_path(&cwd, out_file);
+                        match crate::fat32::write_file(&p, dump.as_bytes()) {
+                            Ok(()) => println!("Hexdump '{}' -> '{}' ({} B).", src, p, dump.len()),
+                            Err(e) => println!("hex write error: {}", e),
+                        }
+                    } else {
+                        crate::ramfs::write(out_file, dump.as_bytes());
+                        println!("Hexdump '{}' -> '{}' ({} B).", src, out_file, dump.len());
+                    }
+                } else {
+                    println!("File not found: '{}'", src);
+                }
+            } else if in_fat {
+                let p = resolve_fat_path(&cwd, src);
+                crate::hex::start_in_fat32(src, &p);
+            } else {
+                crate::hex::start(src);
             }
         }
         "sheet" | "excel" => {
@@ -2273,7 +2497,7 @@ fn print_fetch() {
         ("OS     ", alloc::format!("ArnsOS v{} (x86_64 Rust)", env!("CARGO_PKG_VERSION"))),
         ("CPU    ", cpu),
         ("Video  ", alloc::format!("HD {}x{} 32bpp (Double-Buffered)", fb_w, fb_h)),
-        ("Memory ", alloc::format!("{} / {} KiB Heap", used / 1024, total / 1024)),
+        ("Memory ", alloc::format!("{} / {} MiB Dynamic Heap ({} MiB Phys RAM)", used / (1024 * 1024), total / (1024 * 1024), crate::allocator::phys_ram_bytes() / (1024 * 1024))),
         ("Uptime ", alloc::format!("{}s | RTC {:02}:{:02}:{:02} UTC", secs, dt.hour, dt.minute, dt.second)),
         ("Disk   ", alloc::format!(
             "{} files ({})",
