@@ -2,6 +2,7 @@ pub mod ftpd;
 pub mod http;
 pub mod httpd;
 pub mod sshd;
+pub mod torrent;
 
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
@@ -757,6 +758,22 @@ pub fn ping(target: &str) {
         "--- {}.{}.{}.{} ping statistics ---\n{} packets transmitted, {} received, {}% packet loss",
         ip[0], ip[1], ip[2], ip[3], count, received, loss
     );
+}
+
+pub(crate) fn send_udp_datagram(
+    dst_ip: [u8; 4],
+    src_port: u16,
+    dst_port: u16,
+    payload: &[u8],
+) -> bool {
+    let udp_len = (8 + payload.len()) as u16;
+    let mut udp = Vec::with_capacity(udp_len as usize);
+    udp.extend_from_slice(&src_port.to_be_bytes());
+    udp.extend_from_slice(&dst_port.to_be_bytes());
+    udp.extend_from_slice(&udp_len.to_be_bytes());
+    udp.extend_from_slice(&0u16.to_be_bytes());
+    udp.extend_from_slice(payload);
+    send_ipv4(dst_ip, IP_PROTO_UDP, &udp)
 }
 
 pub(crate) fn send_tcp_segment(

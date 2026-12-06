@@ -1332,6 +1332,9 @@ fn execute(line: &str) {
         "panic" => {
             panic!("Manual kernel panic triggered by user!");
         }
+        "torrent" => {
+            crate::net::torrent::run(arg);
+        }
         "exec" => {
             if arg.is_empty() {
                 println!("Usage: exec <file.elf>  (or ./<file.elf>)");

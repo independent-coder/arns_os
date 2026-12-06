@@ -1,4 +1,4 @@
-# ArnsOS v1.0.0
+# ArnsOS v1.1.0
 
 A freestanding 64-bit (`x86_64`) operating system written **100% in Rust**, booting on both **QEMU** and **real bare-metal hardware** via `bootloader 0.11` with a **100% native 32-bit HD double-buffered framebuffer**.
 
@@ -44,6 +44,7 @@ A freestanding 64-bit (`x86_64`) operating system written **100% in Rust**, boot
   - **`sort [-no_limit] [image]`** (`ArnsSortViz`): native HD sorting algorithm visualizer & pure-CPU RDTSC benchmark (QuickSort, MergeSort, HeapSort, ShellSort, InsertionSort, CocktailShaker, and **multi-core `SMP-MergeSort`** key `7`) with 3 modes (**Numbers Bars**, **Native Full-Res Image Slices**, **Pixel-Sort**), up to `65536×` speed, and smooth 16-bit stereo sine-wave audio
   - **`sheet [file.csv]` / `excel`** (`ArnsSheet`): native HD spreadsheet (26×100 grid, Tokyo Night theme) with live Excel formula engine (`=A1+B2*3`, `=SUM`, `=AVG`/`=AVERAGE`, `=MIN`, `=MAX`, `=COUNT`, cycle & `#DIV/0!` detection), mouse click & wheel, and CSV import/export on ArnsFS & FAT32/USB
   - **`raster`** (`ArnsRasterPlayground`): Windows GDI-style 60 FPS raster effects (`BitBlt`, `PatBlt`, `StretchBlt` with `SRCCOPY`, `SRCINVERT`/XOR, `SRCAND`, `SRCPAINT`/OR, `NOTSRCCOPY`, `DSTINVERT`) — also exposed in **ArnsScript** (`bitblt`, `patblt`, `stretchblt`)
+  - **ArnsTorrent (`torrent <file.torrent> [-proxy host:port [user:pass]]`)** (`kernel/src/net/torrent.rs`): pure-Rust `#![no_std]` BitTorrent client with full Bencode parser (single & multi-file, anti-path-traversal), mandatory pure-Rust **SHA-1** per-piece verification, **HTTP / HTTPS (TLS 1.3) / UDP (BEP 15)** trackers, optional **SOCKS5 proxy** (RFC 1928 + RFC 1929 auth), **16-peer concurrent TCP multiplexer** (160 KiB pipelining, **2.4+ MiB/s** verified on 709 MiB downloads), **`.part` resume checkpoints**, zero-copy chunked saving to 5 GiB ArnsFS, and a live HD Tokyo Night piece-map dashboard
   - **`browse [url]`** (`ArnsWeb`): native HD graphical HTML/HTTPS web browser with clickable links, address bar, history navigation, inline image thumbnails, and `arns://home` portal
   - **`paint [file]`** (`ArnsPaint Studio HD 2.0`): 480×270 HD studio editor with native HD mouse, 8 clickable tools (**Brush, Eraser, Flood Fill, Line, Rect, Circle, Spray, Eyedropper**), 32-color palette + Primary/Secondary swap, **Mirror X symmetry**, Fill/Outline toggle, Pixel Grid, **12-step Undo/Redo**, `.iaz` save & 24-bit `.bmp` load/export
   - **`view [-no_limit] <file>`** (`ArnsView 2.0`): fast true-color HD image viewer (**13 formats**: PNG, JPEG, **WebP**, **GIF**, **QOI**, BMP, **TGA**, **ICO**, IAZ, **PPM/PGM/PBM**) with precomputed LUT + 2×2 anti-aliased downscaling, **mouse drag-to-pan & wheel zoom**, 90° rotation (`R`), horizontal mirror (`M`), distraction-free fullscreen (`H`), floating Info card (`I`), per-folder gallery counter `[X/Y]`, and `-no_limit` / `-f` dimension bypass
@@ -102,7 +103,7 @@ Flash the appropriate `.img` to a USB drive using **Rufus** (DD Image mode) or *
 
 | Category | Commands |
 | :--- | :--- |
-| **System** | `about`, `fetch`, `cpuid`, `lspci`, `lsblk`, `lsusb`, `service`, `net`, `dhcp`, `ping`, `nslookup`, `curl`, `httpget`, `browse`, `httpd`, `ftpd`, `sshd`, `speedtest`, `bench`, `mem`, `uptime`, `date`, `time`, `audio`, `play`, `aaz`, `beep`, `sound`, `mute`, `clear`, `splash`, `panic`, `reboot` |
+| **System** | `about`, `fetch`, `cpuid`, `lspci`, `lsblk`, `lsusb`, `service`, `net`, `dhcp`, `ping`, `nslookup`, `curl`, `httpget`, `browse`, `torrent`, `httpd`, `ftpd`, `sshd`, `speedtest`, `bench`, `mem`, `uptime`, `date`, `time`, `audio`, `play`, `aaz`, `beep`, `sound`, `mute`, `clear`, `splash`, `panic`, `reboot` |
 | **Shell & Math** | `help [cat]`, `echo`, `table`, `set`, `unset`, `env`, `history`, `color`, `scale <1\|1.5\|2>`, `calc`, `crunch`, `graph` |
 | **Files & Scripts** | `cd`, `pwd`, `mkdir`, `ls`, `df`, `fat32`, `grep`, `cat`, `touch`, `write`, `append`, `rm`, `mkfile`, `sync`, `arnsmpeg` / `ffmpeg`, `zip`, `unzip`, `getexif`, `hex`, `edit`, `run`, `arns`, `exec` / `./<app.elf>` |
 | **GFX & WM** | `wm`, `htop`, `video`, `sort`, `sheet` / `excel`, `raster`, `browse`, `paint`, `view`, `mandel`, `matrix`, `fire`, `gfx`, `fps` |
