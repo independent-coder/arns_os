@@ -736,6 +736,55 @@ pub fn disk_usage() -> (usize, usize, usize) {
     (used, MAX_DISK_BYTES, count)
 }
 
+/// Returns the byte length of a file without reading its contents into RAM.
+pub fn file_size(name: &str) -> Option<usize> {
+    let fs = FS.lock();
+    fs.get(name).map(|b| b.len())
+}
+
+/// Read a specific byte range `[offset .. offset + len]` of a file without loading the whole file into RAM.
+pub fn read_slice(name: &str, offset: usize, len: usize) -> Option<Vec<u8>> {
+    let disk_loc: Option<(u64, usize)> = {
+        let fs = FS.lock();
+        let entry = fs.get(name)?;
+        let total = entry.len();
+        if offset >= total {
+            return Some(Vec::new());
+        }
+        let take = len.min(total - offset);
+        match entry {
+            FileBacking::InRam(v) => return Some(v[offset..offset + take].to_vec()),
+            FileBacking::InRamChunks { chunks, .. } => {
+                let mut out = Vec::with_capacity(take);
+                let mut pos = 0usize;
+                let end = offset + take;
+                for ch in chunks {
+                    let ch_end = pos + ch.len();
+                    if ch_end > offset && pos < end {
+                        let s = offset.saturating_sub(pos);
+                        let e = end.min(ch_end) - pos;
+                        out.extend_from_slice(&ch[s..e]);
+                    }
+                    pos = ch_end;
+                    if pos >= end {
+                        break;
+                    }
+                }
+                return Some(out);
+            }
+            FileBacking::OnDisk { data_offset, .. } => Some((*data_offset + offset as u64, take)),
+        }
+    };
+    let (disk_off, take) = disk_loc?;
+    let backend = *BACKEND.lock();
+    let mut buf = vec![0u8; take];
+    if read_range(backend, disk_off, &mut buf) {
+        Some(buf)
+    } else {
+        None
+    }
+}
+
 /// Read a file on demand: returns RAM copy if modified, or streams directly from `arns_disk.img` via AHCI DMA!
 pub fn read(name: &str) -> Option<Vec<u8>> {
     let disk_loc: Option<(u64, usize)> = {

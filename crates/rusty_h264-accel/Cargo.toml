@@ -1,0 +1,23 @@
+[package]
+edition = "2021"
+rust-version = "1.80"
+name = "rusty_h264-accel"
+version = "0.16.1"
+authors = ["Mata Network"]
+build = false
+autolib = false
+autobins = false
+autoexamples = false
+autotests = false
+autobenches = false
+description = "Vendored #![no_std] port of rusty_h264-accel (pure-Rust SSE2/SSE4.1/AVX2 SIMD kernels for rusty_h264)"
+license = "BSD-2-Clause"
+repository = "https://github.com/remade-with-rust/rusty_h264"
+
+[features]
+census = []
+knobs = []
+
+[lib]
+name = "rusty_h264_accel"
+path = "src/lib.rs"

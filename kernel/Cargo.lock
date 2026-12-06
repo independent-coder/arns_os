@@ -78,7 +78,7 @@ checksum = "57b212daf2e827b1ccdd778b7eb48ba433e58cb0e4f27b43cd6b7a608425a014"
 
 [[package]]
 name = "arns_os"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "aes",
  "ai-image-webp",
@@ -690,6 +690,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "rusty_h264-accel"
+version = "0.16.1"
+
+[[package]]
 name = "rusty_h264-common"
 version = "0.16.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -699,6 +703,7 @@ dependencies = [
  "libm",
  "once_cell",
  "portable-atomic",
+ "rusty_h264-accel",
  "wide",
 ]
 
@@ -717,6 +722,7 @@ version = "0.16.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "99277b8dcb73a794d7084ee17fa4953ac9845b568d350ceede534fa2984a631e"
 dependencies = [
+ "rusty_h264-accel",
  "rusty_h264-common",
 ]
 

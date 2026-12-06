@@ -1572,8 +1572,44 @@ fn annex_b_has_idr(au: &[u8]) -> bool {
     false
 }
 
+/// Returns true if the Annex-B access unit contains only disposable non-reference VCL slices
+/// (`nal_ref_idc == 0` and `nal_type == 1`), which can be safely skipped when falling behind
+/// with zero reference-picture corruption (same strategy as VLC/mpv/FFmpeg `-skip_frame nonref`).
+fn annex_b_is_disposable_nonref(au: &[u8]) -> bool {
+    let mut i = 0usize;
+    let mut saw_vcl = false;
+    while i + 4 <= au.len() {
+        if au[i] == 0 && au[i + 1] == 0 {
+            let nb = if au[i + 2] == 1 && i + 3 < au.len() {
+                i += 3;
+                au[i]
+            } else if au[i + 2] == 0 && au[i + 3] == 1 && i + 4 < au.len() {
+                i += 4;
+                au[i]
+            } else {
+                i += 1;
+                continue;
+            };
+            let ntype = nb & 0x1F;
+            let nri = (nb >> 5) & 0x03;
+            if matches!(ntype, 1..=5) {
+                saw_vcl = true;
+                if nri != 0 || ntype != 1 {
+                    return false;
+                }
+            }
+            continue;
+        }
+        i += 1;
+    }
+    saw_vcl
+}
+
 /// Push one H.264 access unit into the decoder and buffer `(gop, poc, YuvFrame)` for B-frame reordering.
-fn push_next_h264_au(st: &mut VideoState) -> bool {
+/// If `*skip_budget > 0` and the AU is a disposable non-reference B-frame (`nal_ref_idc == 0`),
+/// skip decoding it completely (0 ms cost, zero artifacts) and decrement `*skip_budget` so we
+/// catch up cleanly without ever overshooting the timeline!
+fn push_next_h264_au(st: &mut VideoState, skip_budget: &mut usize) -> bool {
     if st.h264_decode_idx >= st.frames.len() {
         return false;
     }
@@ -1588,6 +1624,10 @@ fn push_next_h264_au(st: &mut VideoState) -> bool {
         &mut st.h264_au_buf,
     );
     st.h264_primed = true;
+    if *skip_budget > 0 && annex_b_is_disposable_nonref(&st.h264_au_buf) {
+        *skip_budget -= 1;
+        return false;
+    }
     let is_idr = annex_b_has_idr(&st.h264_au_buf);
     if is_idr && (!st.h264_reorder.is_empty() || st.h264_decode_idx > 1) {
         st.h264_gop = st.h264_gop.wrapping_add(1);
@@ -1604,10 +1644,10 @@ fn push_next_h264_au(st: &mut VideoState) -> bool {
 }
 
 /// Pop the next H.264 `YuvFrame` in exact display order (zero RGB conversion!).
-fn pop_next_h264_yuv(st: &mut VideoState) -> Option<rusty_h264::YuvFrame> {
+fn pop_next_h264_yuv(st: &mut VideoState, skip_budget: &mut usize) -> Option<rusty_h264::YuvFrame> {
     const REORDER_DEPTH: usize = 6;
     while st.h264_reorder.len() < REORDER_DEPTH && st.h264_decode_idx < st.frames.len() {
-        let _ = push_next_h264_au(st);
+        let _ = push_next_h264_au(st, skip_budget);
     }
     if st.h264_reorder.is_empty() {
         return None;
@@ -1631,7 +1671,8 @@ fn pop_next_h264_yuv(st: &mut VideoState) -> Option<rusty_h264::YuvFrame> {
 
 /// Decode and store the next H.264 frame in exact display order (zero-copy YUV -> direct scaled blit in render()).
 fn decode_next_h264_display_frame(st: &mut VideoState) -> bool {
-    if let Some(frame) = pop_next_h264_yuv(st) {
+    let mut zero = 0usize;
+    if let Some(frame) = pop_next_h264_yuv(st, &mut zero) {
         st.last_w = frame.width;
         st.last_h = frame.height;
         st.last_yuv = Some(frame);
@@ -1662,8 +1703,9 @@ fn seek_h264_to_frame(st: &mut VideoState, target: usize) {
     st.h264_decode_idx = key_idx;
     let steps = target.saturating_sub(key_idx).min(90);
     let mut final_frame = None;
+    let mut seek_budget = steps;
     for _ in 0..=steps {
-        if let Some(f) = pop_next_h264_yuv(st) {
+        if let Some(f) = pop_next_h264_yuv(st, &mut seek_budget) {
             final_frame = Some(f);
         } else {
             break;
@@ -2079,19 +2121,25 @@ pub fn update() {
                 }
             } else if st.codec == VideoCodec::H264 {
                 let prev = st.last_decoded.unwrap_or(0);
-                if st.cur_frame < prev || st.cur_frame.saturating_sub(prev) > 12 {
+                // NEVER trigger a full keyframe-reset seek on small forward drift (that caused a 1fps 90-frame seek loop in 4K!)
+                if st.cur_frame < prev || st.cur_frame.saturating_sub(prev) > 120 {
                     seek_h264_to_frame(st, st.cur_frame);
                     decoded_ok = st.last_yuv.is_some();
                     decoded_in_step = 1;
                 } else {
-                    let steps = st.cur_frame.saturating_sub(prev).clamp(1, 3);
+                    let behind = st.cur_frame.saturating_sub(prev);
+                    let mut skip_budget = behind.saturating_sub(1);
                     let mut final_f = None;
-                    for _ in 0..steps {
-                        if let Some(f) = pop_next_h264_yuv(st) {
+                    if let Some(f) = pop_next_h264_yuv(st, &mut skip_budget) {
+                        final_f = Some(f);
+                        decoded_in_step += 1;
+                    }
+                    ac97::poll();
+                    // If still behind and no disposable B-frames were available, advance 1 extra frame
+                    if skip_budget > 0 {
+                        if let Some(f) = pop_next_h264_yuv(st, &mut skip_budget) {
                             final_f = Some(f);
                             decoded_in_step += 1;
-                        } else {
-                            break;
                         }
                         ac97::poll();
                     }

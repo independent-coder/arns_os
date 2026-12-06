@@ -44,7 +44,34 @@ pub fn enable_fpu_sse() {
         // CR4 : activer OSFXSR (SSE + FXSAVE/FXRSTOR) et les exceptions SIMD
         let mut cr4 = Cr4::read();
         cr4.insert(Cr4Flags::OSFXSR | Cr4Flags::OSXMMEXCPT_ENABLE);
-        Cr4::write(cr4);
+
+        // Si le CPU supporte XSAVE + AVX, activer CR4.OSXSAVE et XCR0 (x87 | SSE | AVX)
+        let leaf1 = core::arch::x86_64::__cpuid(1);
+        let has_xsave = (leaf1.ecx & (1 << 26)) != 0;
+        let has_avx = (leaf1.ecx & (1 << 28)) != 0;
+        if has_xsave && has_avx {
+            cr4.insert(Cr4Flags::OSXSAVE);
+            Cr4::write(cr4);
+            let mut xcr0_lo: u32;
+            let xcr0_hi: u32;
+            core::arch::asm!(
+                "xgetbv",
+                in("ecx") 0u32,
+                lateout("eax") xcr0_lo,
+                lateout("edx") xcr0_hi,
+                options(nomem, nostack, preserves_flags),
+            );
+            xcr0_lo |= 0x7; // bit 0 = x87, bit 1 = SSE, bit 2 = AVX
+            core::arch::asm!(
+                "xsetbv",
+                in("ecx") 0u32,
+                in("eax") xcr0_lo,
+                in("edx") xcr0_hi,
+                options(nomem, nostack, preserves_flags),
+            );
+        } else {
+            Cr4::write(cr4);
+        }
 
         // Initialiser le FPU x87
         core::arch::asm!("fninit", options(nomem, nostack));

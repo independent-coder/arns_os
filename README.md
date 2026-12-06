@@ -1,4 +1,4 @@
-# ArnsOS v0.9.0
+# ArnsOS v0.9.1
 
 A freestanding 64-bit (`x86_64`) operating system written **100% in Rust**, booting on both **QEMU** and **real bare-metal hardware** via `bootloader 0.11` with a **100% native 32-bit HD double-buffered framebuffer**.
 
@@ -7,9 +7,9 @@ A freestanding 64-bit (`x86_64`) operating system written **100% in Rust**, boot
 ## Features
 
 - **Kernel & Hardware**
-  - Freestanding `#![no_std]` `x86_64` Rust kernel (`bootloader_api 0.11`) with PII-free builds (`strip = "debuginfo"` + dynamic `--remap-path-prefix`)
+  - Freestanding `#![no_std]` `x86_64` Rust kernel (`bootloader_api 0.11`) compiled with custom hardware-SSE2 target (`kernel/x86_64-arns_os.json`, `-mmx,+sse,+sse2`, no `soft-float`) + runtime `CR4.OSXSAVE` / `XCR0` AVX/AVX2 enablement and PII-free builds (`strip = "debuginfo"` + dynamic `--remap-path-prefix`)
   - **100% native 24/32-bit RGB/BGR HD linear framebuffer** (`kernel/src/drivers/fb.rs`) with **PAT Write-Combining (WC)** on VRAM, `u32`-aligned RAM double-buffering (zero flicker), and automatic max-resolution detection
-  - **Dynamic Physical RAM Heap** (`kernel/src/allocator.rs`, `kernel/src/memory.rs`): automatically maps the largest usable physical RAM region from `boot_info.memory_regions` (zero static `.bss` heap bloat — boots on 128 MiB machines and scales to multi-gigabyte RAM on modern PCs & QEMU `-m 1G`) + **4-level Paging MMIO mapper & physical DMA frame allocator**
+  - **Dynamic Physical RAM Heap** (`kernel/src/allocator.rs`, `kernel/src/memory.rs`): automatically maps the largest usable physical RAM region from `boot_info.memory_regions` (zero static `.bss` heap bloat — boots on 128 MiB machines and scales to multi-gigabyte RAM on modern PCs & QEMU `-m 4G -smp 4 -cpu max`) + **4-level Paging MMIO mapper & physical DMA frame allocator**
   - **16-bit 48 kHz Stereo Audio (Intel HDA + Intel AC'97 DMA)** (`kernel/src/drivers/hda.rs`, `kernel/src/drivers/ac97.rs`) + **PC Speaker** (`sound.rs`): click-free DMA ring zeroing & 4 ms fade ramps, **8-voice polyphonic stereo synth** with smooth attack/release envelopes, non-blocking **`play_sfx`**, **16-bit stereo Cmaj9 boot chime**, background playback (`play`, `audio stop|vol|demo`), **WAV**, streaming pure-Rust **MP3** (`nanomp3` with seek reservoir priming), lossless **FLAC** (`rusty_flac` 16/24-bit), **QOA**, **AIFF**, **Sun AU**, and custom **`AAZ1`** codec (`aaz`)
   - **True `x86_64` Multi-Core SMP (`kernel/src/smp.rs`)**: ACPI MADT (`APIC`) RSDP v1/v2 parser, Local APIC INIT→SIPI→SIPI AP wakeup, 16→32→64-bit `global_asm!` trampoline (`0x8000`) with per-core 64 KiB stacks + FPU/SSE2 + PAT WC + IDT, **lock-free Dynamic Work-Stealing `smp::parallel_for` worker pool** (**3.9× speedup** on 4 cores = 97.5% parallel efficiency in `bench`), live per-core CPU% (`C0..C3` in `htop`), and automatic QEMU `-smp 4 -m 4G`
   - **Preemptive `x86_64` Kernel Multi-Threading** (`kernel/src/sched.rs`): round-robin preemptive scheduler (60 Hz PIT IRQ, `naked_asm!` context switch + full `fxsave64`/`fxrstor64` FPU/SSE state, 64 KiB per-thread kernel stacks, IRQ-safe global allocator & lock-free spinlock guards), shell background jobs (`<cmd> &`, `bg <cmd>`, `ps`, `kill <tid>`, `spawn demo|burn`), and live thread monitoring/killing in `htop`
@@ -39,14 +39,14 @@ A freestanding 64-bit (`x86_64`) operating system written **100% in Rust**, boot
 - **Window Manager, Games & HD Apps (All Native HD 32-bit)**
   - **`wm`** (`ArnsWM 2.0`): native HD desktop environment with 6 resizable/minimizable/maximizable windows (`Apps & Games`, `ArnsFiles`, `Image Preview`, `Desktop Terminal`, `System & Network`, `Notes / Code Viewer`), separate fast cursor save/restore, bottom Dock, and live status bar
   - **`htop` / `top`** (`ArnsTop`): live native HD system monitor (Tokyo Night) with real RDTSC **CPU%** & dynamic **Heap RAM** 64-point sparklines, ArnsFS disk meter, live hardware IRQ counters (`PIT`/`KBD`/`MSE`), sortable process/thread/service table with context-switch counter, and interactive `Enter`/`R`/`X`/`D` controls
-  - **`video <file.mp4|h264|avi|mpg|m1v|mjpg>`** (`ArnsVideo`): native **1080p HD** video player supporting **H.264/AVC (`rusty_h264`, ~7.1 ms/frame @ 1080p30, 0 dropped, B-frame POC reordering, direct scaled YUV420→`u32` blit)** inside **MP4/MOV/M4V (ISO-BMFF)**, raw `.h264`, **MPEG-1 (`plmpeg`)** & **MJPEG** inside `.avi`/`.mpg`, with synchronized **AAC-LC/HE-AAC (`rusty_aac` `#![no_std]` port)**, **MP3**, or **16-bit PCM stereo audio** (zero-flicker quiet seek), `I` extensive live info card, `Space` Play/Pause, `←`/`→` ±5s, `PgUp`/`PgDn` ±30s, `0`–`9` jump %, mouse progress-bar seek, `↑`/`↓` volume, loop, and fullscreen (`H`/`F`)
+  - **`video <file.mp4|h264|avi|mpg|m1v|mjpg>`** (`ArnsVideo`): native **1080p HD & 4K UHD (`3840×2160 @ 30fps`)** video player supporting **H.264/AVC (`rusty_h264` + `#![no_std]` pure-Rust SSE2/SSE4.1/AVX2 SIMD `rusty_h264-accel`, ~7.1 ms/frame @ 1080p30 / 0 dropped, 4K adaptive B-frame skip, B-frame POC reordering, SMP-parallel direct scaled YUV420→`u32` blit)** inside **MP4/MOV/M4V (ISO-BMFF)**, raw `.h264`, **MPEG-1 (`plmpeg`)** & **MJPEG** inside `.avi`/`.mpg`, with synchronized **AAC-LC/HE-AAC (`rusty_aac` `#![no_std]` port)**, **MP3**, or **16-bit PCM stereo audio** (zero-flicker quiet seek), `I` extensive live info card, `Space` Play/Pause, `←`/`→` ±5s, `PgUp`/`PgDn` ±30s, `0`–`9` jump %, mouse progress-bar seek, `↑`/`↓` volume, loop, and fullscreen (`H`/`F`)
   - **`sort [-no_limit] [image]`** (`ArnsSortViz`): native HD sorting algorithm visualizer & pure-CPU RDTSC benchmark (QuickSort, MergeSort, HeapSort, ShellSort, InsertionSort, CocktailShaker, and **multi-core `SMP-MergeSort`** key `7`) with 3 modes (**Numbers Bars**, **Native Full-Res Image Slices**, **Pixel-Sort**), up to `65536×` speed, and smooth 16-bit stereo sine-wave audio
   - **`sheet [file.csv]` / `excel`** (`ArnsSheet`): native HD spreadsheet (26×100 grid, Tokyo Night theme) with live Excel formula engine (`=A1+B2*3`, `=SUM`, `=AVG`/`=AVERAGE`, `=MIN`, `=MAX`, `=COUNT`, cycle & `#DIV/0!` detection), mouse click & wheel, and CSV import/export on ArnsFS & FAT32/USB
   - **`raster`** (`ArnsRasterPlayground`): Windows GDI-style 60 FPS raster effects (`BitBlt`, `PatBlt`, `StretchBlt` with `SRCCOPY`, `SRCINVERT`/XOR, `SRCAND`, `SRCPAINT`/OR, `NOTSRCCOPY`, `DSTINVERT`) — also exposed in **ArnsScript** (`bitblt`, `patblt`, `stretchblt`)
   - **`browse [url]`** (`ArnsWeb`): native HD graphical HTML/HTTPS web browser with clickable links, address bar, history navigation, inline image thumbnails, and `arns://home` portal
   - **`paint [file]`** (`ArnsPaint Studio HD 2.0`): 480×270 HD studio editor with native HD mouse, 8 clickable tools (**Brush, Eraser, Flood Fill, Line, Rect, Circle, Spray, Eyedropper**), 32-color palette + Primary/Secondary swap, **Mirror X symmetry**, Fill/Outline toggle, Pixel Grid, **12-step Undo/Redo**, `.iaz` save & 24-bit `.bmp` load/export
   - **`view [-no_limit] <file>`** (`ArnsView 2.0`): fast true-color HD image viewer (**13 formats**: PNG, JPEG, **WebP**, **GIF**, **QOI**, BMP, **TGA**, **ICO**, IAZ, **PPM/PGM/PBM**) with precomputed LUT + 2×2 anti-aliased downscaling, **mouse drag-to-pan & wheel zoom**, 90° rotation (`R`), horizontal mirror (`M`), distraction-free fullscreen (`H`), floating Info card (`I`), per-folder gallery counter `[X/Y]`, and `-no_limit` / `-f` dimension bypass
-  - **`getexif <file>`** (`ArnsExif`): deep metadata inspector for **JPEG** (EXIF/TIFF/GPS/JFIF), **PNG**, **WebP**, **GIF**, **QOI**, **BMP**, **ICO**, **IAZ**, **AVI / MPEG-1 / MPEG-PS**, **FLAC**, **QOA**, **WAV** (`LIST/INFO`), **MP3** (ID3v2/ID3v1), **AU**, and **AAZ1**
+  - **`getexif <file>`** (`ArnsExif`): deep metadata inspector (with zero-OOM streaming header/box parsing on multi-GB files) for **MP4 / MOV / M4V / M4A (ISO-BMFF)**, **raw H.264 (SPS/NAL)**, **AAC (ADTS)**, **JPEG** (EXIF/TIFF/GPS/JFIF), **PNG**, **WebP**, **GIF**, **QOI**, **BMP**, **ICO**, **IAZ**, **PPM/PGM/PBM**, **AVI / MPEG-1 / MPEG-PS**, **FLAC**, **QOA**, **WAV** (`LIST/INFO`), **MP3** (ID3v2/ID3v1), **AIFF**, **AU**, **AAZ1**, and **archives** (`ZIP`, `RAR4/5`, `Zstd`, `Bzip2`, `XZ`, `GZIP`, `LZ4`, `Snappy`, `TAR`, `ArnsZip`)
   - **`mandel`**: interactive HD Mandelbrot fractal explorer with **128-bit Q4.60** fast mode (`2^50×`) and **Extreme 256-bit Q8.248** mode (`E`, up to `2^230×` zoom, up to `16,384` iterations), 3 RGB palettes, and XOR crosshair cursor
   - **`seigneurie`**: **La Seigneurie (Nouvelle-France, 1665)** — full HD seigneurie management & economy simulator (Ville-Marie or Québec, animated St. Lawrence River & Royal Ship, 4 seasons, 8 structures, autonomous clickable censitaires with personal Livres tournois, dynamic supply/demand market, and `seigneurie.sav` save/load)
   - **`sand`** (`ArnsSand HD 2.0`): 12-element HD physics sandbox (Sand, Water, Stone, Wood, Fire, Steam, **Oil, Lava, Acid, Plant, Gunpowder, Ice**), clickable toolbar, gravity flip (`G`), pause, `sand.sav` save/load, and 16-bit stereo reaction SFX
@@ -62,14 +62,14 @@ A freestanding 64-bit (`x86_64`) operating system written **100% in Rust**, boot
 
 | Component | Minimum | Recommended |
 | :--- | :--- | :--- |
-| **CPU** | 64-bit `x86_64` with x87 FPU & SSE2 | Any modern `x86_64` CPU (Intel / AMD) |
-| **RAM** | **128 MiB** (96 MiB kernel heap + framebuffer + DMA) | **256 MiB** or more |
+| **CPU** | 64-bit `x86_64` with x87 FPU & SSE2 | Multi-core `x86_64` with SSE4.1 & AVX2 (SMP + 4K H.264 SIMD) |
+| **RAM** | **128 MiB** (dynamic kernel heap + framebuffer + DMA) | **512 MiB+** (or **4 GiB** for multi-GB 4K video / FTP) |
 | **Firmware** | Legacy BIOS (MBR) or 64-bit UEFI (Secure Boot off) | Legacy BIOS or UEFI |
 | **Display** | 32-bit VBE / GOP linear framebuffer (`800×600`) | `1280×720` or higher |
 | **Input** | PS/2 keyboard & mouse (or USB with BIOS Legacy Emulation) | PS/2 KB + Mouse |
-| **Storage** | *Optional* — runs fully in RAM | AHCI SATA or ATA PIO disk (`ARNSFS01`) |
+| **Storage** | *Optional* — runs fully in RAM | AHCI SATA / ATA PIO (`ARNSFS01` 64-bit 5 GiB) + USB 2.0 EHCI FAT32 |
 | **Network** | *Optional* | Intel `e1000` (`8086:100e`) or Realtek `RTL8168/8111` (`10ec:8168`) |
-| **Audio** | *Optional* | Intel AC'97 16-bit Stereo DMA + Legacy PC Speaker (`0x61` / PIT Ch. 2) |
+| **Audio** | *Optional* | Intel HDA or Intel AC'97 16-bit Stereo DMA + Legacy PC Speaker (`0x61` / PIT Ch. 2) |
 
 ---
 
@@ -134,4 +134,5 @@ Your driver immediately gets **ARP, IPv4, DHCP, DNS (`nslookup`), ICMP (`ping`),
 
 ArnsOS is built in 100% pure Rust (`#![no_std]`) and uses several awesome open-source crates, including:
 - **`rusty_aac`** (Apache-2.0, originally from [Remade-With-Rust/remade_ffmpeg_rs](https://github.com/Remade-With-Rust/remade_ffmpeg_rs), v2.3.0): vendored and modified in `crates/rusty_aac` for `#![no_std]` + `alloc` + `libm` + `spin::Once` compatibility. See [`crates/rusty_aac/LICENSE`](crates/rusty_aac/LICENSE) and [`crates/rusty_aac/NOTICE`](crates/rusty_aac/NOTICE).
+- **`rusty_h264-accel`** (BSD-2-Clause, originally from [remade-with-rust/rusty_h264](https://github.com/remade-with-rust/rusty_h264), v0.16.1): vendored and ported to `#![no_std]` in `crates/rusty_h264-accel` with bare-metal CPUID + `XGETBV` feature detection for pure-Rust SSE2 / SSE4.1 / AVX2 SIMD H.264 decoding. See [`crates/rusty_h264-accel/LICENSE.openh264`](crates/rusty_h264-accel/LICENSE.openh264).
 - **`rusty_h264`** & **`rusty_flac`** (Remade With Rust), **`compcol`**, **`miniz_oxide`**, **`plmpeg`**, **`nanomp3`**, **`zune-jpeg`**, **`minipng`**, **`ai-image-webp`**, **`embedded-tls`**, **`bootloader_api`**, and **`x86_64`**.

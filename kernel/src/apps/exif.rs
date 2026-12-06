@@ -735,25 +735,373 @@ fn inspect_png(data: &[u8]) {
 }
 
 /// Inspect extensive EXIF, TIFF IFD, JFIF, SOF, PNG, BMP, or IAZ metadata for `filename`.
+fn is_mp4_header(data: &[u8]) -> bool {
+    data.len() >= 12 && &data[4..8] == b"ftyp"
+}
+
+fn is_adts_aac(data: &[u8]) -> bool {
+    if data.len() < 7 {
+        return false;
+    }
+    // ADTS syncword 0xFFF, layer == 00 (distinguishes from MP3 where layer != 00)
+    data[0] == 0xFF && (data[1] & 0xF6) == 0xF0 && ((data[2] >> 2) & 0xF) < 13
+}
+
+fn is_h264_annexb(data: &[u8]) -> bool {
+    if data.len() < 5 {
+        return false;
+    }
+    let nal = if data[0] == 0 && data[1] == 0 && data[2] == 0 && data[3] == 1 {
+        data[4] & 0x1F
+    } else if data[0] == 0 && data[1] == 0 && data[2] == 1 {
+        data[3] & 0x1F
+    } else {
+        return false;
+    };
+    matches!(nal, 1 | 5 | 6 | 7 | 8 | 9)
+}
+
+fn inspect_mp4_moov(moov: &[u8], file_size: u64) {
+    let mut pos = 0usize;
+    let mut movie_duration_s: f64 = 0.0;
+    let mut track_idx = 0usize;
+
+    while pos + 8 <= moov.len() {
+        let mut sz = u32::from_be_bytes([moov[pos], moov[pos + 1], moov[pos + 2], moov[pos + 3]]) as usize;
+        let btype = &moov[pos + 4..pos + 8];
+        let mut hdr = 8usize;
+        if sz == 1 && pos + 16 <= moov.len() {
+            sz = u64::from_be_bytes([
+                moov[pos + 8], moov[pos + 9], moov[pos + 10], moov[pos + 11],
+                moov[pos + 12], moov[pos + 13], moov[pos + 14], moov[pos + 15],
+            ]) as usize;
+            hdr = 16;
+        } else if sz == 0 {
+            sz = moov.len() - pos;
+        }
+        if sz < hdr || pos + sz > moov.len() {
+            break;
+        }
+        let body = &moov[pos + hdr..pos + sz];
+        if btype == b"mvhd" && body.len() >= 20 {
+            let ver = body[0];
+            let (ts, dur) = if ver == 1 && body.len() >= 32 {
+                let ts = u32::from_be_bytes([body[20], body[21], body[22], body[23]]);
+                let dur = u64::from_be_bytes([
+                    body[24], body[25], body[26], body[27],
+                    body[28], body[29], body[30], body[31],
+                ]);
+                (ts, dur)
+            } else {
+                let ts = u32::from_be_bytes([body[12], body[13], body[14], body[15]]);
+                let dur = u32::from_be_bytes([body[16], body[17], body[18], body[19]]) as u64;
+                (ts, dur)
+            };
+            if ts > 0 {
+                movie_duration_s = dur as f64 / ts as f64;
+                let secs = dur / ts as u64;
+                let kbps = if secs > 0 { (file_size * 8) / (secs * 1000) } else { 0 };
+                println!(
+                    "  Duration   : {}:{:02} ({} s, timescale {}) | Avg Bitrate: {} kbps",
+                    secs / 60,
+                    secs % 60,
+                    secs,
+                    ts,
+                    kbps
+                );
+            }
+        } else if btype == b"trak" {
+            track_idx += 1;
+            inspect_mp4_trak(body, track_idx, movie_duration_s);
+        }
+        pos += sz;
+    }
+}
+
+fn find_mp4_box<'a>(data: &'a [u8], target: &[u8; 4]) -> Option<&'a [u8]> {
+    let mut pos = 0usize;
+    while pos + 8 <= data.len() {
+        let mut sz = u32::from_be_bytes([data[pos], data[pos + 1], data[pos + 2], data[pos + 3]]) as usize;
+        let btype = &data[pos + 4..pos + 8];
+        let mut hdr = 8usize;
+        if sz == 1 && pos + 16 <= data.len() {
+            sz = u64::from_be_bytes([
+                data[pos + 8], data[pos + 9], data[pos + 10], data[pos + 11],
+                data[pos + 12], data[pos + 13], data[pos + 14], data[pos + 15],
+            ]) as usize;
+            hdr = 16;
+        } else if sz == 0 {
+            sz = data.len() - pos;
+        }
+        if sz < hdr || pos + sz > data.len() {
+            break;
+        }
+        if btype == target {
+            return Some(&data[pos + hdr..pos + sz]);
+        }
+        pos += sz;
+    }
+    None
+}
+
+fn inspect_mp4_trak(trak: &[u8], idx: usize, movie_dur_s: f64) {
+    let Some(mdia) = find_mp4_box(trak, b"mdia") else { return };
+    let mut handler = [0u8; 4];
+    if let Some(hdlr) = find_mp4_box(mdia, b"hdlr") {
+        if hdlr.len() >= 12 {
+            handler.copy_from_slice(&hdlr[8..12]);
+        }
+    }
+    let Some(minf) = find_mp4_box(mdia, b"minf") else { return };
+    let Some(stbl) = find_mp4_box(minf, b"stbl") else { return };
+    let sample_count = find_mp4_box(stbl, b"stsz")
+        .filter(|b| b.len() >= 12)
+        .map(|b| u32::from_be_bytes([b[8], b[9], b[10], b[11]]))
+        .unwrap_or(0);
+
+    if let Some(stsd) = find_mp4_box(stbl, b"stsd") {
+        if stsd.len() >= 16 {
+            let entry = &stsd[8..];
+            if entry.len() >= 8 {
+                let codec = core::str::from_utf8(&entry[4..8]).unwrap_or("????");
+                if &handler == b"vide" && entry.len() >= 36 {
+                    let w = u16::from_be_bytes([entry[32], entry[33]]);
+                    let h = u16::from_be_bytes([entry[34], entry[35]]);
+                    let fps = if movie_dur_s > 0.05 && sample_count > 0 {
+                        ((sample_count as f64 / movie_dur_s) * 100.0 + 0.5) as u64
+                    } else {
+                        0
+                    };
+                    let codec_desc = match codec {
+                        "avc1" | "avc3" => "H.264 / AVC",
+                        "hvc1" | "hev1" => "H.265 / HEVC",
+                        "vp09" => "VP9",
+                        "av01" => "AV1",
+                        "mp4v" => "MPEG-4 Part 2",
+                        _ => codec,
+                    };
+                    println!(
+                        "  Track #{:<2}  : Video | {} ({}) | {}x{} | {}.{:02} fps ({} frames)",
+                        idx,
+                        codec_desc,
+                        codec,
+                        w,
+                        h,
+                        fps / 100,
+                        fps % 100,
+                        sample_count
+                    );
+                } else if &handler == b"soun" && entry.len() >= 36 {
+                    let ch = u16::from_be_bytes([entry[24], entry[25]]);
+                    let bps = u16::from_be_bytes([entry[26], entry[27]]);
+                    let sr = u16::from_be_bytes([entry[32], entry[33]]);
+                    let codec_desc = match codec {
+                        "mp4a" => "AAC (MPEG-4 Audio)",
+                        "Opus" => "Opus",
+                        "fLaC" => "FLAC",
+                        "alac" => "ALAC",
+                        "ac-3" => "Dolby AC-3",
+                        _ => codec,
+                    };
+                    println!(
+                        "  Track #{:<2}  : Audio | {} ({}) | {} Hz | {} ch | {}-bit ({} packets)",
+                        idx, codec_desc, codec, sr, ch, bps, sample_count
+                    );
+                } else {
+                    let hstr = core::str::from_utf8(&handler).unwrap_or("????");
+                    println!("  Track #{:<2}  : {} ({}) | {} samples", idx, hstr, codec, sample_count);
+                }
+            }
+        }
+    }
+}
+
+fn inspect_mp4_streaming(filename: &str, file_size: u64, head: &[u8]) {
+    if head.len() >= 16 {
+        let major = core::str::from_utf8(&head[8..12]).unwrap_or("????");
+        let minor = u32::from_be_bytes([head[12], head[13], head[14], head[15]]);
+        let ftyp_sz = u32::from_be_bytes([head[0], head[1], head[2], head[3]]) as usize;
+        let mut brands = String::new();
+        let end = ftyp_sz.min(head.len());
+        let mut p = 16usize;
+        while p + 4 <= end {
+            if let Ok(b) = core::str::from_utf8(&head[p..p + 4]) {
+                if !brands.is_empty() {
+                    brands.push_str(", ");
+                }
+                brands.push_str(b.trim());
+            }
+            p += 4;
+        }
+        println!("  ISO Brand  : '{}' (minor {}) | Compat: [{}]", major.trim(), minor, brands);
+    }
+
+    // Walk top-level boxes via ramfs::read_slice (0 MiB RAM even on 1.8 GiB 4K MP4!)
+    let mut off = 0u64;
+    let mut boxes = 0usize;
+    while off + 8 <= file_size && boxes < 64 {
+        boxes += 1;
+        let Some(hdr_bytes) = ramfs::read_slice(filename, off as usize, 16) else { break };
+        if hdr_bytes.len() < 8 {
+            break;
+        }
+        let sz32 = u32::from_be_bytes([hdr_bytes[0], hdr_bytes[1], hdr_bytes[2], hdr_bytes[3]]) as u64;
+        let btype = [hdr_bytes[4], hdr_bytes[5], hdr_bytes[6], hdr_bytes[7]];
+        let (sz, hdr_len) = if sz32 == 1 && hdr_bytes.len() >= 16 {
+            let sz64 = u64::from_be_bytes([
+                hdr_bytes[8], hdr_bytes[9], hdr_bytes[10], hdr_bytes[11],
+                hdr_bytes[12], hdr_bytes[13], hdr_bytes[14], hdr_bytes[15],
+            ]);
+            (sz64, 16u64)
+        } else if sz32 == 0 {
+            (file_size - off, 8u64)
+        } else {
+            (sz32, 8u64)
+        };
+        if sz < hdr_len || off + sz > file_size {
+            break;
+        }
+        if &btype == b"moov" {
+            let payload_len = (sz - hdr_len) as usize;
+            if payload_len <= 32 * 1024 * 1024 {
+                if let Some(moov) = ramfs::read_slice(filename, (off + hdr_len) as usize, payload_len) {
+                    inspect_mp4_moov(&moov, file_size);
+                }
+            } else {
+                println!("  MOOV Box   : {} (too large to parse)", crate::shell::fmt_size(sz));
+            }
+            break;
+        }
+        off += sz;
+    }
+}
+
+fn inspect_h264_raw(data: &[u8]) {
+    let mut nals = 0usize;
+    let mut idrs = 0usize;
+    let mut sps_info: Option<(u8, u8)> = None;
+    let mut i = 0usize;
+    while i + 4 < data.len() {
+        let sc = if data[i] == 0 && data[i + 1] == 0 && data[i + 2] == 0 && data[i + 3] == 1 {
+            4
+        } else if data[i] == 0 && data[i + 1] == 0 && data[i + 2] == 1 {
+            3
+        } else {
+            0
+        };
+        if sc > 0 && i + sc < data.len() {
+            let nt = data[i + sc] & 0x1F;
+            nals += 1;
+            if nt == 5 {
+                idrs += 1;
+            } else if nt == 7 && sps_info.is_none() && i + sc + 3 < data.len() {
+                sps_info = Some((data[i + sc + 1], data[i + sc + 3]));
+            }
+            i += sc + 1;
+        } else {
+            i += 1;
+        }
+    }
+    if let Some((prof, lvl)) = sps_info {
+        let pname = match prof {
+            66 => "Baseline",
+            77 => "Main",
+            88 => "Extended",
+            100 => "High",
+            110 => "High 10",
+            _ => "Profile",
+        };
+        println!(
+            "  H.264 SPS  : {} ({}) | Level {}.{}",
+            pname,
+            prof,
+            lvl / 10,
+            lvl % 10
+        );
+    }
+    println!("  NAL Units  : {} scanned ({} IDR keyframe(s))", nals, idrs);
+}
+
+fn inspect_aac_adts(data: &[u8]) {
+    const RATES: [u32; 13] = [
+        96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350,
+    ];
+    let mpeg_ver = if (data[1] & 0x08) == 0 { "MPEG-4" } else { "MPEG-2" };
+    let prof = match (data[2] >> 6) & 3 {
+        0 => "AAC-Main",
+        1 => "AAC-LC",
+        2 => "AAC-SSR",
+        _ => "AAC-LTP",
+    };
+    let sr_idx = ((data[2] >> 2) & 0xF) as usize;
+    let sr = RATES.get(sr_idx).copied().unwrap_or(0);
+    let ch = ((data[2] & 1) << 2) | ((data[3] >> 6) & 3);
+    println!("  ADTS AAC   : {} {} | {} Hz | {} ch", mpeg_ver, prof, sr, ch);
+}
+
 pub fn run(filename: &str) {
-    let Some(data) = ramfs::read(filename) else {
+    let Some(file_size) = ramfs::file_size(filename) else {
         println!("File not found: '{}'", filename);
         return;
     };
 
-    let crc = crate::arnszip::crc32(&data);
+    // Avoid OOM on huge multi-GB files (e.g. 4K MP4s): only load full buffer if <= 16 MiB
+    const MAX_FULL_READ: usize = 16 * 1024 * 1024;
+    let streaming = file_size > MAX_FULL_READ;
+    let data = if streaming {
+        match ramfs::read_slice(filename, 0, 65536) {
+            Some(v) => v,
+            None => {
+                println!("Failed to read header of '{}'", filename);
+                return;
+            }
+        }
+    } else {
+        match ramfs::read(filename) {
+            Some(v) => v,
+            None => {
+                println!("File not found: '{}'", filename);
+                return;
+            }
+        }
+    };
+
     let fmt = if data.len() >= 8 && &data[0..8] == b"\x89PNG\r\n\x1a\n" {
         "PNG (Portable Network Graphics)"
     } else if data.len() >= 2 && data[0] == 0xFF && data[1] == 0xD8 {
         "JPEG / Exif / JFIF"
+    } else if is_mp4_header(&data) {
+        "MP4 / MOV / M4A (ISO-BMFF)"
     } else if data.len() >= 4 && &data[0..4] == b"IAZ1" {
         "IAZ (Image ArnsZip)"
     } else if data.len() >= 14 && &data[0..4] == b"AAZ1" {
         "AAZ (ArnsAudioZip 4-bit ADPCM)"
+    } else if data.len() >= 4 && (&data[0..4] == b"AZ01" || &data[0..4] == b"AZ02") {
+        "ArnsZip Archive (.az)"
+    } else if data.len() >= 4 && &data[0..4] == b"PK\x03\x04" {
+        "ZIP Archive (PKZIP)"
+    } else if data.len() >= 8 && &data[0..8] == b"Rar!\x1A\x07\x01\x00" {
+        "RAR5 Archive"
+    } else if data.len() >= 7 && &data[0..7] == b"Rar!\x1A\x07\x00" {
+        "RAR4 Archive"
+    } else if data.len() >= 4 && &data[0..4] == [0x28, 0xB5, 0x2F, 0xFD] {
+        "Zstandard Compressed (.zst)"
+    } else if data.len() >= 3 && &data[0..3] == b"BZh" {
+        "Bzip2 Compressed (.bz2)"
+    } else if data.len() >= 6 && &data[0..6] == [0xFD, 0x37, 0x7A, 0x58, 0x5A, 0x00] {
+        "XZ Compressed (.xz)"
+    } else if data.len() >= 2 && data[0] == 0x1F && data[1] == 0x8B {
+        "GZIP Compressed (.gz)"
+    } else if data.len() >= 4 && &data[0..4] == [0x04, 0x22, 0x4D, 0x18] {
+        "LZ4 Frame Compressed (.lz4)"
+    } else if data.len() >= 10 && &data[0..10] == b"\xFF\x06\x00\x00sNaPpY" {
+        "Snappy Framed (.sz)"
+    } else if data.len() >= 263 && &data[257..262] == b"ustar" {
+        "TAR Archive (POSIX ustar)"
     } else if data.len() >= 2 && &data[0..2] == b"BM" {
         "BMP (Windows Bitmap)"
-    } else if data.len() >= 2 && &data[0..2] == b"P6" {
-        "PPM (Netpbm P6)"
+    } else if data.len() >= 2 && (&data[0..2] == b"P6" || &data[0..2] == b"P5" || &data[0..2] == b"P4") {
+        "Netpbm (PPM / PGM / PBM)"
     } else if data.len() >= 12 && &data[0..4] == b"RIFF" && &data[8..12] == b"WEBP" {
         "WebP (VP8 / VP8L)"
     } else if data.len() >= 13 && (&data[0..6] == b"GIF87a" || &data[0..6] == b"GIF89a") {
@@ -776,6 +1124,10 @@ pub fn run(filename: &str) {
         "AIFF (Audio Interchange File Format)"
     } else if data.len() >= 24 && &data[0..4] == b".snd" {
         "AU (Sun/NeXT Audio)"
+    } else if is_h264_annexb(&data) {
+        "H.264 / AVC Elementary Stream (Annex-B)"
+    } else if is_adts_aac(&data) {
+        "AAC Audio (ADTS)"
     } else if (data.len() >= 3 && &data[0..3] == b"ID3")
         || (data.len() >= 2 && data[0] == 0xFF && (data[1] & 0xE0) == 0xE0)
     {
@@ -787,13 +1139,57 @@ pub fn run(filename: &str) {
     vga_buffer::set_color(Color::Yellow, Color::Black);
     println!("=== ArnsExif Inspector: '{}' ===", filename);
     vga_buffer::clear_color();
-    println!(
-        "  File Size  : {} ({} B) | CRC32: 0x{:08X}",
-        crate::shell::fmt_size(data.len() as u64),
-        data.len(),
-        crc
-    );
+    if streaming {
+        println!(
+            "  File Size  : {} ({} B) | CRC32: (skipped >16 MiB)",
+            crate::shell::fmt_size(file_size as u64),
+            file_size
+        );
+    } else {
+        let crc = crate::arnszip::crc32(&data);
+        println!(
+            "  File Size  : {} ({} B) | CRC32: 0x{:08X}",
+            crate::shell::fmt_size(file_size as u64),
+            file_size,
+            crc
+        );
+    }
     println!("  Container  : {}", fmt);
+
+    if is_mp4_header(&data) {
+        inspect_mp4_streaming(filename, file_size as u64, &data);
+        return;
+    } else if data.len() >= 4 && &data[0..4] == b"PK\x03\x04" {
+        let nlen = u16::from_le_bytes([data[26], data[27]]) as usize;
+        let first = if 30 + nlen <= data.len() {
+            core::str::from_utf8(&data[30..30 + nlen]).unwrap_or("?")
+        } else {
+            "?"
+        };
+        let method = u16::from_le_bytes([data[8], data[9]]);
+        let mname = match method { 0 => "Store", 8 => "Deflate", _ => "Other" };
+        println!("  ZIP Info   : Method {} ({}) | First entry: '{}'", method, mname, first);
+        return;
+    } else if data.len() >= 4 && &data[0..3] == b"BZh" {
+        println!("  Bzip2 Info : Block size level {} ({}00 KiB)", data[3] as char, data[3] as char);
+        return;
+    } else if data.len() >= 10 && data[0] == 0x1F && data[1] == 0x8B {
+        let flg = data[3];
+        if (flg & 0x08) != 0 {
+            if let Some(z) = data[10..].iter().position(|&b| b == 0) {
+                if let Ok(orig) = core::str::from_utf8(&data[10..10 + z]) {
+                    println!("  GZIP Name  : '{}'", orig);
+                }
+            }
+        }
+        return;
+    } else if is_h264_annexb(&data) {
+        inspect_h264_raw(&data);
+        return;
+    } else if is_adts_aac(&data) {
+        inspect_aac_adts(&data);
+        return;
+    }
 
     if data.len() >= 2 && data[0] == 0xFF && data[1] == 0xD8 {
         inspect_jpeg(&data);

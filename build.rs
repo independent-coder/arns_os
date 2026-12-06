@@ -18,7 +18,9 @@ fn watch_dir(dir: &std::path::Path) {
 
 fn main() {
     watch_dir(std::path::Path::new("kernel/src"));
+    watch_dir(std::path::Path::new("crates/rusty_h264-accel/src"));
     println!("cargo:rerun-if-changed=kernel/Cargo.toml");
+    println!("cargo:rerun-if-changed=kernel/x86_64-arns_os.json");
 
     let profile = std::env::var("PROFILE").unwrap_or_else(|_| "debug".to_string());
     let mut cmd = Command::new("cargo");
@@ -40,7 +42,7 @@ fn main() {
 
     let kernel = PathBuf::from("kernel")
         .join("target")
-        .join("x86_64-unknown-none")
+        .join("x86_64-arns_os")
         .join(&profile)
         .join("arns_os");
 

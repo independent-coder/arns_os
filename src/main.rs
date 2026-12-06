@@ -147,6 +147,7 @@ fn main() {
         .arg("-drive")
         .arg(format!("id=fatdisk,file={},format=raw,if=none", FAT32_IMG))
         .args([
+            "-cpu", "max",
             "-m", "4G",
             "-smp", "4",
             "-nic", "user,model=e1000,hostfwd=tcp::8080-:80,hostfwd=tcp::2121-:21,hostfwd=tcp::2122-:2122,hostfwd=tcp::2222-:22",
