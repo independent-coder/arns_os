@@ -1,6 +1,9 @@
 //! Pure-Rust **AAC decoder** (LC, Main, LTP, HE-AAC v1/v2, ER LC/LTP/LD/ELD)
 //! **+ AAC-LC encoder**, no C and no FFI.
 //!
+//! *Modified from upstream `rusty_aac` v2.3.0 (Apache-2.0, Remade-With-Rust/remade_ffmpeg_rs)
+//! for `#![no_std]` + `alloc` + `libm` + `spin::Once` bare-metal compatibility in ArnsOS.*
+//!
 //! Extracted from (and the engine of) the
 //! [`remade_ffmpeg_rs`](https://github.com/Remade-With-Rust/remade_ffmpeg_rs)
 //! project. The crate has **zero dependencies**.

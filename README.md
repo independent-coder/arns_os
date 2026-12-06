@@ -126,3 +126,11 @@ Want to add support for your own Ethernet NIC (e.g. VirtIO-net, Intel I219, Real
 3. Register its `probe()` call inside `net::init()` in `kernel/src/net/mod.rs`.
 
 Your driver immediately gets **ARP, IPv4, DHCP, DNS (`nslookup`), ICMP (`ping`), TCP, and HTTPS / TLS 1.3 (`curl`)** for free!
+
+---
+
+## Credits & Third-Party Notices
+
+ArnsOS is built in 100% pure Rust (`#![no_std]`) and uses several awesome open-source crates, including:
+- **`rusty_aac`** (Apache-2.0, originally from [Remade-With-Rust/remade_ffmpeg_rs](https://github.com/Remade-With-Rust/remade_ffmpeg_rs), v2.3.0): vendored and modified in `crates/rusty_aac` for `#![no_std]` + `alloc` + `libm` + `spin::Once` compatibility. See [`crates/rusty_aac/LICENSE`](crates/rusty_aac/LICENSE) and [`crates/rusty_aac/NOTICE`](crates/rusty_aac/NOTICE).
+- **`rusty_h264`** & **`rusty_flac`** (Remade With Rust), **`compcol`**, **`miniz_oxide`**, **`plmpeg`**, **`nanomp3`**, **`zune-jpeg`**, **`minipng`**, **`ai-image-webp`**, **`embedded-tls`**, **`bootloader_api`**, and **`x86_64`**.

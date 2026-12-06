@@ -1,0 +1,9 @@
+rusty_aac (no_std + alloc port for ArnsOS)
+Based on rusty_aac v2.3.0 from Remade With Rust (remade_ffmpeg_rs):
+  https://github.com/Remade-With-Rust/remade_ffmpeg_rs
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+Modifications made for ArnsOS:
+- Added `#![no_std]` and `extern crate alloc` support.
+- Replaced `std::sync::OnceLock` with `spin::Once` and `std` float math methods with `libm` (`src/no_std_compat.rs`).
+- Gated `encode` and `latm` modules behind the optional `encode` Cargo feature for minimal kernel binary size.
