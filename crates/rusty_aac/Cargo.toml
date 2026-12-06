@@ -1,0 +1,18 @@
+[package]
+name = "rusty_aac"
+version = "2.3.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "no_std + alloc port of rusty_aac (Pure-Rust AAC decoder)"
+
+[dependencies]
+libm = "0.2"
+spin = "0.9"
+
+[features]
+default = []
+simd = []
+simd-avx512 = ["simd"]
+lab = []
+profile = []
+encode = []

@@ -2093,6 +2093,12 @@ fn execute(line: &str) {
                         crate::ac97::start_aiff_bg(arg, &data)
                     } else if data.len() >= 24 && &data[0..4] == b".snd" {
                         crate::ac97::start_au_bg(arg, &data)
+                    } else if arg.to_ascii_lowercase().ends_with(".aac")
+                        || arg.to_ascii_lowercase().ends_with(".m4a")
+                        || rusty_aac::is_adts(&data)
+                        || (data.len() >= 12 && &data[4..8] == b"ftyp")
+                    {
+                        crate::video::start_aac_bg(arg, &data)
                     } else if arg.to_ascii_lowercase().ends_with(".mp3")
                         || (data.len() >= 3 && &data[0..3] == b"ID3")
                         || (data.len() >= 2 && data[0] == 0xFF && (data[1] & 0xE0) == 0xE0)

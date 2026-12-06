@@ -63,8 +63,10 @@ fn print_codecs() {
         alloc::vec![String::from("AIFF (.aiff/.aif)"), String::from("AUD"), String::from("DE"), String::from("Lossless | Big-Endian 8/16-bit PCM Apple IFF")],
         alloc::vec![String::from("Sun AU (.au)"),      String::from("AUD"), String::from("DE"), String::from("Lossless/uLaw | 8/16-bit BE PCM & 8-bit u-law")],
         alloc::vec![String::from("FLAC (.flac)"),      String::from("AUD"), String::from("DE"), String::from("Lossless | 16/24-bit dec + Mid-Side FIXED+Rice enc")],
+        alloc::vec![String::from("AAC (.aac/.m4a)"),   String::from("AUD"), String::from("D-"), String::from("Lossy | rusty_aac LC/Main/LTP/HE-AAC v1+v2 (+MP4)")],
         alloc::vec![String::from("MP3 (.mp3)"),        String::from("AUD"), String::from("D-"), String::from("Lossy | nanomp3 MPEG-1 Layer III (+AVI stream copy)")],
         // Video
+        alloc::vec![String::from("H.264/AVC (.mp4/.h264)"), String::from("VID"), String::from("DE"), String::from("Lossy | rusty_h264 Baseline/Main/High dec + Baseline enc")],
         alloc::vec![String::from("MPEG-1 (.avi/.mpg)"),String::from("VID"), String::from("D*"), String::from("Lossy | plmpeg YUV420 (~3ms/720p) + AVI remux/trim")],
         alloc::vec![String::from("MJPEG (.avi/.mjpg)"),String::from("VID"), String::from("D*"), String::from("Lossy | zune-jpeg intra-frame + AVI remux/trim")],
         // Archives & Compression
@@ -232,6 +234,41 @@ fn is_audio_ext(ext: &str) -> bool {
 
 fn is_avi(data: &[u8]) -> bool {
     data.len() >= 12 && &data[0..4] == b"RIFF" && &data[8..12] == b"AVI "
+}
+
+fn is_mp4_or_h264(data: &[u8], ext: &str) -> bool {
+    (data.len() >= 12 && &data[4..8] == b"ftyp")
+        || matches!(ext, "mp4" | "m4v" | "mov" | "h264" | "264")
+}
+
+fn rgb_to_h264_yuv(w: usize, h: usize, rgb: &[u8]) -> rusty_h264::YuvFrame {
+    let ew = (w & !1).max(16);
+    let eh = (h & !1).max(16);
+    let cw = ew / 2;
+    let ch = eh / 2;
+    let mut y_plane = vec![16u8; ew * eh];
+    let mut u_plane = vec![128u8; cw * ch];
+    let mut v_plane = vec![128u8; cw * ch];
+    for py in 0..eh {
+        let sy = py.min(h - 1);
+        for px in 0..ew {
+            let sx = px.min(w - 1);
+            let o = (sy * w + sx) * 3;
+            let r = rgb[o] as i32;
+            let g = rgb[o + 1] as i32;
+            let b = rgb[o + 2] as i32;
+            let yv = ((66 * r + 129 * g + 25 * b + 128) >> 8) + 16;
+            y_plane[py * ew + px] = yv.clamp(0, 255) as u8;
+            if (py & 1) == 0 && (px & 1) == 0 {
+                let uv = ((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128;
+                let vv = ((112 * r - 94 * g - 18 * b + 128) >> 8) + 128;
+                let ci = (py / 2) * cw + (px / 2);
+                u_plane[ci] = uv.clamp(0, 255) as u8;
+                v_plane[ci] = vv.clamp(0, 255) as u8;
+            }
+        }
+    }
+    rusty_h264::YuvFrame { width: ew, height: eh, y: y_plane, u: u_plane, v: v_plane }
 }
 
 // ============================= IMAGE ENCODERS & FILTERS =============================
@@ -1688,6 +1725,13 @@ fn decode_audio_any(data: &[u8]) -> Result<DecodedAudio, &'static str> {
         }
     }
 
+    // 8. AAC (ADTS .aac or MP4/M4A container)
+    if rusty_aac::is_adts(data) || (data.len() >= 12 && &data[4..8] == b"ftyp") {
+        if let Ok((sr, ch, pcm)) = crate::video::decode_aac_to_pcm(data) {
+            return Ok(DecodedAudio { sample_rate: sr, channels: ch, format: "AAC", pcm });
+        }
+    }
+
     Err("Unsupported or unrecognized audio input format")
 }
 
@@ -2876,12 +2920,52 @@ pub fn run(args: &[String], in_fat: bool, cwd: &str) {
                 let (fw, fh, frgb) = apply_image_filters(w, h, rgb, &opt);
                 let enc = encode_image_by_ext(&out_ext, fw, fh, &frgb, opt.quality)?;
                 Ok((enc, format!("AVI frame #{} -> {} ({}x{})", frame_idx, out_ext.to_ascii_uppercase(), fw, fh)))
+            } else if out_ext == "h264" || out_ext == "264" {
+                let fps = ((1_000_000u64 + avi.us_per_frame as u64 / 2) / avi.us_per_frame.max(1) as u64).clamp(1, 60) as usize;
+                let start_f = opt.ss_secs.unwrap_or(0) as usize * fps;
+                let max_f = opt.dur_secs.map(|d| d as usize * fps).unwrap_or(120).min(avi.vid_chunks.len().saturating_sub(start_f));
+                if max_f == 0 {
+                    return Err("No frames to encode to H.264");
+                }
+                let (w0, h0, rgb0) = extract_avi_frame_rgb(&data, &avi, start_f)?;
+                let (fw, fh, frgb0) = apply_image_filters(w0, h0, rgb0, &opt);
+                let yuv0 = rgb_to_h264_yuv(fw, fh, &frgb0);
+                let mut enc = rusty_h264::Encoder::new(rusty_h264::EncoderConfig::new(yuv0.width, yuv0.height))
+                    .map_err(|_| "rusty_h264 encoder init failed")?;
+                let mut stream = Vec::new();
+                stream.extend_from_slice(&enc.encode(&yuv0));
+                for fi in 1..max_f {
+                    if let Ok((w, h, rgb)) = extract_avi_frame_rgb(&data, &avi, start_f + fi) {
+                        let (rw, rh, frgb) = apply_image_filters(w, h, rgb, &opt);
+                        let yuv = rgb_to_h264_yuv(rw, rh, &frgb);
+                        if yuv.width == yuv0.width && yuv.height == yuv0.height {
+                            stream.extend_from_slice(&enc.encode(&yuv));
+                        }
+                    }
+                }
+                stream.extend_from_slice(&enc.flush());
+                Ok((stream, format!("AVI -> H.264 ({}x{}, {} frames)", yuv0.width, yuv0.height, max_f)))
             } else if out_ext == "avi" {
                 let out_avi = remux_avi(&data, &avi, &opt)?;
                 Ok((out_avi, format!("AVI remux ({}x{}{})", avi.width, avi.height, if opt.an { ", muted" } else { "" })))
             } else {
-                Err("For AVI input, output must be .avi, image (.qoi/.bmp/.iaz/.tga/.ppm), or audio (.mp3/.wav/.aaz/.aiff/.au)")
+                Err("For AVI input, output must be .h264, .avi, image (.png/.webp/.jpg/.gif/.qoi/.bmp), or audio (.flac/.mp3/.qoa/.wav/.aaz)")
             }
+        } else if is_mp4_or_h264(&data, &in_ext) && is_image_ext(&out_ext) {
+            let frame_idx = opt.ss_secs.unwrap_or(0) as usize * 24;
+            let (w, h, rgb) = crate::video::decode_video_frame_rgb(&data, frame_idx)?;
+            let (fw, fh, frgb) = apply_image_filters(w, h, rgb, &opt);
+            let enc = encode_image_by_ext(&out_ext, fw, fh, &frgb, opt.quality)?;
+            Ok((enc, format!("H.264/MP4 frame #{} -> {} ({}x{})", frame_idx, out_ext.to_ascii_uppercase(), fw, fh)))
+        } else if out_ext == "h264" || out_ext == "264" {
+            let (w, h, src_fmt, rgb) = viewer::decode_to_rgb(&data)?;
+            let (fw, fh, frgb) = apply_image_filters(w, h, rgb, &opt);
+            let yuv = rgb_to_h264_yuv(fw, fh, &frgb);
+            let mut enc = rusty_h264::Encoder::new(rusty_h264::EncoderConfig::new(yuv.width, yuv.height))
+                .map_err(|_| "rusty_h264 encoder init failed")?;
+            let mut stream = enc.encode(&yuv);
+            stream.extend_from_slice(&enc.flush());
+            Ok((stream, format!("{} -> H.264 ({}x{})", src_fmt, yuv.width, yuv.height)))
         } else if is_image_ext(&out_ext) {
             let (w, h, src_fmt, rgb) = viewer::decode_to_rgb(&data)?;
             let (fw, fh, frgb) = apply_image_filters(w, h, rgb, &opt);
