@@ -249,25 +249,39 @@ fn rgb_to_h264_yuv(w: usize, h: usize, rgb: &[u8]) -> rusty_h264::YuvFrame {
     let mut y_plane = vec![16u8; ew * eh];
     let mut u_plane = vec![128u8; cw * ch];
     let mut v_plane = vec![128u8; cw * ch];
-    for py in 0..eh {
-        let sy = py.min(h - 1);
-        for px in 0..ew {
-            let sx = px.min(w - 1);
-            let o = (sy * w + sx) * 3;
-            let r = rgb[o] as i32;
-            let g = rgb[o + 1] as i32;
-            let b = rgb[o + 2] as i32;
-            let yv = ((66 * r + 129 * g + 25 * b + 128) >> 8) + 16;
-            y_plane[py * ew + px] = yv.clamp(0, 255) as u8;
-            if (py & 1) == 0 && (px & 1) == 0 {
-                let uv = ((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128;
-                let vv = ((112 * r - 94 * g - 18 * b + 128) >> 8) + 128;
-                let ci = (py / 2) * cw + (px / 2);
-                u_plane[ci] = uv.clamp(0, 255) as u8;
-                v_plane[ci] = vv.clamp(0, 255) as u8;
+    let y_ptr = y_plane.as_mut_ptr() as usize;
+    let u_ptr = u_plane.as_mut_ptr() as usize;
+    let v_ptr = v_plane.as_mut_ptr() as usize;
+    crate::smp::parallel_for(ch, |cy0, cy1| {
+        let yb = y_ptr as *mut u8;
+        let ub = u_ptr as *mut u8;
+        let vb = v_ptr as *mut u8;
+        for cy in cy0..cy1 {
+            for dy in 0..2 {
+                let py = cy * 2 + dy;
+                let sy = py.min(h - 1);
+                let y_row = unsafe { core::slice::from_raw_parts_mut(yb.add(py * ew), ew) };
+                for px in 0..ew {
+                    let sx = px.min(w - 1);
+                    let o = (sy * w + sx) * 3;
+                    let r = rgb[o] as i32;
+                    let g = rgb[o + 1] as i32;
+                    let b = rgb[o + 2] as i32;
+                    let yv = ((66 * r + 129 * g + 25 * b + 128) >> 8) + 16;
+                    y_row[px] = yv.clamp(0, 255) as u8;
+                    if dy == 0 && (px & 1) == 0 {
+                        let uv = ((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128;
+                        let vv = ((112 * r - 94 * g - 18 * b + 128) >> 8) + 128;
+                        let ci = cy * cw + (px / 2);
+                        unsafe {
+                            *ub.add(ci) = uv.clamp(0, 255) as u8;
+                            *vb.add(ci) = vv.clamp(0, 255) as u8;
+                        }
+                    }
+                }
             }
         }
-    }
+    });
     rusty_h264::YuvFrame { width: ew, height: eh, y: y_plane, u: u_plane, v: v_plane }
 }
 
@@ -276,26 +290,32 @@ fn rgb_to_h264_yuv(w: usize, h: usize, rgb: &[u8]) -> rusty_h264::YuvFrame {
 fn apply_image_filters(mut w: usize, mut h: usize, mut rgb: Vec<u8>, opt: &Options) -> (usize, usize, Vec<u8>) {
     if let Some((nw, nh)) = opt.resize {
         let mut out = vec![0u8; nw * nh * 3];
-        for y in 0..nh {
-            let sy = (y * h) / nh;
-            let sy1 = (sy + 1).min(h - 1);
-            let fy = ((y * h * 256) / nh) & 255;
-            for x in 0..nw {
-                let sx = (x * w) / nw;
-                let sx1 = (sx + 1).min(w - 1);
-                let fx = ((x * w * 256) / nw) & 255;
-                let p00 = (sy * w + sx) * 3;
-                let p10 = (sy * w + sx1) * 3;
-                let p01 = (sy1 * w + sx) * 3;
-                let p11 = (sy1 * w + sx1) * 3;
-                let d = (y * nw + x) * 3;
-                for c in 0..3 {
-                    let top = rgb[p00 + c] as usize * (256 - fx) + rgb[p10 + c] as usize * fx;
-                    let bot = rgb[p01 + c] as usize * (256 - fx) + rgb[p11 + c] as usize * fx;
-                    out[d + c] = ((top * (256 - fy) + bot * fy) >> 16) as u8;
+        let out_ptr = out.as_mut_ptr() as usize;
+        let src = rgb.as_slice();
+        crate::smp::parallel_for(nh, |y0, y1| {
+            let dst_base = out_ptr as *mut u8;
+            for y in y0..y1 {
+                let sy = (y * h) / nh;
+                let sy1 = (sy + 1).min(h - 1);
+                let fy = ((y * h * 256) / nh) & 255;
+                let dst_row = unsafe { core::slice::from_raw_parts_mut(dst_base.add(y * nw * 3), nw * 3) };
+                for x in 0..nw {
+                    let sx = (x * w) / nw;
+                    let sx1 = (sx + 1).min(w - 1);
+                    let fx = ((x * w * 256) / nw) & 255;
+                    let p00 = (sy * w + sx) * 3;
+                    let p10 = (sy * w + sx1) * 3;
+                    let p01 = (sy1 * w + sx) * 3;
+                    let p11 = (sy1 * w + sx1) * 3;
+                    let d = x * 3;
+                    for c in 0..3 {
+                        let top = src[p00 + c] as usize * (256 - fx) + src[p10 + c] as usize * fx;
+                        let bot = src[p01 + c] as usize * (256 - fx) + src[p11 + c] as usize * fx;
+                        dst_row[d + c] = ((top * (256 - fy) + bot * fy) >> 16) as u8;
+                    }
                 }
             }
-        }
+        });
         w = nw;
         h = nh;
         rgb = out;
@@ -916,40 +936,46 @@ fn encode_png(w: usize, h: usize, rgb: &[u8]) -> Result<Vec<u8>, &'static str> {
         return Err("Invalid RGB buffer for PNG encoding");
     }
     let stride = w * 3;
-    let mut filtered = Vec::with_capacity(h * (1 + stride));
-    let mut cand = [vec![0u8; stride], vec![0u8; stride], vec![0u8; stride], vec![0u8; stride]];
+    let row_out_len = 1 + stride;
+    let mut filtered = vec![0u8; h * row_out_len];
+    let filt_ptr = filtered.as_mut_ptr() as usize;
     let filter_ids = [0u8, 1u8, 2u8, 4u8]; // None, Sub, Up, Paeth
 
-    for y in 0..h {
-        let row = &rgb[y * stride..(y + 1) * stride];
-        let prev = if y > 0 { Some(&rgb[(y - 1) * stride..y * stride]) } else { None };
-        let mut best_idx = 0usize;
-        let mut best_score = usize::MAX;
+    crate::smp::parallel_for(h, |y0, y1| {
+        let base = filt_ptr as *mut u8;
+        let mut cand = [vec![0u8; stride], vec![0u8; stride], vec![0u8; stride], vec![0u8; stride]];
+        for y in y0..y1 {
+            let row = &rgb[y * stride..(y + 1) * stride];
+            let prev = if y > 0 { Some(&rgb[(y - 1) * stride..y * stride]) } else { None };
+            let mut best_idx = 0usize;
+            let mut best_score = usize::MAX;
 
-        for (fi, &ftype) in filter_ids.iter().enumerate() {
-            let mut score = 0usize;
-            for i in 0..stride {
-                let x = row[i];
-                let a = if i >= 3 { row[i - 3] } else { 0 };
-                let b = prev.map_or(0, |p| p[i]);
-                let c = if i >= 3 { prev.map_or(0, |p| p[i - 3]) } else { 0 };
-                let f = match ftype {
-                    0 => x,
-                    1 => x.wrapping_sub(a),
-                    2 => x.wrapping_sub(b),
-                    _ => x.wrapping_sub(png_paeth(a, b, c)),
-                };
-                cand[fi][i] = f;
-                score += (f as i8).unsigned_abs() as usize;
+            for (fi, &ftype) in filter_ids.iter().enumerate() {
+                let mut score = 0usize;
+                for i in 0..stride {
+                    let x = row[i];
+                    let a = if i >= 3 { row[i - 3] } else { 0 };
+                    let b = prev.map_or(0, |p| p[i]);
+                    let c = if i >= 3 { prev.map_or(0, |p| p[i - 3]) } else { 0 };
+                    let f = match ftype {
+                        0 => x,
+                        1 => x.wrapping_sub(a),
+                        2 => x.wrapping_sub(b),
+                        _ => x.wrapping_sub(png_paeth(a, b, c)),
+                    };
+                    cand[fi][i] = f;
+                    score += (f as i8).unsigned_abs() as usize;
+                }
+                if score < best_score {
+                    best_score = score;
+                    best_idx = fi;
+                }
             }
-            if score < best_score {
-                best_score = score;
-                best_idx = fi;
-            }
+            let dst = unsafe { core::slice::from_raw_parts_mut(base.add(y * row_out_len), row_out_len) };
+            dst[0] = filter_ids[best_idx];
+            dst[1..].copy_from_slice(&cand[best_idx]);
         }
-        filtered.push(filter_ids[best_idx]);
-        filtered.extend_from_slice(&cand[best_idx]);
-    }
+    });
 
     let idat = miniz_oxide::deflate::compress_to_vec_zlib(&filtered, 6);
     let mut out = Vec::with_capacity(64 + idat.len());

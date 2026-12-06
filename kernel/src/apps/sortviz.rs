@@ -18,6 +18,7 @@ enum Algo {
     Shell,
     Insertion,
     Cocktail,
+    SmpMerge,
 }
 
 impl Algo {
@@ -29,6 +30,7 @@ impl Algo {
             Algo::Shell => "ShellSort",
             Algo::Insertion => "InsertionSort",
             Algo::Cocktail => "CocktailShaker",
+            Algo::SmpMerge => "SMP-MergeSort",
         }
     }
 
@@ -39,7 +41,8 @@ impl Algo {
             Algo::Heap => Algo::Shell,
             Algo::Shell => Algo::Insertion,
             Algo::Insertion => Algo::Cocktail,
-            Algo::Cocktail => Algo::Quick,
+            Algo::Cocktail => Algo::SmpMerge,
+            Algo::SmpMerge => Algo::Quick,
         }
     }
 }
@@ -178,6 +181,7 @@ fn record_sort(algo: Algo, initial: &[u32]) -> Vec<StepOp> {
         Algo::Shell => rec_shellsort(&mut a, &mut ops),
         Algo::Insertion => rec_insertion(&mut a, &mut ops),
         Algo::Cocktail => rec_cocktail(&mut a, &mut ops),
+        Algo::SmpMerge => rec_smp_mergesort(&mut a, &mut ops),
     }
     ops
 }
@@ -214,6 +218,143 @@ fn rec_quicksort(a: &mut [u32], ops: &mut Vec<StepOp>) {
         if i + 1 < hi {
             stack.push((i + 1, hi));
         }
+    }
+}
+
+fn rec_mergesort_range(a: &mut [u32], base_off: usize, ops: &mut Vec<StepOp>) {
+    let n = a.len();
+    if n <= 1 {
+        return;
+    }
+    let mut buf = vec![0u32; n];
+    let mut width = 1usize;
+    while width < n {
+        let mut left = 0usize;
+        while left < n {
+            let mid = (left + width).min(n);
+            let right = (left + width * 2).min(n);
+            let mut i = left;
+            let mut j = mid;
+            let mut k = left;
+            while i < mid && j < right {
+                ops.push(StepOp::Compare(base_off + i, base_off + j));
+                if a[i] <= a[j] {
+                    buf[k] = a[i];
+                    i += 1;
+                } else {
+                    buf[k] = a[j];
+                    j += 1;
+                }
+                k += 1;
+            }
+            while i < mid {
+                buf[k] = a[i];
+                i += 1;
+                k += 1;
+            }
+            while j < right {
+                buf[k] = a[j];
+                j += 1;
+                k += 1;
+            }
+            for idx in left..right {
+                a[idx] = buf[idx];
+                ops.push(StepOp::Write(base_off + idx, buf[idx]));
+            }
+            left += width * 2;
+        }
+        width *= 2;
+    }
+}
+
+/// True multi-core SMP Parallel MergeSort: partitions the array across all online CPU cores,
+/// sorts each partition in parallel via `smp::parallel_for`, interleaves ops for simultaneous
+/// multi-core visualization, and finishes with pairwise merges.
+fn rec_smp_mergesort(a: &mut [u32], ops: &mut Vec<StepOp>) {
+    let n = a.len();
+    let k = crate::smp::online_cpus().clamp(1, 8);
+    if k <= 1 || n < k * 4 {
+        rec_mergesort(a, ops);
+        return;
+    }
+
+    let mut ranges: Vec<(usize, usize)> = Vec::with_capacity(k);
+    for c in 0..k {
+        let s = (c * n) / k;
+        let e = ((c + 1) * n) / k;
+        ranges.push((s, e));
+    }
+
+    let mut per_core_ops: Vec<Vec<StepOp>> = (0..k).map(|_| Vec::new()).collect();
+    let arr_ptr = a.as_mut_ptr() as usize;
+    let ops_ptr = per_core_ops.as_mut_ptr() as usize;
+
+    crate::smp::parallel_for(k, |c0, c1| {
+        for c in c0..c1 {
+            let (s, e) = ranges[c];
+            let slice = unsafe { core::slice::from_raw_parts_mut((arr_ptr as *mut u32).add(s), e - s) };
+            let local_ops = unsafe { &mut *(ops_ptr as *mut Vec<StepOp>).add(c) };
+            rec_mergesort_range(slice, s, local_ops);
+        }
+    });
+
+    // Interleave all K cores' ops round-robin so you see all cores sorting simultaneously!
+    let max_len = per_core_ops.iter().map(|v| v.len()).max().unwrap_or(0);
+    ops.reserve(per_core_ops.iter().map(|v| v.len()).sum::<usize>() + n * 4);
+    for step in 0..max_len {
+        for core_ops in &per_core_ops {
+            if step < core_ops.len() {
+                ops.push(core_ops[step]);
+            }
+        }
+    }
+
+    // Final merge of the K sorted partitions
+    let mut buf = vec![0u32; n];
+    let mut cur_ranges = ranges;
+    while cur_ranges.len() > 1 {
+        let mut next_ranges = Vec::new();
+        let mut idx = 0usize;
+        while idx < cur_ranges.len() {
+            if idx + 1 < cur_ranges.len() {
+                let (l0, r0) = cur_ranges[idx];
+                let (l1, r1) = cur_ranges[idx + 1];
+                let mut i = l0;
+                let mut j = l1;
+                let mut out = l0;
+                while i < r0 && j < r1 {
+                    ops.push(StepOp::Compare(i, j));
+                    if a[i] <= a[j] {
+                        buf[out] = a[i];
+                        i += 1;
+                    } else {
+                        buf[out] = a[j];
+                        j += 1;
+                    }
+                    out += 1;
+                }
+                while i < r0 {
+                    buf[out] = a[i];
+                    i += 1;
+                    out += 1;
+                }
+                while j < r1 {
+                    buf[out] = a[j];
+                    j += 1;
+                    out += 1;
+                }
+                for p in l0..r1 {
+                    a[p] = buf[p];
+                    ops.push(StepOp::Write(p, buf[p]));
+                }
+                next_ranges.push((l0, r1));
+                idx += 2;
+            } else {
+                next_ranges.push(cur_ranges[idx]);
+                idx += 1;
+            }
+        }
+        cur_ranges = next_ranges;
     }
 }
 
@@ -601,6 +742,7 @@ pub fn handle_key(key: DecodedKey) {
         DecodedKey::Unicode('4') => set_algo(Algo::Shell),
         DecodedKey::Unicode('5') => set_algo(Algo::Insertion),
         DecodedKey::Unicode('6') => set_algo(Algo::Cocktail),
+        DecodedKey::Unicode('7') => set_algo(Algo::SmpMerge),
         DecodedKey::Unicode('m') | DecodedKey::Unicode('M') => {
             if let Some(st) = STATE.lock().as_mut() {
                 st.mode = match st.mode {
@@ -1130,7 +1272,7 @@ fn render() {
         f.fill_rect(0, by, fb_w, 1, 56, 66, 98);
         let snd = if st.sound_on { "ON" } else { "OFF" };
         let hints = format!(
-            "1-6/Tab:Algo  M:Mode(Bars/Slices/PixelSort)  Space:Pause  R:Shuffle  +/-:Speed  N:Size  A:Sound({})  Q/Esc:Quit",
+            "1-7/Tab:Algo  M:Mode(Bars/Slices/PixelSort)  Space:Pause  R:Shuffle  +/-:Speed  N:Size  A:Sound({})  Q/Esc:Quit",
             snd
         );
         f.draw_str_8x8(pad, by + 8, &hints, 165, 178, 215, 1);

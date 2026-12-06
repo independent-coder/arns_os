@@ -157,6 +157,10 @@ pub fn init(
 
 /// Configure IA32_PAT (MSR 0x277) entry 1 (PAT=0, PCD=0, PWT=1) to Write-Combining (0x01).
 /// Leaves entry 0 (WB), entry 2 (UC-), and entry 3 (UC) untouched.
+pub fn configure_pat_wc_current_cpu() {
+    configure_pat_wc();
+}
+
 fn configure_pat_wc() {
     let cpuid = core::arch::x86_64::__cpuid(1);
     // Bit 16 of EDX indicates PAT support
@@ -287,4 +291,32 @@ pub fn map_mmio(phys_addr: u64, size: usize) -> Option<*mut u8> {
     }
 
     Some((virt_base + page_offset) as *mut u8)
+}
+
+/// Identity-map a single 4 KiB physical page (`virt == phys`) as PRESENT | WRITABLE (executable),
+/// used for the x86_64 SMP AP 16->32->64-bit startup trampoline at `0x8000`.
+pub fn identity_map_4k(phys_addr: u64) -> bool {
+    let mut guard = MEM.lock();
+    let Some(st) = guard.as_mut() else {
+        return false;
+    };
+    let p = phys_addr & !0xFFF;
+    let page = Page::<Size4KiB>::containing_address(VirtAddr::new(p));
+    let frame = PhysFrame::<Size4KiB>::containing_address(PhysAddr::new(p));
+    let flags = PageTableFlags::PRESENT | PageTableFlags::WRITABLE;
+    unsafe {
+        match st.mapper.map_to(page, frame, flags, &mut st.frame_alloc) {
+            Ok(flusher) => {
+                flusher.flush();
+                true
+            }
+            Err(x86_64::structures::paging::mapper::MapToError::PageAlreadyMapped(_)) => {
+                if let Ok(flusher) = st.mapper.update_flags(page, flags) {
+                    flusher.flush();
+                }
+                true
+            }
+            Err(_) => false,
+        }
+    }
 }

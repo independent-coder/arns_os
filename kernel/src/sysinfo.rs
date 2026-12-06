@@ -173,4 +173,50 @@ pub fn run_bench() {
         f64_cycles,
         f64_cycles / F64_ITERS
     );
+
+    // 6. SMP Multi-Core Benchmark (1 core vs N online cores)
+    let n_cpus = crate::smp::online_cpus();
+    const SMP_LIMIT: usize = 80_000;
+    let count_primes_range = |start: usize, end: usize| -> u64 {
+        let mut c = 0u64;
+        for n in start.max(2)..end {
+            let mut prime = true;
+            let mut d = 2usize;
+            while d * d <= n {
+                if n % d == 0 {
+                    prime = false;
+                    break;
+                }
+                d += 1;
+            }
+            if prime {
+                c += 1;
+            }
+        }
+        c
+    };
+
+    let t0 = rdtsc();
+    let p1 = black_box(count_primes_range(2, SMP_LIMIT));
+    let cyc_1 = rdtsc().wrapping_sub(t0).max(1);
+
+    let total_mt = core::sync::atomic::AtomicU64::new(0);
+    let t0 = rdtsc();
+    crate::smp::parallel_for(SMP_LIMIT, |s, e| {
+        let local = count_primes_range(s, e);
+        total_mt.fetch_add(local, core::sync::atomic::Ordering::Relaxed);
+    });
+    let cyc_n = rdtsc().wrapping_sub(t0).max(1);
+    let pn = total_mt.load(core::sync::atomic::Ordering::Relaxed);
+    let speedup_x10 = (cyc_1 * 10) / cyc_n;
+    println!(
+        "  [SMP]  1 CPU vs {} CPUs : {:10} vs {:10} cycles ({}.{}x speedup, {}=={} primes)",
+        n_cpus,
+        cyc_1,
+        cyc_n,
+        speedup_x10 / 10,
+        speedup_x10 % 10,
+        p1,
+        pn
+    );
 }

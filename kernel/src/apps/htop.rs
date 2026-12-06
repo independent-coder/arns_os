@@ -524,7 +524,14 @@ fn render() {
         // Top Header Bar
         f.fill_rect(0, 0, fb_w, top_h, 22, 26, 42);
         f.fill_rect(0, top_h - 1, fb_w, 1, 122, 162, 247);
-        let title = format!("ArnsTop v{} (htop) | {}", env!("CARGO_PKG_VERSION"), st.cpu_brand);
+        let n_cpus = crate::smp::online_cpus();
+        let title = format!(
+            "ArnsTop v{} (htop) | {} ({} CPU{})",
+            env!("CARGO_PKG_VERSION"),
+            st.cpu_brand,
+            n_cpus,
+            if n_cpus > 1 { "s" } else { "" }
+        );
         let max_t = (fb_w.saturating_sub(260)) / 8;
         let title_trim = if title.len() > max_t { &title[..max_t] } else { title.as_str() };
         f.draw_str_8x8(pad, 10, title_trim, 125, 207, 255, 1);
@@ -560,10 +567,23 @@ fn render() {
         let bar_x = left_x + 48;
         let bar_w = half_w.saturating_sub(60);
 
-        // CPU meter + sparkline
+        // CPU meter + per-core SMP breakdown + sparkline
         f.draw_str_8x8(left_x + 10, panel_y + 12, "CPU", 125, 207, 255, 1);
         draw_meter_bar(f, bar_x, panel_y + 9, bar_w, 14, cpu_pm, cr, cg, cb);
         let cpu_lbl = format!("{:>4}.{}%", cpu_pm / 10, cpu_pm % 10);
+        if n_cpus > 1 {
+            let mut per_cpu = String::new();
+            for ci in 0..n_cpus.min(8) {
+                if ci > 0 {
+                    per_cpu.push(' ');
+                }
+                let pm = crate::smp::cpu_load_permille(ci);
+                per_cpu.push_str(&format!("C{}:{}%", ci, pm / 10));
+            }
+            let max_c = bar_w.saturating_sub(cpu_lbl.len() * 8 + 16) / 8;
+            let trimmed = if per_cpu.len() > max_c { &per_cpu[..max_c] } else { per_cpu.as_str() };
+            f.draw_str_8x8(bar_x + 6, panel_y + 12, trimmed, 210, 228, 255, 1);
+        }
         f.draw_str_8x8(bar_x + bar_w.saturating_sub(cpu_lbl.len() * 8 + 4), panel_y + 12, &cpu_lbl, 235, 240, 255, 1);
 
         draw_sparkline(f, bar_x, panel_y + 28, bar_w, 28, &st.cpu_hist, cr, cg, cb);

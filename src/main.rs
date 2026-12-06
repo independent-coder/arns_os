@@ -4,7 +4,7 @@ use std::path::Path;
 use std::process::Command;
 
 const DISK_IMG: &str = "arns_disk.img";
-const DISK_SIZE: u64 = 2 * 1024 * 1024 * 1024; // 2 GiB persistent ArnsFS disk
+const DISK_SIZE: u64 = 5 * 1024 * 1024 * 1024; // 5 GiB persistent ArnsFS disk
 const FAT32_IMG: &str = "fat32_disk.img";
 const FAT32_SECTORS: u32 = 131_072; // 64 MiB persistent FAT32 test disk
 
@@ -147,7 +147,8 @@ fn main() {
         .arg("-drive")
         .arg(format!("id=fatdisk,file={},format=raw,if=none", FAT32_IMG))
         .args([
-            "-m", "2G",
+            "-m", "4G",
+            "-smp", "4",
             "-nic", "user,model=e1000,hostfwd=tcp::8080-:80,hostfwd=tcp::2121-:21,hostfwd=tcp::2122-:2122,hostfwd=tcp::2222-:22",
             "-device", "ide-hd,drive=arnsdisk,bus=ahci.0",
             "-device", "usb-ehci,id=ehci",

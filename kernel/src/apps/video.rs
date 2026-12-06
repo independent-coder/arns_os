@@ -73,6 +73,7 @@ struct VideoState {
     prev_mouse_left: bool,
     // Stats
     frames_rendered: u64,
+    frames_decoded: u64,
     frames_dropped: u64,
     total_decode_cycles: u64,
     fps_win_tick: u64,
@@ -1851,6 +1852,7 @@ fn start_internal(display_name: &str, fat_path: Option<&str>) {
         dirty: true,
         prev_mouse_left: false,
         frames_rendered: 0,
+        frames_decoded: 0,
         frames_dropped: 0,
         total_decode_cycles: 0,
         fps_win_tick: interrupts::ticks(),
@@ -2062,30 +2064,36 @@ pub fn update() {
         if st.last_decoded != Some(st.cur_frame) {
             let t0 = unsafe { core::arch::x86_64::_rdtsc() };
             let mut decoded_ok = false;
+            let mut decoded_in_step = 0u64;
             if st.codec == VideoCodec::Mpeg1 {
                 let prev = st.last_decoded.unwrap_or(0);
                 let steps = st.cur_frame.saturating_sub(prev).clamp(1, 6);
                 for _ in 0..steps {
                     if decode_next_mpeg1_frame(st) {
                         decoded_ok = true;
+                        decoded_in_step += 1;
                     } else {
                         break;
                     }
+                    ac97::poll();
                 }
             } else if st.codec == VideoCodec::H264 {
                 let prev = st.last_decoded.unwrap_or(0);
                 if st.cur_frame < prev || st.cur_frame.saturating_sub(prev) > 12 {
                     seek_h264_to_frame(st, st.cur_frame);
                     decoded_ok = st.last_yuv.is_some();
+                    decoded_in_step = 1;
                 } else {
-                    let steps = st.cur_frame.saturating_sub(prev).clamp(1, 6);
+                    let steps = st.cur_frame.saturating_sub(prev).clamp(1, 3);
                     let mut final_f = None;
                     for _ in 0..steps {
                         if let Some(f) = pop_next_h264_yuv(st) {
                             final_f = Some(f);
+                            decoded_in_step += 1;
                         } else {
                             break;
                         }
+                        ac97::poll();
                     }
                     if let Some(f) = final_f {
                         st.last_w = f.width;
@@ -2100,6 +2108,7 @@ pub fn update() {
                     st.last_h = h;
                     st.last_rgb = rgb;
                     decoded_ok = true;
+                    decoded_in_step = 1;
                 }
             }
             if decoded_ok {
@@ -2107,6 +2116,7 @@ pub fn update() {
                 st.total_decode_cycles = st.total_decode_cycles.saturating_add(t1.wrapping_sub(t0));
                 st.last_decoded = Some(st.cur_frame);
                 st.frames_rendered += 1;
+                st.frames_decoded += decoded_in_step.max(1);
                 st.fps_win_frames += 1;
                 let now = interrupts::ticks();
                 if now.wrapping_sub(st.fps_win_tick) >= interrupts::TIMER_HZ {
@@ -2182,29 +2192,33 @@ fn render() {
 
                 if is_u32 {
                     if let Some(buf) = f.backbuffer_u32_mut() {
-                        for dy in 0..draw_h {
-                            let sy = ((dy * ih) / draw_h).min(ih - 1);
-                            let y_row = sy * iw;
-                            let c_row = (sy >> 1) * cw;
-                            let row_dst = (oy + dy) * stride + ox;
-                            let dst = &mut buf[row_dst..row_dst + draw_w];
-                            for dx in 0..draw_w {
-                                let sx = x_lut[dx];
-                                let yv = y_data[y_row + sx] as i32 - 16;
-                                let cx = sx >> 1;
-                                let cb = u_data[c_row + cx] as i32 - 128;
-                                let cr = v_data[c_row + cx] as i32 - 128;
-                                let c298 = 298 * yv + 128;
-                                let r = ((c298 + 409 * cr) >> 8).clamp(0, 255) as u32;
-                                let g = ((c298 - 100 * cb - 208 * cr) >> 8).clamp(0, 255) as u32;
-                                let b = ((c298 + 516 * cb) >> 8).clamp(0, 255) as u32;
-                                dst[dx] = if is_rgb_order {
-                                    r | (g << 8) | (b << 16)
-                                } else {
-                                    b | (g << 8) | (r << 16)
-                                };
+                        let buf_ptr = buf.as_mut_ptr() as usize;
+                        crate::smp::parallel_for(draw_h, |y0, y1| {
+                            let base_ptr = buf_ptr as *mut u32;
+                            for dy in y0..y1 {
+                                let sy = ((dy * ih) / draw_h).min(ih - 1);
+                                let y_row = sy * iw;
+                                let c_row = (sy >> 1) * cw;
+                                let row_dst = (oy + dy) * stride + ox;
+                                let dst = unsafe { core::slice::from_raw_parts_mut(base_ptr.add(row_dst), draw_w) };
+                                for dx in 0..draw_w {
+                                    let sx = x_lut[dx];
+                                    let yv = y_data[y_row + sx] as i32 - 16;
+                                    let cx = sx >> 1;
+                                    let cb = u_data[c_row + cx] as i32 - 128;
+                                    let cr = v_data[c_row + cx] as i32 - 128;
+                                    let c298 = 298 * yv + 128;
+                                    let r = ((c298 + 409 * cr) >> 8).clamp(0, 255) as u32;
+                                    let g = ((c298 - 100 * cb - 208 * cr) >> 8).clamp(0, 255) as u32;
+                                    let b = ((c298 + 516 * cb) >> 8).clamp(0, 255) as u32;
+                                    dst[dx] = if is_rgb_order {
+                                        r | (g << 8) | (b << 16)
+                                    } else {
+                                        b | (g << 8) | (r << 16)
+                                    };
+                                }
                             }
-                        }
+                        });
                     }
                 } else {
                     for dy in 0..draw_h {
@@ -2381,8 +2395,8 @@ fn render() {
             };
             let vid_bytes = st.raw.len().saturating_sub(aud_bytes);
             let vid_kbps = ((vid_bytes as u64) * 8) / (total_secs * 1000).max(1);
-            let avg_dec_us = if st.frames_rendered > 0 {
-                let avg_cyc = st.total_decode_cycles / st.frames_rendered;
+            let avg_dec_us = if st.frames_decoded > 0 {
+                let avg_cyc = st.total_decode_cycles / st.frames_decoded;
                 (avg_cyc * 1000) / interrupts::tsc_per_ms()
             } else {
                 0

@@ -8,7 +8,7 @@ use spin::Mutex;
 use crate::{ahci, ata};
 
 const MAGIC: &[u8; 8] = b"ARNSFS01";
-pub const MAX_DISK_BYTES: usize = 2 * 1024 * 1024 * 1024; // 2 GiB
+pub const MAX_DISK_BYTES: usize = 5 * 1024 * 1024 * 1024; // 5 GiB
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum DiskBackend {
@@ -27,6 +27,11 @@ enum FileBacking {
     },
     /// Created or modified in RAM; flushed to disk on `sync`/`autosave`.
     InRam(Vec<u8>),
+    /// Large multi-chunk upload in RAM (zero-copy from FTP `STOR`); streamed chunk-by-chunk to disk on `sync`.
+    InRamChunks {
+        chunks: Vec<Vec<u8>>,
+        len: usize,
+    },
 }
 
 impl FileBacking {
@@ -35,6 +40,7 @@ impl FileBacking {
         match self {
             FileBacking::OnDisk { len, .. } => *len,
             FileBacking::InRam(v) => v.len(),
+            FileBacking::InRamChunks { len, .. } => *len,
         }
     }
 }
@@ -169,7 +175,12 @@ fn load_from_disk(fs: &mut BTreeMap<String, FileBacking>) -> bool {
 
     *BACKEND.lock() = backend;
 
-    let total_len = u32::from_le_bytes([sec0[8], sec0[9], sec0[10], sec0[11]]) as u64;
+    let raw_total = u32::from_le_bytes([sec0[8], sec0[9], sec0[10], sec0[11]]);
+    let total_len: u64 = if raw_total == u32::MAX {
+        MAX_DISK_BYTES as u64
+    } else {
+        raw_total as u64
+    };
     let file_count = u32::from_le_bytes([sec0[12], sec0[13], sec0[14], sec0[15]]) as usize;
 
     if file_count == 0 || total_len < 16 || total_len > MAX_DISK_BYTES as u64 {
@@ -361,7 +372,7 @@ fn save_to_disk_locked(fs: &mut BTreeMap<String, FileBacking>) -> bool {
                 len,
                 disk_name_matches,
             } => on_disk.push((k.clone(), *entry_offset, *data_offset, *len, *disk_name_matches)),
-            FileBacking::InRam(_) => in_ram.push(k.clone()),
+            FileBacking::InRam(_) | FileBacking::InRamChunks { .. } => in_ram.push(k.clone()),
         }
     }
     on_disk.sort_by_key(|e| e.1);
@@ -446,12 +457,13 @@ fn save_to_disk_locked(fs: &mut BTreeMap<String, FileBacking>) -> bool {
 
         // New / modified InRam entries
         for name in &in_ram {
-            let Some(FileBacking::InRam(data)) = fs.get(name) else {
-                continue;
+            let entry = match fs.get(name) {
+                Some(e) => e,
+                None => continue,
             };
             let nb = name.as_bytes();
             let nlen = nb.len().min(u16::MAX as usize);
-            let data_len = data.len();
+            let data_len = entry.len();
             let entry_len = (2 + nlen + 4 + data_len) as u64;
             if cursor + entry_len > MAX_DISK_BYTES as u64 {
                 break;
@@ -461,9 +473,23 @@ fn save_to_disk_locked(fs: &mut BTreeMap<String, FileBacking>) -> bool {
             if !writer.write_bytes(&(nlen as u16).to_le_bytes())
                 || !writer.write_bytes(&nb[..nlen])
                 || !writer.write_bytes(&(data_len as u32).to_le_bytes())
-                || !writer.write_bytes(data)
             {
                 return false;
+            }
+            match entry {
+                FileBacking::InRam(data) => {
+                    if !writer.write_bytes(data) {
+                        return false;
+                    }
+                }
+                FileBacking::InRamChunks { chunks, .. } => {
+                    for ch in chunks {
+                        if !writer.write_bytes(ch) {
+                            return false;
+                        }
+                    }
+                }
+                FileBacking::OnDisk { .. } => continue,
             }
             updated_entries.push((name.clone(), new_entry_off, new_data_off, data_len));
             cursor += entry_len;
@@ -481,7 +507,8 @@ fn save_to_disk_locked(fs: &mut BTreeMap<String, FileBacking>) -> bool {
         return false;
     }
     sec0[0..8].copy_from_slice(MAGIC);
-    sec0[8..12].copy_from_slice(&(cursor as u32).to_le_bytes());
+    let hdr_total = if cursor >= u32::MAX as u64 { u32::MAX } else { cursor as u32 };
+    sec0[8..12].copy_from_slice(&hdr_total.to_le_bytes());
     sec0[12..16].copy_from_slice(&file_count.to_le_bytes());
     if !write_sec(backend, 0, &sec0) {
         return false;
@@ -715,6 +742,13 @@ pub fn read(name: &str) -> Option<Vec<u8>> {
         let fs = FS.lock();
         match fs.get(name)? {
             FileBacking::InRam(v) => return Some(v.clone()),
+            FileBacking::InRamChunks { chunks, len } => {
+                let mut out = Vec::with_capacity(*len);
+                for ch in chunks {
+                    out.extend_from_slice(ch);
+                }
+                return Some(out);
+            }
             FileBacking::OnDisk { data_offset, len, .. } => Some((*data_offset, *len)),
         }
     };
@@ -782,6 +816,13 @@ pub fn remove_many(names: &[String]) -> usize {
 pub fn write_nosync(name: &str, data: Vec<u8>) {
     let mut fs = FS.lock();
     fs.insert(name.to_string(), FileBacking::InRam(data));
+    mark_dirty();
+}
+
+/// Zero-copy chunked insert for huge FTP uploads (avoids doubling RAM at end of transfer!).
+pub fn write_chunks_nosync(name: &str, chunks: Vec<Vec<u8>>, total_len: usize) {
+    let mut fs = FS.lock();
+    fs.insert(name.to_string(), FileBacking::InRamChunks { chunks, len: total_len });
     mark_dirty();
 }
 

@@ -16,6 +16,7 @@ mod sched;
 mod script;
 mod services;
 mod shell;
+mod smp;
 mod sysinfo;
 mod vga_buffer;
 
@@ -147,6 +148,7 @@ entry_point!(kernel_main, config = &BOOTLOADER_CONFIG);
 
 fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
     enable_fpu_sse();
+    let rsdp_addr = boot_info.rsdp_addr.into_option();
     let phys_offset = boot_info.physical_memory_offset.into_option();
     let (dyn_heap, total_phys) = memory::select_dynamic_heap(phys_offset, &boot_info.memory_regions);
     let reserved_range = dyn_heap.map(|(phys, _, size)| (phys, phys + size as u64));
@@ -174,7 +176,9 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
     // Show boot animation IMMEDIATELY (zero dead delay after bootloader!)
     boot_splash_anim();
 
-    draw_boot_progress(15, "Initializing AHCI SATA DMA...");
+    draw_boot_progress(10, "Waking SMP CPU cores (ACPI MADT / LAPIC)...");
+    smp::init(rsdp_addr);
+    draw_boot_progress(18, "Initializing AHCI SATA DMA...");
     ahci::init();
     draw_boot_progress(30, "Initializing Audio (HDA / AC'97)...");
     ac97::init();
@@ -200,7 +204,13 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
     print_splash();
     vga_buffer::set_color(Color::White, Color::Black);
     let (fb_w, fb_h) = fb::dimensions();
-    println!("Welcome to ArnsOS v{} (x86_64 Rust Kernel | HD {}x{})", env!("CARGO_PKG_VERSION"), fb_w, fb_h);
+    println!(
+        "Welcome to ArnsOS v{} (x86_64 Rust Kernel | {} CPU core(s) | HD {}x{})",
+        env!("CARGO_PKG_VERSION"),
+        smp::online_cpus(),
+        fb_w,
+        fb_h
+    );
     if ftpd_ok || autosave_ok {
         println!(
             "Services: {} {}",
@@ -240,6 +250,7 @@ pub fn hlt_loop() -> ! {
                 let permille = busy_cycles.saturating_mul(1000) / total_cycles;
                 interrupts::set_cpu_load_permille(permille);
                 interrupts::set_tsc_per_ms((total_cycles / 250).max(1));
+                smp::sample_ap_loads(t1);
                 win_start_tick = now;
                 win_start_tsc = t1;
                 idle_cycles = 0;

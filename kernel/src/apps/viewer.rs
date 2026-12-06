@@ -1532,48 +1532,65 @@ fn render(f: &mut Framebuffer, st: &mut ViewerState, fb_w: usize, fb_h: usize) {
     let use_aa = downscale && !st.dragging;
     let is_u32 = f.is_u32_fb();
     let stride = f.stride();
+    let is_rgb_order = f.pack_rgb(1, 0, 0) == 1;
 
     if use_aa {
-        for dy in 0..draw_h {
-            let vy = vy0 + dy;
-            let sy0 = ((vy * ih) / virt_h).min(ih - 1);
-            let sy1 = (((vy + 1) * ih) / virt_h).max(sy0 + 1).min(ih);
-            let y_step = ((sy1 - sy0) / 2).max(1);
-            let py = oy + dy;
-
-            if fast_identity && is_u32 {
-                let row_dst = py * stride + ox;
-                for dx in 0..draw_w {
-                    let (sx0, sx1) = x_lut[dx];
-                    let x_step = ((sx1 - sx0) / 2).max(1);
-                    let mut r_sum = 0u32;
-                    let mut g_sum = 0u32;
-                    let mut b_sum = 0u32;
-                    let mut count = 0u32;
-                    let mut sy = sy0;
-                    while sy < sy1 {
-                        let row_off = sy * raw_w * 3;
-                        let mut sx = sx0;
-                        while sx < sx1 {
-                            let p = row_off + sx * 3;
-                            r_sum += rgb[p] as u32;
-                            g_sum += rgb[p + 1] as u32;
-                            b_sum += rgb[p + 2] as u32;
-                            count += 1;
-                            sx += x_step;
+        if is_u32 {
+            if let Some(buf) = f.backbuffer_u32_mut() {
+                let buf_ptr = buf.as_mut_ptr() as usize;
+                crate::smp::parallel_for(draw_h, |y0, y1| {
+                    let base_ptr = buf_ptr as *mut u32;
+                    for dy in y0..y1 {
+                        let vy = vy0 + dy;
+                        let sy0 = ((vy * ih) / virt_h).min(ih - 1);
+                        let sy1 = (((vy + 1) * ih) / virt_h).max(sy0 + 1).min(ih);
+                        let y_step = ((sy1 - sy0) / 2).max(1);
+                        let row_dst = (oy + dy) * stride + ox;
+                        let dst = unsafe { core::slice::from_raw_parts_mut(base_ptr.add(row_dst), draw_w) };
+                        for dx in 0..draw_w {
+                            let (sx0, sx1) = x_lut[dx];
+                            let x_step = ((sx1 - sx0) / 2).max(1);
+                            let mut r_sum = 0u32;
+                            let mut g_sum = 0u32;
+                            let mut b_sum = 0u32;
+                            let mut count = 0u32;
+                            let mut sy = sy0;
+                            while sy < sy1 {
+                                let mut sx = sx0;
+                                while sx < sx1 {
+                                    let (rx, ry) = if fast_identity {
+                                        (sx, sy)
+                                    } else {
+                                        map_rot_flip(sx, sy, iw, ih, rot, flip)
+                                    };
+                                    let p = (ry * raw_w + rx) * 3;
+                                    r_sum += rgb[p] as u32;
+                                    g_sum += rgb[p + 1] as u32;
+                                    b_sum += rgb[p + 2] as u32;
+                                    count += 1;
+                                    sx += x_step;
+                                }
+                                sy += y_step;
+                            }
+                            let r = r_sum / count;
+                            let g = g_sum / count;
+                            let b = b_sum / count;
+                            dst[dx] = if is_rgb_order {
+                                r | (g << 8) | (b << 16)
+                            } else {
+                                b | (g << 8) | (r << 16)
+                            };
                         }
-                        sy += y_step;
                     }
-                    let px_u32 = f.pack_rgb(
-                        (r_sum / count) as u8,
-                        (g_sum / count) as u8,
-                        (b_sum / count) as u8,
-                    );
-                    if let Some(buf) = f.backbuffer_u32_mut() {
-                        buf[row_dst + dx] = px_u32;
-                    }
-                }
-            } else {
+                });
+            }
+        } else {
+            for dy in 0..draw_h {
+                let vy = vy0 + dy;
+                let sy0 = ((vy * ih) / virt_h).min(ih - 1);
+                let sy1 = (((vy + 1) * ih) / virt_h).max(sy0 + 1).min(ih);
+                let y_step = ((sy1 - sy0) / 2).max(1);
+                let py = oy + dy;
                 for dx in 0..draw_w {
                     let (sx0, sx1) = x_lut[dx];
                     let x_step = ((sx1 - sx0) / 2).max(1);
@@ -1609,34 +1626,60 @@ fn render(f: &mut Framebuffer, st: &mut ViewerState, fb_w: usize, fb_h: usize) {
                 }
             }
         }
+    } else if is_u32 {
+        if let Some(buf) = f.backbuffer_u32_mut() {
+            let buf_ptr = buf.as_mut_ptr() as usize;
+            crate::smp::parallel_for(draw_h, |y0, y1| {
+                let base_ptr = buf_ptr as *mut u32;
+                for dy in y0..y1 {
+                    let vy = vy0 + dy;
+                    let sy = ((vy * ih) / virt_h).min(ih - 1);
+                    let row_dst = (oy + dy) * stride + ox;
+                    let dst = unsafe { core::slice::from_raw_parts_mut(base_ptr.add(row_dst), draw_w) };
+                    if fast_identity {
+                        let row_off = sy * raw_w * 3;
+                        for dx in 0..draw_w {
+                            let p = row_off + x_lut[dx].0 * 3;
+                            let r = rgb[p] as u32;
+                            let g = rgb[p + 1] as u32;
+                            let b = rgb[p + 2] as u32;
+                            dst[dx] = if is_rgb_order {
+                                r | (g << 8) | (b << 16)
+                            } else {
+                                b | (g << 8) | (r << 16)
+                            };
+                        }
+                    } else {
+                        for dx in 0..draw_w {
+                            let (rx, ry) = map_rot_flip(x_lut[dx].0, sy, iw, ih, rot, flip);
+                            let p = (ry * raw_w + rx) * 3;
+                            let r = rgb[p] as u32;
+                            let g = rgb[p + 1] as u32;
+                            let b = rgb[p + 2] as u32;
+                            dst[dx] = if is_rgb_order {
+                                r | (g << 8) | (b << 16)
+                            } else {
+                                b | (g << 8) | (r << 16)
+                            };
+                        }
+                    }
+                }
+            });
+        }
     } else {
-        // Fast nearest-neighbor when zoomed in past 1:1 native pixel resolution
         for dy in 0..draw_h {
             let vy = vy0 + dy;
             let sy = ((vy * ih) / virt_h).min(ih - 1);
             let py = oy + dy;
-            if fast_identity && is_u32 {
-                let row_off = sy * raw_w * 3;
-                let row_dst = py * stride + ox;
-                for dx in 0..draw_w {
-                    let sx = x_lut[dx].0;
-                    let p = row_off + sx * 3;
-                    let px_u32 = f.pack_rgb(rgb[p], rgb[p + 1], rgb[p + 2]);
-                    if let Some(buf) = f.backbuffer_u32_mut() {
-                        buf[row_dst + dx] = px_u32;
-                    }
-                }
-            } else {
-                for dx in 0..draw_w {
-                    let sx = x_lut[dx].0;
-                    let (rx, ry) = if fast_identity {
-                        (sx, sy)
-                    } else {
-                        map_rot_flip(sx, sy, iw, ih, rot, flip)
-                    };
-                    let p = (ry * raw_w + rx) * 3;
-                    f.put_pixel(ox + dx, py, rgb[p], rgb[p + 1], rgb[p + 2]);
-                }
+            for dx in 0..draw_w {
+                let sx = x_lut[dx].0;
+                let (rx, ry) = if fast_identity {
+                    (sx, sy)
+                } else {
+                    map_rot_flip(sx, sy, iw, ih, rot, flip)
+                };
+                let p = (ry * raw_w + rx) * 3;
+                f.put_pixel(ox + dx, py, rgb[p], rgb[p + 1], rgb[p + 2]);
             }
         }
     }

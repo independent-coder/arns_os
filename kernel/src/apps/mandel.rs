@@ -338,77 +338,97 @@ impl MandelState {
 
         if !self.extreme {
             let step = 2usize;
+            let rows = (view_h + step - 1) / step;
+            let cols = (fb_w + step - 1) / step;
             let dy_per_px = self.scale / (view_h as i128);
             let dx_per_px = dy_per_px;
             let x_start = self.cx - dx_per_px * (fb_w as i128 / 2);
             let y_start = self.cy - dy_per_px * (view_h as i128 / 2);
 
-            let mut py = 0usize;
-            while py < view_h {
-                let c_im = y_start + dy_per_px * (py as i128);
-                let mut px = 0usize;
-                while px < fb_w {
-                    let c_re = x_start + dx_per_px * (px as i128);
-                    let mut z_re: i128 = 0;
-                    let mut z_im: i128 = 0;
-                    let mut iter: u32 = 0;
-
-                    while iter < max_it {
-                        let re2 = (z_re * z_re) >> SHIFT;
-                        let im2 = (z_im * z_im) >> SHIFT;
-                        if re2 + im2 > ESCAPE_R2 {
-                            break;
+            let mut iters = alloc::vec![0u32; rows * cols];
+            let iters_ptr = iters.as_mut_ptr() as usize;
+            crate::smp::parallel_for(rows, |r0, r1| {
+                let base = iters_ptr as *mut u32;
+                for row in r0..r1 {
+                    let py = row * step;
+                    let c_im = y_start + dy_per_px * (py as i128);
+                    let row_slice = unsafe { core::slice::from_raw_parts_mut(base.add(row * cols), cols) };
+                    for col in 0..cols {
+                        let px = col * step;
+                        let c_re = x_start + dx_per_px * (px as i128);
+                        let mut z_re: i128 = 0;
+                        let mut z_im: i128 = 0;
+                        let mut iter: u32 = 0;
+                        while iter < max_it {
+                            let re2 = (z_re * z_re) >> SHIFT;
+                            let im2 = (z_im * z_im) >> SHIFT;
+                            if re2 + im2 > ESCAPE_R2 {
+                                break;
+                            }
+                            let new_im = ((z_re * z_im) >> (SHIFT - 1)) + c_im;
+                            z_re = re2 - im2 + c_re;
+                            z_im = new_im;
+                            iter += 1;
                         }
-                        let new_im = ((z_re * z_im) >> (SHIFT - 1)) + c_im;
-                        z_re = re2 - im2 + c_re;
-                        z_im = new_im;
-                        iter += 1;
+                        row_slice[col] = iter;
                     }
-
-                    let (r, g, b) = self.color_for(iter);
-                    f.fill_rect(px, HUD_H + py, step, step, r, g, b);
-                    px += step;
                 }
-                py += step;
+            });
+            for row in 0..rows {
+                let py = row * step;
+                let base = row * cols;
+                for col in 0..cols {
+                    let (r, g, b) = self.color_for(iters[base + col]);
+                    f.fill_rect(col * step, HUD_H + py, step, step, r, g, b);
+                }
             }
         } else {
-            // Extreme 256-bit mode (4x4 blocks to keep deep zooms responsive)
+            // Extreme 256-bit mode (4x4 blocks, SMP multi-core parallel!)
             let step = 4usize;
+            let rows = (view_h + step - 1) / step;
+            let cols = (fb_w + step - 1) / step;
             let dpx = self.scale256.div_u64(view_h as u64);
             let dstep = dpx.mul_i64(step as i64);
             let x_start = self.cx256.sub(dpx.mul_i64((fb_w / 2) as i64));
             let y_start = self.cy256.sub(dpx.mul_i64((view_h / 2) as i64));
 
-            let mut c_im = y_start;
-            let mut py = 0usize;
-            while py < view_h {
-                let mut c_re = x_start;
-                let mut px = 0usize;
-                while px < fb_w {
-                    let mut z_re = F256::ZERO;
-                    let mut z_im = F256::ZERO;
-                    let mut iter: u32 = 0;
-
-                    while iter < max_it {
-                        let re2 = z_re.mul_q248(z_re);
-                        let im2 = z_im.mul_q248(z_im);
-                        let mag = re2.add(im2);
-                        if mag.limbs[3] > F256_ESCAPE_TOP {
-                            break;
+            let mut iters = alloc::vec![0u32; rows * cols];
+            let iters_ptr = iters.as_mut_ptr() as usize;
+            crate::smp::parallel_for(rows, |r0, r1| {
+                let base = iters_ptr as *mut u32;
+                let mut c_im = y_start.add(dstep.mul_i64(r0 as i64));
+                for row in r0..r1 {
+                    let mut c_re = x_start;
+                    let row_slice = unsafe { core::slice::from_raw_parts_mut(base.add(row * cols), cols) };
+                    for col in 0..cols {
+                        let mut z_re = F256::ZERO;
+                        let mut z_im = F256::ZERO;
+                        let mut iter: u32 = 0;
+                        while iter < max_it {
+                            let re2 = z_re.mul_q248(z_re);
+                            let im2 = z_im.mul_q248(z_im);
+                            let mag = re2.add(im2);
+                            if mag.limbs[3] > F256_ESCAPE_TOP {
+                                break;
+                            }
+                            let new_im = z_re.mul_q248(z_im).shl1().add(c_im);
+                            z_re = re2.sub(im2).add(c_re);
+                            z_im = new_im;
+                            iter += 1;
                         }
-                        let new_im = z_re.mul_q248(z_im).shl1().add(c_im);
-                        z_re = re2.sub(im2).add(c_re);
-                        z_im = new_im;
-                        iter += 1;
+                        row_slice[col] = iter;
+                        c_re = c_re.add(dstep);
                     }
-
-                    let (r, g, b) = self.color_for(iter);
-                    f.fill_rect(px, HUD_H + py, step, step, r, g, b);
-                    c_re = c_re.add(dstep);
-                    px += step;
+                    c_im = c_im.add(dstep);
                 }
-                c_im = c_im.add(dstep);
-                py += step;
+            });
+            for row in 0..rows {
+                let py = row * step;
+                let base = row * cols;
+                for col in 0..cols {
+                    let (r, g, b) = self.color_for(iters[base + col]);
+                    f.fill_rect(col * step, HUD_H + py, step, step, r, g, b);
+                }
             }
         }
     }

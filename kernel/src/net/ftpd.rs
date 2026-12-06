@@ -835,11 +835,11 @@ impl FtpdServer {
                         total_len,
                     } = core::mem::replace(&mut self.pending, PendingDataOp::None)
                     {
-                        let mut buf = Vec::with_capacity(total_len);
-                        for ch in chunks {
-                            buf.extend_from_slice(&ch);
-                        }
                         if in_fat {
+                            let mut buf = Vec::with_capacity(total_len);
+                            for ch in chunks {
+                                buf.extend_from_slice(&ch);
+                            }
                             if fat32::write_file(&path, &buf).is_ok() {
                                 if verbose {
                                     println!("  [FTP] Saved FAT32 '{}' ({})", path, crate::shell::fmt_size(buf.len() as u64));
@@ -849,12 +849,11 @@ impl FtpdServer {
                                 self.send_ctrl("451 Write failed.\r\n");
                             }
                         } else {
-                            // Zero-copy RAM insert (instant, <1ms!) so WinSCP never hits its 15s control timeout;
-                            // disk sync happens cleanly on QUIT or when ftpd stops.
-                            let sz = buf.len();
-                            ramfs::write_nosync(&path, buf);
+                            // True zero-copy chunked insert (0 extra RAM allocated even for 2+ GiB 4K videos!);
+                            // autosave/sync streams chunks directly to AHCI disk and frees all RAM immediately.
+                            ramfs::write_chunks_nosync(&path, chunks, total_len);
                             if verbose {
-                                println!("  [FTP] Saved '{}' ({})", path, crate::shell::fmt_size(sz as u64));
+                                println!("  [FTP] Saved '{}' ({})", path, crate::shell::fmt_size(total_len as u64));
                             }
                             self.send_ctrl("226 Transfer complete.\r\n");
                         }
