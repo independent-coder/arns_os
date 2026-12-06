@@ -1,4 +1,4 @@
-# ArnsOS v0.8.4
+# ArnsOS v0.8.5
 
 A freestanding 64-bit (`x86_64`) operating system written **100% in Rust**, booting on both **QEMU** and **real bare-metal hardware** via `bootloader 0.11` with a **100% native 32-bit HD double-buffered framebuffer**.
 
@@ -26,8 +26,12 @@ A freestanding 64-bit (`x86_64`) operating system written **100% in Rust**, boot
   - Dynamic command history (`ArrowUp`/`ArrowDown`, `history`), `Tab` auto-completion, `$VAR` environment variables (`set`, `unset`, `env`), and **`fetch`** (Neofetch-style system info)
   - **Persistent 2 GiB Lazy On-Demand Hierarchical ArnsFS 2.0 (`AHCI SATA DMA` / `ATA PIO`)**: mounts a 2 GiB disk in **< 5 ms using 0 MiB of RAM** (scans only file headers at boot, streams file payloads on demand via 448 KiB AHCI bursts, incremental prefix-skipping `sync` & 3s debounced `autosave`, full directory hierarchy `mkdir`/`cd`/`pwd`/`rmdir`/`mv`, glob/regex support, and Windows host CLI `arnsfs`)
   - **FAT32 Read/Write Filesystem & Intuitive VFS Navigation (`cd /usb`, `cd /fat`)** (`kernel/src/fs/fat32.rs`): full MBR/GPT + Long File Names (LFN) over USB 2.0 EHCI, AHCI SATA & ATA with **contiguous multi-sector bursts, FAT sector caching, and O(N) cluster allocation** (`cd`, `pwd`, `ls`, `cat`, `write`, `mkdir`, `rm`, `edit`, `view`, `play`, `Tab` autocomplete) + automatic 64 MiB `fat32_disk.img` on QEMU USB EHCI
-  - **ArnsZip (`.az`)**: custom LZ77+RLE lossless compression with CRC32 verification (`zip` / `unzip`)
-  - **ArnsScript (`run <file.as>`)**: built-in interpreted programming language with `f64` decimals & strings, `\n`/`\t` escapes, `input`, `rand(min, max)`, `if/else`, `for`, `while`, `fn/call`, `beep`, `sleep` — see [ARNSSCRIPT.md](ARNSSCRIPT.md)
+  - **ArnsMPEG (`arnsmpeg` / `ffmpeg`)**: universal `#![no_std]` media transcoder & archive suite (`arnsmpeg codecs` for full table):
+    - **Images (13 decode → 10 encode)**: pure-Rust encoders for **PNG** (adaptive Sub/Up/Paeth + zlib), **WebP Lossless (`VP8L`)**, **GIF89a** (256-col Floyd-Steinberg + LZW), **ICO**, **JPEG** (4:2:0 YCbCr AAN DCT + Annex K Huffman, `-q 1..100`), **QOI**, **IAZ1**, **BMP**, **TGA**, **PPM**, plus `-s WxH`, `-rot`, `-flip`, `-gray`, `-inv`
+    - **Audio (7 decode → 6 encode)**: pure-Rust encoders for **FLAC** (Mid-Side FIXED 0–4 + Rice), **QOA** (4-tap LMS ~5:1), **AAZ1** (4-bit IMA-ADPCM), **WAV**, **AIFF**, **Sun AU**, plus `-ss`, `-t`, `-ar`, `-ac`, `-vol`
+    - **Video (`.avi`)**: audio extraction (`-vn`), frame thumbnail (`-ss` → any image format), trim/mute/remux (`-ss`, `-t`, `-an`)
+    - **Archives & Compression**: pure-Rust `#![no_std]` **ZIP** (Store/Deflate + CRC32), **RAR4 & RAR5 extraction** (`.rar`), **Bzip2** (`.bz2`/`.tar.bz2`), **Zstd** (`.zst`/`.tar.zst`), **XZ / LZMA** (`.xz`/`.tar.xz`/`.lzma`), **Brotli** (`.br`), **LZ4** (`.lz4`), **Snappy** (`.sz`), **GZIP** (`.gz`/`.tar.gz`), **TAR** (`.tar`), and **ArnsZip** (`.az`) via `compcol 0.8.1` & `miniz_oxide 0.8`
+  - **ArnsScript 2.0 (`run <file.as> [args]`, `run -e "code"`, `arns` REPL)**: full built-in interpreted language with `num`/`str`/`bool`/`list`/`null`, `and`/`or`/`not`/`**`/`+=`, `elif`/`break`/`continue`/`for .. step`/`for x in arr`, recursive functions with parameters & `return`, 40+ math/string/list/file/shell builtins (`shell`, `exec`, ArnsFS + `/fat/...`), and a **60 FPS HD 2D Graphics + Mouse/Keyboard Game API** (`bounce.as`) — see [ARNSSCRIPT.md](ARNSSCRIPT.md)
   - **ArnsHex (`hex` / `hexdump <file>`)**: native HD 3-pane binary hex viewer (Offset | 16 Hex Bytes | ASCII + live `u8`/`i8`/`bin`/`u16 LE`/`u32 LE` inspector, `G` Goto, `F`/`N` ASCII & `0xHEX` search, mouse click & wheel, and `hex [-n N] <file> > out.txt` export on ArnsFS & FAT32/USB)
   - **ArnsEdit 2.0 (`edit <file>`)**: single-pass true-color HD code editor (Tokyo Night theme) with line numbers, scrollbar, mouse click-to-cursor & wheel scroll, multi-language syntax highlighting (`.as`, `.rs`, `.json`, `.html`), Undo (`F8`), Incremental Find (`F3`), Goto Line (`F4`), Duplicate/Delete Line (`F6`/`F7`), Auto-Indent, **`F5` Save & Run**, and full ArnsFS + FAT32/USB support
 
@@ -98,9 +102,9 @@ Flash the appropriate `.img` to a USB drive using **Rufus** (DD Image mode) or *
 | :--- | :--- |
 | **System** | `about`, `fetch`, `cpuid`, `lspci`, `lsblk`, `lsusb`, `service`, `net`, `dhcp`, `ping`, `nslookup`, `curl`, `httpget`, `browse`, `httpd`, `ftpd`, `sshd`, `speedtest`, `bench`, `mem`, `uptime`, `date`, `time`, `audio`, `play`, `aaz`, `beep`, `sound`, `mute`, `clear`, `splash`, `panic`, `reboot` |
 | **Shell & Math** | `help [cat]`, `echo`, `table`, `set`, `unset`, `env`, `history`, `color`, `scale <1\|1.5\|2>`, `calc`, `crunch`, `graph` |
-| **Files & Scripts** | `cd`, `pwd`, `mkdir`, `ls`, `df`, `fat32`, `grep`, `cat`, `touch`, `write`, `append`, `rm`, `mkfile`, `sync`, `zip`, `unzip`, `getexif`, `hex`, `edit`, `run` |
-| **GFX & WM** | `wm`, `sheet` / `excel`, `raster`, `browse`, `paint`, `view`, `mandel`, `matrix`, `fire`, `gfx`, `fps` |
-| **Games** | `sand`, `breakout`, `raycast`, `snake`, `piano` |
+| **Files & Scripts** | `cd`, `pwd`, `mkdir`, `ls`, `df`, `fat32`, `grep`, `cat`, `touch`, `write`, `append`, `rm`, `mkfile`, `sync`, `arnsmpeg` / `ffmpeg`, `zip`, `unzip`, `getexif`, `hex`, `edit`, `run`, `arns` |
+| **GFX & WM** | `wm`, `htop`, `video`, `sort`, `sheet` / `excel`, `raster`, `browse`, `paint`, `view`, `mandel`, `matrix`, `fire`, `gfx`, `fps` |
+| **Games** | `seigneurie`, `sand`, `breakout`, `raycast`, `snake`, `piano` |
 
 ---
 

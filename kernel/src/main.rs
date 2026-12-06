@@ -20,11 +20,11 @@ mod sysinfo;
 mod vga_buffer;
 
 pub use apps::{
-    breakout, browser, crunch, editor, exif, fire, gfx_demo, grapher, hex, htop, mandel, matrix, paint, piano, raster, raycast, sand,
+    arnsmpeg, breakout, browser, crunch, editor, exif, fire, gfx_demo, grapher, hex, htop, mandel, matrix, paint, piano, raster, raycast, sand,
     seigneurie, sheet, snake, sortviz, video, viewer, wm,
 };
 pub use drivers::{ac97, ahci, ata, e1000, fb, hda, mouse, pci, rtc, rtl8168, sound, usb};
-pub use fs::{arnsaaz, arnszip, fat32, ramfs};
+pub use fs::{archive, arnsaaz, arnszip, fat32, ramfs};
 pub use net::{ftpd, http, httpd, sshd};
 
 use core::panic::PanicInfo;

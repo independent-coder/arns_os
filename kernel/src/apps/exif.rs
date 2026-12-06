@@ -788,9 +788,9 @@ pub fn run(filename: &str) {
     println!("=== ArnsExif Inspector: '{}' ===", filename);
     vga_buffer::clear_color();
     println!(
-        "  File Size  : {} B ({} KiB) | CRC32: 0x{:08X}",
+        "  File Size  : {} ({} B) | CRC32: 0x{:08X}",
+        crate::shell::fmt_size(data.len() as u64),
         data.len(),
-        data.len() / 1024,
         crc
     );
     println!("  Container  : {}", fmt);
@@ -804,11 +804,11 @@ pub fn run(filename: &str) {
         let h = u16::from_le_bytes([data[6], data[7]]) as usize;
         let raw_size = w * h * 3;
         println!(
-            "  IAZ Header : {} x {} RGB888 (Uncompressed: {} B -> Compressed: {} B)",
+            "  IAZ Header : {} x {} RGB888 (Uncompressed: {} -> Compressed: {})",
             w,
             h,
-            raw_size,
-            data.len() - 8
+            crate::shell::fmt_size(raw_size as u64),
+            crate::shell::fmt_size((data.len() - 8) as u64)
         );
     } else if data.len() >= 14 && &data[0..4] == b"AAZ1" {
         let sr = u32::from_le_bytes([data[4], data[5], data[6], data[7]]);

@@ -842,7 +842,7 @@ impl FtpdServer {
                         if in_fat {
                             if fat32::write_file(&path, &buf).is_ok() {
                                 if verbose {
-                                    println!("  [FTP] Saved FAT32 '{}' ({} B)", path, buf.len());
+                                    println!("  [FTP] Saved FAT32 '{}' ({})", path, crate::shell::fmt_size(buf.len() as u64));
                                 }
                                 self.send_ctrl("226 Transfer complete.\r\n");
                             } else {
@@ -854,7 +854,7 @@ impl FtpdServer {
                             let sz = buf.len();
                             ramfs::write_nosync(&path, buf);
                             if verbose {
-                                println!("  [FTP] Saved '{}' ({} B)", path, sz);
+                                println!("  [FTP] Saved '{}' ({})", path, crate::shell::fmt_size(sz as u64));
                             }
                             self.send_ctrl("226 Transfer complete.\r\n");
                         }

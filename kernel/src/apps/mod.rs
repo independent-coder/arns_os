@@ -1,3 +1,4 @@
+pub mod arnsmpeg;
 pub mod breakout;
 pub mod browser;
 pub mod crunch;

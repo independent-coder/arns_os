@@ -844,6 +844,11 @@ fn decode_pgm_pbm(data: &[u8], no_limit: bool) -> Result<DecodedImage, &'static 
     }
 }
 
+pub fn decode_to_rgb(data: &[u8]) -> Result<(usize, usize, &'static str, Vec<u8>), &'static str> {
+    let img = decode_auto(data, true)?;
+    Ok((img.width, img.height, img.format, img.rgb))
+}
+
 fn decode_auto(data: &[u8], no_limit: bool) -> Result<DecodedImage, &'static str> {
     if data.len() >= 8 && &data[0..8] == b"\x89PNG\r\n\x1a\n" {
         decode_png(data, no_limit)

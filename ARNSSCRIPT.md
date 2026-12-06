@@ -1,138 +1,217 @@
-# ArnsScript Reference (`.as`)
+# ArnsScript 2.0 Reference (`.as`)
 
-**ArnsScript** is a lightweight interpreted scripting language built directly into **ArnsOS** (`kernel/src/script.rs`).  
-You can write scripts in **ArnsEdit** (`edit myprog.as`) with full syntax highlighting and run them instantly with **`F5`** (Save & Run) or from the shell with **`run myprog.as`**.
+**ArnsScript 2.0** is a full-featured interpreted scripting language built directly into **ArnsOS** (`kernel/src/script.rs`).
+You can run scripts from the shell (`run myprog.as [args...]`), execute one-liners (`run -e "print 2 ** 10"`), code interactively in the **REPL** (`arns` or `script`), or develop inside **ArnsEdit 2.0** (`edit myprog.as`, press **`F5`** to Save & Run).
+
+Scripts work seamlessly on both **ArnsFS** and **FAT32 / USB** (`/fat/...`), and console loops can be aborted cleanly at any time with **`Esc`**.
 
 ---
 
-## 1. Comments & Variables
+## 1. Comments, Types & Variables
 
-Comments start with `#`. Variables hold either **numbers (`f64`, integers & decimals)** or **strings (`String`)**.
+Comments start with `#` or `//`. Variables are dynamically typed and support:
+- **`num`** — 64-bit floating point (`42`, `3.14`, hex `0xFF`)
+- **`str`** — UTF-8 strings (`"hello"`, `'world'`, escapes `\n`, `\r`, `\t`, `\"`, `\'`, `\\`)
+- **`bool`** — `true`, `false`
+- **`list`** — heterogeneous dynamic arrays (`[1, "two", [3, 4]]`, negative indexing `arr[-1]`)
+- **`null`** — empty value
 
 ```text
-# This is a comment
+# Declare with `let` or assign directly
 let qty = 5
 let price = 19.99
 let name = "ArnsOS"
-let total = qty * price
+let active = true
+let items = [10, 20, 30]
+
+# Reassign & compound operators (=, +=, -=, *=, /=, %=)
+qty += 2
+items[0] = 99
+push items 40
+pop items
 ```
+
+---
 
 ## 2. Expressions & Operators
 
-- **Arithmetic**: `+`, `-`, `*`, `/`, `%`, unary `-`, parentheses `(...)`
-- **String concatenation**: `+` joins strings and numbers (`"Total: " + total`)
-- **Comparisons** (return `1` for true, `0` for false): `==`, `!=`, `<`, `<=`, `>`, `>=`
+| Category | Operators |
+| :--- | :--- |
+| **Arithmetic** | `+`, `-`, `*`, `/`, `%`, `**` (power), unary `-` |
+| **Strings & Lists** | `+` (concatenate strings or lists), `*` (repeat string: `"-" * 10`), `x[i]` (index) |
+| **Comparisons** | `==`, `!=`, `<`, `<=`, `>`, `>=` (return `bool`) |
+| **Logical** | `and` / `&&`, `or` / `||`, `not` / `!` |
 
-## 3. Output & String Escapes
+---
 
-`print` outputs any sequence of strings and expressions:
+## 3. Control Flow
 
+### `if` / `elif` / `else` / `end`
 ```text
-print "Hello " name "!\nTotal = " total
-```
-
-Supported escape sequences inside `"..."`:
-- `\n` — newline
-- `\t` — tab (4 spaces)
-- `\"` — literal quote
-- `\\` — literal backslash
-
-## 4. Interactive Input
-
-`input <var> ["prompt"]` reads a line from the keyboard. If the input is a valid number (integer or decimal), it is stored as a number; otherwise as a string.
-
-```text
-input name "Your name: "
-input rate "Tax rate (e.g. 0.15): "
-```
-
-## 5. Control Flow
-
-### `if` / `else` / `end`
-```text
-if total > 50
+if total > 100
+    print "VIP shipping!"
+elif total > 50
     print "Free shipping!"
 else
-    print "Shipping: $5"
+    print "Standard shipping"
 end
 ```
 
-### `for` / `to` / `end`
+### `for` loops (numeric with optional `step`, or `in` list/string)
 ```text
-for i = 1 to 10
+for i = 0 to 10 step 2
     print "i = " i
 end
+
+for fruit in ["apple", "pear", "plum"]
+    print "- " fruit
+end
 ```
 
-### `while` / `end`
+### `while` / `break` / `continue` / `end`
 ```text
-let n = 5
-while n > 0
+let n = 0
+while true
+    n += 1
+    if n % 2 == 0
+        continue
+    end
     print n
-    let n = n - 1
+    if n >= 9
+        break
+    end
 end
 ```
 
-## 6. Functions (`fn` / `call`)
+---
 
-Define reusable blocks with `fn <name>` ... `end` and invoke them with `call <name>`:
+## 4. Functions (Parameters, Local Scope, Recursion & `return`)
+
+Functions accept parameters, have local scopes, support recursion (up to 64 levels deep), and can be called directly inside expressions (or via legacy `call name`):
 
 ```text
-fn fanfare
-    beep 523 80
-    sleep 6
-    beep 659 80
-    sleep 6
-    beep 784 120
+fn fib(n)
+    if n <= 1
+        return n
+    end
+    return fib(n - 1) + fib(n - 2)
 end
 
-call fanfare
+print "fib(10) = " fib(10)
 ```
 
-## 7. Built-in Functions & Commands
+---
 
-| Builtin | Description |
+## 5. Standard Library Built-ins
+
+### Math
+`abs(x)`, `min(a, b)`, `max(a, b)`, `clamp(x, lo, hi)`, `floor(x)`, `ceil(x)`, `round(x)`, `sqrt(x)`, `sin(x)`, `cos(x)`, `tan(x)`, `atan2(y, x)`, `pow(a, b)`, `log(x)` / `ln(x)`, `exp(x)`, `pi()`, `rand(n)` / `rand(min, max)`
+
+### Strings, Lists & Types
+`len(x)`, `upper(s)`, `lower(s)`, `trim(s)`, `contains(x, sub)`, `replace(s, from, to)`, `substr(s, start, count)`, `split(s, sep)`, `join(list, sep)`, `slice(x, start, end)`, `range(n)` / `range(a, b, step)`, `chr(code)`, `ord(str)`, `int(x)`, `num(x)`, `str(x)`, `bool(x)`, `type(x)`
+
+### Console, Audio & Timing
+| Statement / Function | Description |
 | :--- | :--- |
-| `rand(min, max)` | Random integer in `[min..=max]` (seeded from `RDTSC` + `ticks`) |
-| `rand(n)` | Random integer in `[0..n-1]` |
-| `print ...` | Print expressions/strings followed by a newline |
-| `input var ["prompt"]` | Read user input into `var` |
-| `beep <hz> <ms>` | Play a PC Speaker tone |
-| `sleep <ticks>` | Pause execution (`60` ticks = 1 second) |
+| `print ...` | Print expressions followed by a newline |
+| `puts ...` / `print_inline ...` | Print expressions without a trailing newline |
+| `color <fg> [bg]` / `color reset` | Change console text color (`light_cyan`, `light_green`, `yellow`, `light_red`, `white`, etc.) |
 | `clear` | Clear the console screen |
+| `table "H1\|H2", "a\|b", ...` | Render an HD ASCII box table |
+| `input var ["prompt"]` | Read user input (auto-parsed as `num` or `str`) |
+| `tone(hz, ms)` / `beep <hz> <ms>` | Play an audio tone |
+| `sleep_ms(ms)` / `sleep <ticks>` | Pause execution (`60` ticks = 1 second) |
+| `ticks()`, `ms()`, `uptime()` | Read PIT ticks, milliseconds, or uptime in seconds |
+| `args()` | Return list of CLI arguments passed to `run script.as arg1 arg2` |
+
+### OS, Shell & Filesystem (ArnsFS & `/fat/...`)
+| Statement / Function | Description |
+| :--- | :--- |
+| `shell "cmd ..."` | Execute any ArnsOS shell command directly on the console (e.g. `shell "arnsmpeg -i a.png a.webp"`) |
+| `exec("cmd ...")` | Run a shell command and capture its stdout as a `str` |
+| `exists(path)` | Check if a file or directory exists |
+| `read_file(path)` / `read var "file"` | Read a file's contents into a `str` |
+| `write_file(path, text)` / `write "file" text` | Write text to a file |
+| `append_file(path, text)` | Append text to a file |
+| `ls(dir)` | Return a `list` of filenames in a directory |
+| `mkdir(path)`, `rm(path)` | Create a directory or remove a file |
+
+### Networking & Media
+| Statement | Description |
+| :--- | :--- |
 | `dhcp` | Acquire IP, Gateway & DNS dynamically via DHCP |
 | `dns <var> <host>` | Resolve a hostname via UDP DNS into `<var>` |
 | `ping <ip\|host>` | Send ICMP Echo Requests |
 | `fetch <var> <url>` | Perform an HTTP/HTTPS (TLS 1.3) GET request into `<var>` |
-| `download <url> <file>` | Download an HTTP/HTTPS URL directly into `ArnsFS` |
-| `download <url> > view` | Stream an HTTP/HTTPS image directly into RAM and open in **ArnsView HD** (zero disk write!) |
-| `read <var> <file>` | Read a file from `ArnsFS` into `<var>` |
-| `write <file> <text>` | Write a string/number to a file in `ArnsFS` |
-| `view <file\|url>` | Open a local image or HTTP/HTTPS URL (`PNG`/`JPEG`/`BMP`/`IAZ`/`PPM`) in **ArnsView HD** |
+| `download <url> <file>` | Download an HTTP/HTTPS URL to ArnsFS or `/fat/...` |
+| `download <url> > view` | Stream an HTTP/HTTPS image directly into RAM and open in **ArnsView HD** |
+| `view <file\|url>` | Open a local image or URL in **ArnsView HD** |
 
-### Networking & Media Example
+---
+
+## 6. HD 2D Graphics & Interactive Game API
+
+Write full 60 FPS double-buffered HD graphical apps and games directly in `.as` scripts! The console automatically redraws cleanly when the script exits.
+
+| Function | Description |
+| :--- | :--- |
+| `fb_w()`, `fb_h()` | Native HD framebuffer width & height in pixels |
+| `gfx_clear(r, g, b)` | Clear the backbuffer to RGB color |
+| `gfx_pixel(x, y, r, g, b)` | Plot a single pixel |
+| `gfx_rect(x, y, w, h, r, g, b)` | Draw a filled rectangle |
+| `gfx_box(x, y, w, h, r, g, b)` | Draw a rectangle outline |
+| `gfx_line(x0, y0, x1, y1, r, g, b)` | Draw a Bresenham line |
+| `gfx_circle(cx, cy, rad, r, g, b)` | Draw a filled circle |
+| `gfx_text(x, y, txt, r, g, b [, scale])` | Draw crisp 8×8 scaled bitmap text |
+| `gfx_present()` | Blit the RAM backbuffer to VRAM (flicker-free) |
+| `key()` | Non-blocking key read (`"esc"`, `"up"`, `"down"`, `"left"`, `"right"`, `"space"`, `"enter"`, `"a"`–`"z"`, `"0"`–`"9"`, or `""`) |
+| `mouse_x()`, `mouse_y()`, `mouse_btn()` | Native HD mouse coordinates & button bitmask (bit 0=L, 1=R, 2=M) |
+
+### Interactive Game Example (`run bounce.as`)
 ```text
-dns ip "github.com"
-print "github.com = " ip
+let w = fb_w()
+let h = fb_h()
+let x = w / 2
+let y = h / 2
+let vx = 5
+let vy = 4
 
-download "https://img119.imagetwist.com/th/68662/y0li223o5alz.jpg" "pic.jpg"
-view "pic.jpg"
+while true
+    if key() == "esc"
+        break
+    end
+    let px = clamp(mouse_x() - 60, 0, w - 120)
+    x += vx
+    y += vy
+    if x < 18 or x > w - 18
+        vx = -vx
+    end
+    if y < 18 or (y > h - 54 and x >= px and x <= px + 120 and vy > 0)
+        vy = -vy
+    end
+    gfx_clear(14, 18, 32)
+    gfx_rect(px, h - 36, 120, 14, 80, 220, 140)
+    gfx_circle(x, y, 18, 255, 180, 60)
+    gfx_present()
+    sleep_ms(16)
+end
 ```
 
 ---
 
-## 8. Mini-IDE Workflow in ArnsEdit
+## 7. Interactive REPL & Mini-IDE Workflow
 
-Open any `.as` file with `edit <file.as>`:
-- **Syntax highlighting**: keywords (cyan), strings (yellow), `\n` escapes (light red), numbers (pink), `#` comments (green)
-- **`F2`**: Save to `ramfs`
-- **`F5`**: Save & Run immediately, then press any key to return to the editor
-- **`Esc`**: Quit (prompts confirmation if there are unsaved changes)
+- **Interactive REPL**: type `arns` (or `script`) in the shell to launch `as> `. Supports persistent variables, expressions (`=> result`), and multi-line `if`/`for`/`while`/`fn` blocks. Type `exit` to return to the shell.
+- **One-liner**: `run -e "print sqrt(144) + 2 ** 8"`
+- **ArnsEdit 2.0**: open any `.as` file with `edit <file.as>` — **`F2`** Save, **`F5`** Save & Run, **`Esc`** Quit.
 
-## GDI / Raster Operations (v0.6.1)
+---
+
+## 8. GDI / Raster Operations
+
 Direct HD framebuffer raster primitives inspired by Windows GDI (`copy` / `srccopy`, `xor` / `srcinvert`, `and` / `srcand`, `or` / `srcpaint`, `not` / `notsrccopy`, `invert` / `dstinvert`):
 
-```arnsscript
+```text
 patblt 100 100 300 200 255 0 180 xor
 bitblt 120 120 300 200 100 100 copy
 stretchblt 40 40 1200 640 0 0 1280 720 xor

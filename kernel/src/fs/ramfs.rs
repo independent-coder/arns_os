@@ -527,7 +527,86 @@ fn insert_defaults(fs: &mut BTreeMap<String, FileBacking>) {
     fs.insert(
         "demo.as".to_string(),
         FileBacking::InRam(
-            b"# ArnsScript Demo!\nlet name = \"ArnsOS\"\nprint \"Hello from \" name \"!\"\n\nlet sum = 0\nfor i = 1 to 10\n    let sum = sum + i\nend\nprint \"Sum 1..10 = \" sum\n\nif sum == 55\n    print \"Math works! Playing chime...\"\n    beep 523 80\n    sleep 6\n    beep 659 80\n    sleep 6\n    beep 784 120\nend\n".to_vec(),
+            b"# ArnsScript 2.0 Demo!\n\
+color light_cyan\n\
+print \"=== ArnsScript 2.0 Feature Demo ===\"\n\
+color reset\n\n\
+fn fib(n)\n\
+    if n <= 1\n\
+        return n\n\
+    end\n\
+    return fib(n - 1) + fib(n - 2)\n\
+end\n\n\
+let nums = []\n\
+for i = 0 to 10\n\
+    push nums fib(i)\n\
+end\n\
+print \"Fibonacci 0..10: \" nums\n\n\
+let total = 0\n\
+for x in nums\n\
+    total += x\n\
+end\n\
+print \"Sum = \" total \" | sqrt(total) = \" round(sqrt(total) * 100) / 100\n\
+print \"Screen: \" fb_w() \"x\" fb_h() \" | Uptime: \" uptime() \"s\"\n\n\
+if total == 143 and len(nums) == 11\n\
+    color light_green\n\
+    print \"All checks passed! Try 'run bounce.as' or 'arns' (REPL).\"\n\
+    color reset\n\
+    tone(523, 80)\n\
+    sleep_ms(90)\n\
+    tone(659, 80)\n\
+    sleep_ms(90)\n\
+    tone(784, 140)\n\
+end\n".to_vec(),
+        ),
+    );
+    fs.insert(
+        "bounce.as".to_string(),
+        FileBacking::InRam(
+            b"# ArnsScript 2.0 HD 2D Interactive Demo (Esc to quit)\n\
+let w = fb_w()\n\
+let h = fb_h()\n\
+let x = w / 2\n\
+let y = h / 2\n\
+let vx = 5\n\
+let vy = 4\n\
+let r = 18\n\
+let score = 0\n\n\
+while true\n\
+    let k = key()\n\
+    if k == \"esc\" or k == \"q\"\n\
+        break\n\
+    end\n\
+    let mx = mouse_x()\n\
+    let px = clamp(mx - 60, 0, w - 120)\n\
+    let py = h - 36\n\n\
+    x += vx\n\
+    y += vy\n\
+    if x < r or x > w - r\n\
+        vx = -vx\n\
+        tone(440, 25)\n\
+    end\n\
+    if y < r\n\
+        vy = -vy\n\
+        tone(520, 25)\n\
+    end\n\
+    if y + r >= py and y <= py + 14 and x >= px and x <= px + 120 and vy > 0\n\
+        vy = -vy\n\
+        score += 1\n\
+        tone(660 + score * 20, 40)\n\
+    elif y > h + r\n\
+        x = w / 2\n\
+        y = h / 3\n\
+        score = 0\n\
+        tone(220, 120)\n\
+    end\n\n\
+    gfx_clear(14, 18, 32)\n\
+    gfx_text(20, 16, \"ArnsScript 2.0 GFX | Score: \" + str(score) + \" | Move mouse, Esc=quit\", 120, 230, 255, 2)\n\
+    gfx_rect(px, py, 120, 14, 80, 220, 140)\n\
+    gfx_circle(x, y, r, 255, 180, 60)\n\
+    gfx_present()\n\
+    sleep_ms(16)\n\
+end\n".to_vec(),
         ),
     );
     fs.insert(
@@ -548,48 +627,43 @@ print \"Math Check 2: \" sousTotal \"+\" \"(\" sousTotal \"*\" taux \")\" \" = \
     fs.insert(
         "script_doc.txt".to_string(),
         FileBacking::InRam(
-            b"=== ArnsScript Reference (run <file.as>) ===\n\n\
-# Comments start with #\n\n\
-1. Variables (f64 & String):\n\
-   let x = 42\n\
-   let msg = \"Hello\"\n\
-   let x = x * 2 + 1\n\n\
-2. Printing:\n\
-   print \"Value is: \" x\n\n\
-3. Conditions (== != < <= > >=):\n\
-   if x > 10\n\
-       print \"Big!\"\n\
-   else\n\
-       print \"Small\"\n\
-   end\n\n\
-4. Loops:\n\
-   for i = 1 to 5\n\
-       print \"i = \" i\n\
-   end\n\n\
-   while x > 0\n\
-       let x = x - 1\n\
-   end\n\n\
-5. Functions & Escapes:\n\
-   fn chime\n\
-       beep 660 80\n\
+            b"=== ArnsScript 2.0 Reference ===\n\
+Run file : run <file.as> [args...]  (ArnsFS or /fat/...)\n\
+One-liner: run -e \"print 2 ** 10\"\n\
+REPL     : arns  (or: script)\n\n\
+1. Types & Variables (f64, str, bool, list, null):\n\
+   let x = 42          # or hex: 0xFF, floats: 3.14\n\
+   x += 8              # =, +=, -=, *=, /=, %=\n\
+   let arr = [1, 2, 3]\n\
+   push arr 4          # arr[0] = 99, pop arr\n\n\
+2. Operators:\n\
+   + - * / % **  |  == != < <= > >=  |  and/&&  or/||  not/!\n\n\
+3. Control Flow (Esc aborts console loops):\n\
+   if cond ... elif cond2 ... else ... end\n\
+   while cond ... break / continue ... end\n\
+   for i = 0 to 10 step 2 ... end\n\
+   for item in arr ... end\n\n\
+4. Functions (params, recursion, return):\n\
+   fn add(a, b)\n\
+       return a + b\n\
    end\n\
-   call chime\n\
-   print \"Line 1\\nLine 2\"\n\n\
-6. Builtins:\n\
-   rand(1, 100)       - Random integer in [min..=max] (or rand(n) in 0..n)\n\
-   input x \"Prompt: \" - Read user input (number or string)\n\
-   beep <hz> <ms>     - Play PC speaker tone\n\
-   sleep <ticks>      - Pause (60 ticks = 1 sec)\n\
-   clear              - Clear screen\n\n\
-7. Networking, Files & Media:\n\
-   dhcp                     - Acquire IP/GW/DNS via DHCP\n\
-   dns ip \"github.com\"      - Resolve domain into variable\n\
-   ping \"10.0.2.2\"          - Send ICMP ping\n\
-   fetch body \"https://...\" - HTTP/HTTPS (TLS 1.3) GET into variable\n\
-   download \"https://...\" \"f\" - Download URL to ArnsFS file\n\
-   read txt \"file.txt\"      - Read file into variable\n\
-   write \"out.txt\" txt      - Write text to file\n\
-   view \"img.jpg\"           - Open image in ArnsView HD\n".to_vec(),
+   print add(10, 32)\n\n\
+5. Math & Strings & Lists:\n\
+   abs min max clamp floor ceil round sqrt sin cos tan atan2 pow log exp pi rand\n\
+   len upper lower trim contains replace substr split join slice range chr ord\n\
+   int num str bool type\n\n\
+6. OS, Files & Shell:\n\
+   color <fg> [bg] | color reset | clear | print | puts | input | table\n\
+   shell \"arnsmpeg -i a.png a.webp\"    # run shell cmd on console\n\
+   let out = exec(\"ls\")                # capture shell output\n\
+   exists(p) read_file(p) write_file(p, s) append_file(p, s) ls(d) mkdir(p) rm(p)\n\
+   ticks() ms() uptime() args() sleep_ms(ms) tone(hz, ms)\n\
+   dhcp | dns | ping | fetch | download | view\n\n\
+7. HD 2D Graphics & Input (see bounce.as):\n\
+   fb_w() fb_h() key() mouse_x() mouse_y() mouse_btn()\n\
+   gfx_clear(r,g,b) gfx_pixel(x,y,r,g,b) gfx_rect(x,y,w,h,r,g,b)\n\
+   gfx_box(x,y,w,h,r,g,b) gfx_line(x0,y0,x1,y1,r,g,b)\n\
+   gfx_circle(cx,cy,rad,r,g,b) gfx_text(x,y,txt,r,g,b[,scale]) gfx_present()\n".to_vec(),
         ),
     );
 }

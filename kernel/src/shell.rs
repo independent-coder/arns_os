@@ -12,9 +12,31 @@ use crate::{print, println};
 const PROMPT_LEN: usize = 6;    // "arns> "
 const BUFFER_SIZE: usize = 150; // Fits HD console width comfortably
 
+/// Format a byte count automatically into human-readable units (`B`, `KiB`, `MiB`, `GiB`).
+pub fn fmt_size(bytes: u64) -> String {
+    const KIB: u64 = 1024;
+    const MIB: u64 = 1024 * 1024;
+    const GIB: u64 = 1024 * 1024 * 1024;
+    if bytes < KIB {
+        alloc::format!("{} B", bytes)
+    } else if bytes < MIB {
+        let whole = bytes / KIB;
+        let dec = ((bytes % KIB) * 10) / KIB;
+        alloc::format!("{}.{} KiB", whole, dec)
+    } else if bytes < GIB {
+        let whole = bytes / MIB;
+        let dec = ((bytes % MIB) * 10) / MIB;
+        alloc::format!("{}.{} MiB", whole, dec)
+    } else {
+        let whole = bytes / GIB;
+        let dec = ((bytes % GIB) * 100) / GIB;
+        alloc::format!("{}.{:02} GiB", whole, dec)
+    }
+}
+
 const COMMANDS: &[&str] = &[
-    "aaz", "about", "append", "audio", "beep", "bench", "bg", "breakout", "browse", "calc", "cat", "cd", "clear", "color", "cpuid", "crunch", "curl",
-    "date", "df", "dhcp", "echo", "edit", "env", "excel", "fat32", "fetch", "fire", "fps", "ftpd", "getexif", "gfx", "graph", "grep", "help", "hex", "hexdump", "history", "htop", "httpd", "httpget", "kill", "ls", "lsblk", "lspci", "lsusb", "mandel",
+    "aaz", "about", "append", "arnsmpeg", "audio", "beep", "bench", "bg", "breakout", "browse", "calc", "cat", "cd", "clear", "color", "cpuid", "crunch", "curl",
+    "date", "df", "dhcp", "echo", "edit", "env", "excel", "fat32", "fetch", "ffmpeg", "fire", "fps", "ftpd", "getexif", "gfx", "graph", "grep", "help", "hex", "hexdump", "history", "htop", "httpd", "httpget", "kill", "ls", "lsblk", "lspci", "lsusb", "mandel",
     "matrix", "mem", "mkdir", "mkfile", "mute", "mv", "net", "nslookup", "paint", "panic", "piano", "ping", "play", "ps", "pwd", "raster", "raycast", "reboot", "ren", "rename", "rm", "rmdir", "run", "sand", "scale", "seigneurie", "service", "set", "snake", "sort", "sortviz", "sound", "spawn",
     "speedtest", "splash", "sshd", "sync", "table", "time", "top", "touch", "unset", "unzip", "uptime", "video", "view", "wm", "write", "zip",
     "sheet",
@@ -608,6 +630,16 @@ pub fn exec_remote(line: &str) -> String {
     vga_buffer::stop_capture()
 }
 
+/// Execute a shell command line directly on the local console (used by ArnsScript `shell "..."`).
+pub fn run_command_line(line: &str) {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    let expanded = SHELL.lock().expand_env(trimmed);
+    execute(&expanded);
+}
+
 /// Render a clean, auto-sized ASCII box table to the console (also works over SSH).
 pub fn print_table(headers: &[&str], rows: &[Vec<String>]) {
     if headers.is_empty() {
@@ -868,8 +900,9 @@ fn execute(line: &str) {
                         ("touch / write / rm", "Create, write, append, mkfile, rm (glob/re)"),
                         ("edit <file>", "ArnsEdit 2.0 HD code editor (ArnsFS & FAT32)"),
                         ("hex <file> [> out]", "ArnsHex HD hex viewer & hexdump export"),
-                        ("run <file.as>", "Execute ArnsScript program"),
+                        ("run / arns", "ArnsScript 2.0: run <f.as> [args], run -e \"code\", or REPL"),
                         ("sync", "Flush ArnsFS to AHCI/ATA disk"),
+                        ("arnsmpeg / ffmpeg", "Universal media transcoder & compressor (Img/Aud/AVI/.az)"),
                         ("zip / unzip", "ArnsZip (.az) LZ77 + CRC32 (glob/regex)"),
                         ("getexif <file>", "EXIF/JPEG/PNG/BMP/IAZ/WAV/MP3/AAZ1 (glob)"),
                         ("fat32 <cmd>", "FAT32 admin CLI (info|mount|import|export)"),
@@ -921,7 +954,7 @@ fn execute(line: &str) {
                         ],
                         alloc::vec![
                             String::from("files"),
-                            String::from("cd pwd mkdir rmdir mv ls cat grep touch write append rm edit hex run sync zip unzip getexif fat32"),
+                            String::from("cd pwd mkdir rmdir mv ls cat grep touch write append rm edit hex run sync arnsmpeg ffmpeg zip unzip getexif fat32"),
                         ],
                         alloc::vec![
                             String::from("shell"),
@@ -1301,9 +1334,54 @@ fn execute(line: &str) {
         }
         "run" => {
             if arg.is_empty() {
-                println!("Usage: run <script.as> (try 'run demo.as' or 'cat script_doc.txt')");
+                println!("Usage: run <script.as> [args...] | run -e \"<code>\" | arns (REPL)");
+            } else if let Some(code) = arg.strip_prefix("-e ") {
+                let code = code.trim();
+                let unquoted = if (code.starts_with('"') && code.ends_with('"') && code.len() >= 2)
+                    || (code.starts_with('\'') && code.ends_with('\'') && code.len() >= 2)
+                {
+                    &code[1..code.len() - 1]
+                } else {
+                    code
+                };
+                crate::script::run_source(unquoted, Vec::new());
             } else {
-                crate::script::run_file(&resolve_arns_path(arg));
+                let parts = parse_quoted_args(arg);
+                if let Some((first, rest)) = parts.split_first() {
+                    let (in_fat, fcwd) = {
+                        let s = SHELL.lock();
+                        (s.in_fat32, s.fat_cwd.clone())
+                    };
+                    let path = if first.starts_with("/fat") {
+                        first.clone()
+                    } else if in_fat {
+                        alloc::format!("/fat{}", resolve_fat_path(&fcwd, first))
+                    } else {
+                        resolve_arns_path(first)
+                    };
+                    crate::script::run_file_with_args(&path, rest.to_vec());
+                }
+            }
+        }
+        "arns" | "script" => {
+            if arg.is_empty() {
+                crate::script::repl();
+            } else {
+                let parts = parse_quoted_args(arg);
+                if let Some((first, rest)) = parts.split_first() {
+                    let (in_fat, fcwd) = {
+                        let s = SHELL.lock();
+                        (s.in_fat32, s.fat_cwd.clone())
+                    };
+                    let path = if first.starts_with("/fat") {
+                        first.clone()
+                    } else if in_fat {
+                        alloc::format!("/fat{}", resolve_fat_path(&fcwd, first))
+                    } else {
+                        resolve_arns_path(first)
+                    };
+                    crate::script::run_file_with_args(&path, rest.to_vec());
+                }
             }
         }
         "sync" => {
@@ -2347,10 +2425,10 @@ fn execute(line: &str) {
                             }
                             if e.is_dir {
                                 vga_buffer::set_color(Color::LightCyan, Color::Black);
-                                println!("  <DIR>          {}/", e.name);
+                                println!("  <DIR>        {}/", e.name);
                                 vga_buffer::clear_color();
                             } else {
-                                println!("  {:>10} B   {}", e.size, e.name);
+                                println!("  {:>10}   {}", fmt_size(e.size as u64), e.name);
                             }
                             count += 1;
                         }
@@ -2385,11 +2463,11 @@ fn execute(line: &str) {
                     }
                     if is_dir {
                         vga_buffer::set_color(Color::LightCyan, Color::Black);
-                        println!("  <DIR>       {}/", name);
+                        println!("  <DIR>        {}/", name);
                         vga_buffer::clear_color();
                     } else {
                         total_b += size;
-                        println!("  {:>8} B  {}", size, name);
+                        println!("  {:>10}   {}", fmt_size(size as u64), name);
                     }
                     count += 1;
                 }
@@ -2400,7 +2478,7 @@ fn execute(line: &str) {
                         println!("  (empty directory)");
                     }
                 } else if pat.is_some() {
-                    println!("  -- {} entry(s), {} KiB --", count, total_b / 1024);
+                    println!("  -- {} entry(s), {} --", count, fmt_size(total_b as u64));
                 }
             }
         }
@@ -2829,6 +2907,18 @@ fn execute(line: &str) {
                 let p = resolve_arns_path(src);
                 crate::hex::start(&p);
             }
+        }
+        "arnsmpeg" | "ffmpeg" => {
+            let parts = parse_quoted_args(arg);
+            let (in_fat, cwd) = {
+                let s = SHELL.lock();
+                if s.in_fat32 {
+                    (true, s.fat_cwd.clone())
+                } else {
+                    (false, s.arns_cwd.clone())
+                }
+            };
+            crate::arnsmpeg::run(&parts, in_fat, &cwd);
         }
         "seigneurie" => {
             crate::seigneurie::start();

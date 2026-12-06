@@ -87,6 +87,38 @@ impl AdpcmState {
     }
 }
 
+/// Encode interleaved 16-bit PCM (`ch` = 1 or 2) directly into `AAZ1` (ArnsAudioZip 4:1 ADPCM).
+pub fn encode_pcm_to_aaz(sample_rate: u32, channels: u16, pcm: &[i16]) -> Result<Vec<u8>, &'static str> {
+    if sample_rate == 0 || (channels != 1 && channels != 2) || pcm.is_empty() {
+        return Err("Invalid PCM parameters for AAZ1 encoding.");
+    }
+    let ch = channels as usize;
+    let num_frames = pcm.len() / ch;
+    let mut out = Vec::with_capacity(14 + (num_frames * ch + 1) / 2);
+    out.extend_from_slice(b"AAZ1");
+    out.extend_from_slice(&sample_rate.to_le_bytes());
+    out.extend_from_slice(&channels.to_le_bytes());
+    out.extend_from_slice(&(num_frames as u32).to_le_bytes());
+    let mut st_l = AdpcmState::new();
+    let mut st_r = AdpcmState::new();
+    if ch == 2 {
+        for fi in 0..num_frames {
+            let nl = st_l.encode(pcm[fi * 2]);
+            let nr = st_r.encode(pcm[fi * 2 + 1]);
+            out.push((nl & 0x0F) | ((nr & 0x0F) << 4));
+        }
+    } else {
+        let mut fi = 0usize;
+        while fi < num_frames {
+            let n0 = st_l.encode(pcm[fi]);
+            let n1 = if fi + 1 < num_frames { st_l.encode(pcm[fi + 1]) } else { 0 };
+            out.push((n0 & 0x0F) | ((n1 & 0x0F) << 4));
+            fi += 2;
+        }
+    }
+    Ok(out)
+}
+
 /// Encode a standard RIFF WAVE (8-bit or 16-bit PCM, mono or stereo) into ArnsOS's custom
 /// `AAZ1` (ArnsAudioZip) 4-bit adaptive delta format (~4:1 compression ratio).
 pub fn encode_wav_to_aaz(wav: &[u8]) -> Result<Vec<u8>, &'static str> {
