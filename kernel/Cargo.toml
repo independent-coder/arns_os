@@ -1,6 +1,6 @@
 [package]
 name = "arns_os"
-version = "0.9.1"
+version = "1.0.0"
 edition = "2024"
 license = "Apache-2.0"
 

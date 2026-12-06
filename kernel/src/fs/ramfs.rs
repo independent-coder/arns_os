@@ -542,6 +542,11 @@ pub fn init() {
     } else {
         insert_defaults(&mut fs);
     }
+    // Always ensure built-in Ring 3 ELF64 demos are available
+    fs.entry("hello.elf".to_string())
+        .or_insert_with(|| FileBacking::InRam(crate::user::build_demo_hello_elf()));
+    fs.entry("crash.elf".to_string())
+        .or_insert_with(|| FileBacking::InRam(crate::user::build_demo_crash_elf()));
 }
 
 fn insert_defaults(fs: &mut BTreeMap<String, FileBacking>) {

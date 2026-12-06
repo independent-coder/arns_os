@@ -18,6 +18,7 @@ mod services;
 mod shell;
 mod smp;
 mod sysinfo;
+mod user;
 mod vga_buffer;
 
 pub use apps::{
@@ -189,6 +190,7 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
 
 
 
+    user::init();
     interrupts::init_idt();
     unsafe {
         let mut pics = interrupts::PICS.lock();

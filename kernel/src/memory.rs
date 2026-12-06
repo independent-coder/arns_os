@@ -293,6 +293,81 @@ pub fn map_mmio(phys_addr: u64, size: usize) -> Option<*mut u8> {
     Some((virt_base + page_offset) as *mut u8)
 }
 
+/// Map a 4 KiB user-accessible page at `virt_addr` backed by a freshly allocated zeroed physical frame.
+/// Also ensures all parent page-table entries (PML4 -> PDPT -> PD) have `USER_ACCESSIBLE` set
+/// so Ring 3 (CPL=3) can access the page without a privilege-violation `#PF`.
+/// Returns a kernel virtual pointer to the backing physical frame so the loader can copy ELF bytes into it.
+pub fn map_user_page(virt_addr: u64, writable: bool, executable: bool) -> Option<(*mut u8, u64)> {
+    let mut guard = MEM.lock();
+    let st = guard.as_mut()?;
+
+    let v = virt_addr & !0xFFF;
+    let phys_off = st.phys_offset;
+
+    // Ensure PML4, PDPT, PD entries along the walk have USER_ACCESSIBLE (and clear NO_EXECUTE if executable)
+    let (l4_frame, _) = Cr3::read();
+    let l4_idx = ((v >> 39) & 0x1FF) as usize;
+    let l3_idx = ((v >> 30) & 0x1FF) as usize;
+    let l2_idx = ((v >> 21) & 0x1FF) as usize;
+
+    let frame = st.frame_alloc.alloc_frame_4k()?;
+    let phys = frame.start_address().as_u64();
+    let kvirt = (phys_off + phys) as *mut u8;
+    unsafe {
+        core::ptr::write_bytes(kvirt, 0, 4096);
+    }
+
+    let mut flags = PageTableFlags::PRESENT | PageTableFlags::USER_ACCESSIBLE;
+    if writable {
+        flags |= PageTableFlags::WRITABLE;
+    }
+    if !executable {
+        flags |= PageTableFlags::NO_EXECUTE;
+    }
+
+    let page = Page::<Size4KiB>::containing_address(VirtAddr::new(v));
+    unsafe {
+        // Unmap if an earlier user process left this virtual page mapped
+        if let Ok((_, flusher)) = st.mapper.unmap(page) {
+            flusher.flush();
+        }
+        st.mapper
+            .map_to(page, frame, flags, &mut st.frame_alloc)
+            .ok()?
+            .flush();
+
+        // Walk PML4 -> PDPT -> PD and guarantee USER_ACCESSIBLE on all parent entries
+        let l4 = &mut *((phys_off + l4_frame.start_address().as_u64()) as *mut PageTable);
+        let l4_flags = l4[l4_idx].flags() | PageTableFlags::USER_ACCESSIBLE | PageTableFlags::WRITABLE;
+        l4[l4_idx].set_flags(l4_flags & !PageTableFlags::NO_EXECUTE);
+
+        let l3 = &mut *((phys_off + l4[l4_idx].addr().as_u64()) as *mut PageTable);
+        let l3_flags = l3[l3_idx].flags() | PageTableFlags::USER_ACCESSIBLE | PageTableFlags::WRITABLE;
+        l3[l3_idx].set_flags(l3_flags & !PageTableFlags::NO_EXECUTE);
+
+        let l2 = &mut *((phys_off + l3[l3_idx].addr().as_u64()) as *mut PageTable);
+        let l2_flags = l2[l2_idx].flags() | PageTableFlags::USER_ACCESSIBLE | PageTableFlags::WRITABLE;
+        l2[l2_idx].set_flags(l2_flags & !PageTableFlags::NO_EXECUTE);
+
+        x86_64::instructions::tlb::flush(VirtAddr::new(v));
+    }
+
+    Some((kvirt, phys))
+}
+
+/// Unmap a user-accessible 4 KiB page (called on process exit/abort).
+pub fn unmap_user_page(virt_addr: u64) {
+    let mut guard = MEM.lock();
+    let Some(st) = guard.as_mut() else {
+        return;
+    };
+    let v = virt_addr & !0xFFF;
+    let page = Page::<Size4KiB>::containing_address(VirtAddr::new(v));
+    if let Ok((_, flusher)) = st.mapper.unmap(page) {
+        flusher.flush();
+    }
+}
+
 /// Identity-map a single 4 KiB physical page (`virt == phys`) as PRESENT | WRITABLE (executable),
 /// used for the x86_64 SMP AP 16->32->64-bit startup trampoline at `0x8000`.
 pub fn identity_map_4k(phys_addr: u64) -> bool {

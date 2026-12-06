@@ -1,0 +1,10 @@
+[package]
+name = "arns_std"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "Pure-Rust #![no_std] Ring 3 Userspace SDK & Syscall Library for ArnsOS"
+
+[lib]
+name = "arns_std"
+path = "src/lib.rs"

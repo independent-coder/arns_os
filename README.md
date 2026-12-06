@@ -1,4 +1,4 @@
-# ArnsOS v0.9.1
+# ArnsOS v1.0.0
 
 A freestanding 64-bit (`x86_64`) operating system written **100% in Rust**, booting on both **QEMU** and **real bare-metal hardware** via `bootloader 0.11` with a **100% native 32-bit HD double-buffered framebuffer**.
 
@@ -12,6 +12,7 @@ A freestanding 64-bit (`x86_64`) operating system written **100% in Rust**, boot
   - **Dynamic Physical RAM Heap** (`kernel/src/allocator.rs`, `kernel/src/memory.rs`): automatically maps the largest usable physical RAM region from `boot_info.memory_regions` (zero static `.bss` heap bloat — boots on 128 MiB machines and scales to multi-gigabyte RAM on modern PCs & QEMU `-m 4G -smp 4 -cpu max`) + **4-level Paging MMIO mapper & physical DMA frame allocator**
   - **16-bit 48 kHz Stereo Audio (Intel HDA + Intel AC'97 DMA)** (`kernel/src/drivers/hda.rs`, `kernel/src/drivers/ac97.rs`) + **PC Speaker** (`sound.rs`): click-free DMA ring zeroing & 4 ms fade ramps, **8-voice polyphonic stereo synth** with smooth attack/release envelopes, non-blocking **`play_sfx`**, **16-bit stereo Cmaj9 boot chime**, background playback (`play`, `audio stop|vol|demo`), **WAV**, streaming pure-Rust **MP3** (`nanomp3` with seek reservoir priming), lossless **FLAC** (`rusty_flac` 16/24-bit), **QOA**, **AIFF**, **Sun AU**, and custom **`AAZ1`** codec (`aaz`)
   - **True `x86_64` Multi-Core SMP (`kernel/src/smp.rs`)**: ACPI MADT (`APIC`) RSDP v1/v2 parser, Local APIC INIT→SIPI→SIPI AP wakeup, 16→32→64-bit `global_asm!` trampoline (`0x8000`) with per-core 64 KiB stacks + FPU/SSE2 + PAT WC + IDT, **lock-free Dynamic Work-Stealing `smp::parallel_for` worker pool** (**3.9× speedup** on 4 cores = 97.5% parallel efficiency in `bench`), live per-core CPU% (`C0..C3` in `htop`), and automatic QEMU `-smp 4 -m 4G`
+  - **True `x86_64` Ring 3 Userspace & ELF64 Loader** (`kernel/src/user.rs`, `crates/arns_std`): Ring 0/3 GDT + TSS (`RSP0`), hardware `syscall`/`sysret` (`EFER.SCE`, `STAR`, `LSTAR`, `FMASK`), isolated `USER_ACCESSIBLE` paging, 13 native syscalls with pointer validation, hardware Ring 3 fault recovery (`SIGSEGV`/`SIGBUS`/`SIGFPE`/`SIGILL` kill offending process cleanly without Kernel Panic), shell `exec <file.elf>` & `./<file.elf>`, and built-in `hello.elf` & `crash.elf` demos
   - **Preemptive `x86_64` Kernel Multi-Threading** (`kernel/src/sched.rs`): round-robin preemptive scheduler (60 Hz PIT IRQ, `naked_asm!` context switch + full `fxsave64`/`fxrstor64` FPU/SSE state, 64 KiB per-thread kernel stacks, IRQ-safe global allocator & lock-free spinlock guards), shell background jobs (`<cmd> &`, `bg <cmd>`, `ps`, `kill <tid>`, `spawn demo|burn`), and live thread monitoring/killing in `htop`
   - **Cooperative Service Manager** (`kernel/src/services.rs`, `service list|start|stop|restart|status`): auto-starts **`ftpd` (:21)** and **3s debounced `autosave`** at boot (plus `httpd`, `sshd`, `netd`) while using the shell or `ArnsWM 2.0`
   - **Instant HD Boot Screen** with real-time driver initialization progress bar (`AHCI` → `Audio` → `Ethernet/DHCP` → `ArnsFS` → `USB EHCI` → `FAT32`)
@@ -103,7 +104,7 @@ Flash the appropriate `.img` to a USB drive using **Rufus** (DD Image mode) or *
 | :--- | :--- |
 | **System** | `about`, `fetch`, `cpuid`, `lspci`, `lsblk`, `lsusb`, `service`, `net`, `dhcp`, `ping`, `nslookup`, `curl`, `httpget`, `browse`, `httpd`, `ftpd`, `sshd`, `speedtest`, `bench`, `mem`, `uptime`, `date`, `time`, `audio`, `play`, `aaz`, `beep`, `sound`, `mute`, `clear`, `splash`, `panic`, `reboot` |
 | **Shell & Math** | `help [cat]`, `echo`, `table`, `set`, `unset`, `env`, `history`, `color`, `scale <1\|1.5\|2>`, `calc`, `crunch`, `graph` |
-| **Files & Scripts** | `cd`, `pwd`, `mkdir`, `ls`, `df`, `fat32`, `grep`, `cat`, `touch`, `write`, `append`, `rm`, `mkfile`, `sync`, `arnsmpeg` / `ffmpeg`, `zip`, `unzip`, `getexif`, `hex`, `edit`, `run`, `arns` |
+| **Files & Scripts** | `cd`, `pwd`, `mkdir`, `ls`, `df`, `fat32`, `grep`, `cat`, `touch`, `write`, `append`, `rm`, `mkfile`, `sync`, `arnsmpeg` / `ffmpeg`, `zip`, `unzip`, `getexif`, `hex`, `edit`, `run`, `arns`, `exec` / `./<app.elf>` |
 | **GFX & WM** | `wm`, `htop`, `video`, `sort`, `sheet` / `excel`, `raster`, `browse`, `paint`, `view`, `mandel`, `matrix`, `fire`, `gfx`, `fps` |
 | **Games** | `seigneurie`, `sand`, `breakout`, `raycast`, `snake`, `piano` |
 

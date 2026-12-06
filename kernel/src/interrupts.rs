@@ -4,7 +4,7 @@ use pc_keyboard::{HandleControl, Keyboard, ScancodeSet1, layouts};
 use pic8259::ChainedPics;
 use spin::{Lazy, Mutex};
 use x86_64::instructions::port::Port;
-use x86_64::structures::idt::{InterruptDescriptorTable, InterruptStackFrame};
+use x86_64::structures::idt::{InterruptDescriptorTable, InterruptStackFrame, PageFaultErrorCode};
 
 use crate::println;
 
@@ -84,6 +84,10 @@ impl InterruptIndex {
 static IDT: Lazy<InterruptDescriptorTable> = Lazy::new(|| {
     let mut idt = InterruptDescriptorTable::new();
     idt.breakpoint.set_handler_fn(breakpoint_handler);
+    idt.divide_error.set_handler_fn(divide_error_handler);
+    idt.invalid_opcode.set_handler_fn(invalid_opcode_handler);
+    idt.general_protection_fault.set_handler_fn(gpf_handler);
+    idt.page_fault.set_handler_fn(page_fault_handler);
     idt.double_fault.set_handler_fn(double_fault_handler);
     // Catch-all for spurious / unexpected PIC IRQs on real hardware (e.g. IRQ 7 / IRQ 15)
     for vec in PIC_1_OFFSET..(PIC_2_OFFSET + 8) {
@@ -105,6 +109,64 @@ pub fn init_idt() {
 
 extern "x86-interrupt" fn breakpoint_handler(stack_frame: InterruptStackFrame) {
     println!("EXCEPTION: BREAKPOINT\n{:#?}", stack_frame);
+}
+
+extern "x86-interrupt" fn divide_error_handler(stack_frame: InterruptStackFrame) {
+    if (stack_frame.code_segment.0 & 3) == 3 || crate::user::is_in_user_mode() {
+        crate::user::abort_current_user_process(
+            "SIGFPE (Divide Error #DE)",
+            -8,
+            stack_frame.instruction_pointer.as_u64(),
+            0,
+        );
+    }
+    panic!("EXCEPTION: DIVIDE ERROR\n{:#?}", stack_frame);
+}
+
+extern "x86-interrupt" fn invalid_opcode_handler(stack_frame: InterruptStackFrame) {
+    if (stack_frame.code_segment.0 & 3) == 3 || crate::user::is_in_user_mode() {
+        crate::user::abort_current_user_process(
+            "SIGILL (Invalid Opcode #UD)",
+            -4,
+            stack_frame.instruction_pointer.as_u64(),
+            0,
+        );
+    }
+    panic!("EXCEPTION: INVALID OPCODE\n{:#?}", stack_frame);
+}
+
+extern "x86-interrupt" fn gpf_handler(stack_frame: InterruptStackFrame, error_code: u64) {
+    if (stack_frame.code_segment.0 & 3) == 3 || crate::user::is_in_user_mode() {
+        crate::user::abort_current_user_process(
+            "SIGBUS (General Protection Fault #GP)",
+            -7,
+            stack_frame.instruction_pointer.as_u64(),
+            error_code,
+        );
+    }
+    panic!(
+        "EXCEPTION: GENERAL PROTECTION FAULT (err=0x{:X})\n{:#?}",
+        error_code, stack_frame
+    );
+}
+
+extern "x86-interrupt" fn page_fault_handler(
+    stack_frame: InterruptStackFrame,
+    error_code: PageFaultErrorCode,
+) {
+    let cr2 = x86_64::registers::control::Cr2::read_raw();
+    if (stack_frame.code_segment.0 & 3) == 3 || crate::user::is_in_user_mode() {
+        crate::user::abort_current_user_process(
+            "SIGSEGV (Page Fault #PF)",
+            -11,
+            stack_frame.instruction_pointer.as_u64(),
+            cr2,
+        );
+    }
+    panic!(
+        "EXCEPTION: PAGE FAULT (CR2=0x{:016X}, err={:?})\n{:#?}",
+        cr2, error_code, stack_frame
+    );
 }
 
 extern "x86-interrupt" fn double_fault_handler(

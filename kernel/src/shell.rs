@@ -1332,6 +1332,42 @@ fn execute(line: &str) {
         "panic" => {
             panic!("Manual kernel panic triggered by user!");
         }
+        "exec" => {
+            if arg.is_empty() {
+                println!("Usage: exec <file.elf>  (or ./<file.elf>)");
+                println!("Built-in Ring 3 ELF64 demos: 'exec hello.elf', 'exec crash.elf'");
+            } else {
+                let target = arg.trim();
+                let data_opt = if target.starts_with("/fat/") {
+                    crate::fat32::read_file(&target[4..]).ok()
+                } else {
+                    let (in_fat, fcwd) = {
+                        let s = SHELL.lock();
+                        (s.in_fat32, s.fat_cwd.clone())
+                    };
+                    if in_fat {
+                        crate::fat32::read_file(&resolve_fat_path(&fcwd, target)).ok()
+                    } else {
+                        crate::ramfs::read(&resolve_arns_path(target))
+                    }
+                };
+                match data_opt {
+                    Some(elf_bytes) => match crate::user::exec_elf(&elf_bytes) {
+                        Ok(code) => {
+                            vga_buffer::set_color(Color::LightCyan, Color::Black);
+                            println!("[Ring 3] '{}' exited with code {}", target, code);
+                            vga_buffer::clear_color();
+                        }
+                        Err(e) => {
+                            vga_buffer::set_color(Color::LightRed, Color::Black);
+                            println!("[Ring 3] Failed to execute '{}': {}", target, e);
+                            vga_buffer::clear_color();
+                        }
+                    },
+                    None => println!("exec: file not found: '{}'", target),
+                }
+            }
+        }
         "run" => {
             if arg.is_empty() {
                 println!("Usage: run <script.as> [args...] | run -e \"<code>\" | arns (REPL)");
@@ -2967,7 +3003,40 @@ fn execute(line: &str) {
             println!("{:02}:{:02}:{:02} UTC", dt.hour, dt.minute, dt.second);
         }
         _ => {
-            println!("Unknown command: '{}' (type 'help')", cmd);
+            if let Some(target) = cmd.strip_prefix("./") {
+                if target.is_empty() {
+                    println!("Usage: ./<file.elf>");
+                } else {
+                    let data_opt = {
+                        let (in_fat, fcwd) = {
+                            let s = SHELL.lock();
+                            (s.in_fat32, s.fat_cwd.clone())
+                        };
+                        if in_fat {
+                            crate::fat32::read_file(&resolve_fat_path(&fcwd, target)).ok()
+                        } else {
+                            crate::ramfs::read(&resolve_arns_path(target))
+                        }
+                    };
+                    match data_opt {
+                        Some(elf_bytes) => match crate::user::exec_elf(&elf_bytes) {
+                            Ok(code) => {
+                                vga_buffer::set_color(Color::LightCyan, Color::Black);
+                                println!("[Ring 3] '{}' exited with code {}", target, code);
+                                vga_buffer::clear_color();
+                            }
+                            Err(e) => {
+                                vga_buffer::set_color(Color::LightRed, Color::Black);
+                                println!("[Ring 3] Failed to execute '{}': {}", target, e);
+                                vga_buffer::clear_color();
+                            }
+                        },
+                        None => println!("Unknown command or file: '{}'", cmd),
+                    }
+                }
+            } else {
+                println!("Unknown command: '{}' (type 'help')", cmd);
+            }
         }
     }
 }
