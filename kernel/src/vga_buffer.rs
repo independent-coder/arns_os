@@ -1,14 +1,14 @@
 use alloc::collections::VecDeque;
 use core::fmt;
 use core::sync::atomic::{AtomicUsize, Ordering};
-use font8x8::{BASIC_FONTS, UnicodeFonts};
+
 use spin::Mutex;
 use x86_64::instructions::interrupts;
 
 use crate::fb;
 
-const MAX_ROWS: usize = 64;
-const MAX_COLS: usize = 160;
+const MAX_ROWS: usize = 96;
+const MAX_COLS: usize = 240;
 const SCROLLBACK_MAX: usize = 512;
 const BASE_CELL_W: usize = 8;
 const BASE_CELL_H: usize = 12;
@@ -163,7 +163,7 @@ fn render_cell_into(
         return;
     }
 
-    let glyph = BASIC_FONTS.get(ch.ascii_character as char).unwrap_or([0; 8]);
+    let glyph = crate::font::get_glyph(ch.ascii_character as char);
     for gy in 0..8usize {
         let bits = glyph[gy];
         if bits == 0 {
@@ -199,7 +199,7 @@ fn render_cell(row: usize, col: usize, ch: ScreenChar, underline_cursor: bool) {
     let py = row * cell_h;
     let (fr, fg, fb_c) = color_to_rgb(ch.fg);
     let (br, bg, bb) = color_to_rgb(ch.bg);
-    let glyph = BASIC_FONTS.get(ch.ascii_character as char).unwrap_or([0; 8]);
+    let glyph = crate::font::get_glyph(ch.ascii_character as char);
 
     fb::with_fb_no_present(|f| {
         f.fill_rect(px, py, cell_w, cell_h, br, bg, bb);

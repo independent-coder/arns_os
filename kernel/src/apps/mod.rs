@@ -5,6 +5,7 @@ pub mod crunch;
 pub mod editor;
 pub mod exif;
 pub mod fire;
+pub mod fonted;
 pub mod gfx_demo;
 pub mod grapher;
 pub mod hex;

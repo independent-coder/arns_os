@@ -8,6 +8,7 @@ use bootloader_api::{BootInfo, BootloaderConfig, entry_point};
 mod allocator;
 mod apps;
 mod drivers;
+mod font;
 mod fs;
 mod interrupts;
 mod memory;
@@ -22,7 +23,7 @@ mod user;
 mod vga_buffer;
 
 pub use apps::{
-    arnsmpeg, breakout, browser, crunch, editor, exif, fire, gfx_demo, grapher, hex, htop, mandel, matrix, paint, piano, raster, raycast, sand,
+    arnsmpeg, breakout, browser, crunch, editor, exif, fire, fonted, gfx_demo, grapher, hex, htop, mandel, matrix, paint, piano, raster, raycast, sand,
     seigneurie, sheet, snake, sortviz, video, viewer, wm,
 };
 pub use drivers::{ac97, ahci, ata, e1000, fb, hda, mouse, pci, rtc, rtl8168, sound, usb};

@@ -150,6 +150,7 @@ fn main() {
             "-cpu", "max",
             "-m", "4G",
             "-smp", "4",
+            "-device", "VGA,vgamem_mb=64",
             "-nic", "user,model=e1000,hostfwd=tcp::8080-:80,hostfwd=tcp::2121-:21,hostfwd=tcp::2122-:2122,hostfwd=tcp::2222-:22",
             "-device", "ide-hd,drive=arnsdisk,bus=ahci.0",
             "-device", "usb-ehci,id=ehci",

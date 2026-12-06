@@ -3,7 +3,6 @@ use alloc::vec;
 use alloc::vec::Vec;
 use bootloader_api::info::{FrameBuffer, PixelFormat};
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
-use font8x8::{BASIC_FONTS, UnicodeFonts};
 use spin::Mutex;
 
 pub struct Framebuffer {
@@ -326,7 +325,7 @@ impl Framebuffer {
         b: u8,
         scale: usize,
     ) {
-        let glyph = BASIC_FONTS.get(ch as char).unwrap_or([0; 8]);
+        let glyph = crate::font::get_glyph(ch as char);
         for gy in 0..8usize {
             let bits = glyph[gy];
             if bits == 0 {
@@ -530,4 +529,120 @@ pub fn tick_and_draw_fps(f: &mut Framebuffer) {
         f.fill_rect(bx, 4, bw, 16, 12, 16, 26);
         f.draw_str_8x8(bx + 4, 8, &label, 120, 255, 140, 1);
     }
+}
+
+// ============================= BOCHS / QEMU VBE LIVE RESOLUTION SWITCHING =============================
+
+const VBE_DISPI_IOPORT_INDEX: u16 = 0x01CE;
+const VBE_DISPI_IOPORT_DATA: u16 = 0x01CF;
+const VBE_DISPI_INDEX_ID: u16 = 0;
+const VBE_DISPI_INDEX_XRES: u16 = 1;
+const VBE_DISPI_INDEX_YRES: u16 = 2;
+const VBE_DISPI_INDEX_BPP: u16 = 3;
+const VBE_DISPI_INDEX_ENABLE: u16 = 4;
+const VBE_DISPI_INDEX_VIRT_WIDTH: u16 = 6;
+const VBE_DISPI_INDEX_VIRT_HEIGHT: u16 = 7;
+const VBE_DISPI_INDEX_X_OFFSET: u16 = 8;
+const VBE_DISPI_INDEX_Y_OFFSET: u16 = 9;
+const VBE_DISPI_INDEX_VIDEO_MEMORY_64K: u16 = 10;
+
+unsafe fn bga_write(index: u16, value: u16) {
+    use x86_64::instructions::port::Port;
+    unsafe {
+        Port::<u16>::new(VBE_DISPI_IOPORT_INDEX).write(index);
+        Port::<u16>::new(VBE_DISPI_IOPORT_DATA).write(value);
+    }
+}
+
+unsafe fn bga_read(index: u16) -> u16 {
+    use x86_64::instructions::port::Port;
+    unsafe {
+        Port::<u16>::new(VBE_DISPI_IOPORT_INDEX).write(index);
+        Port::<u16>::new(VBE_DISPI_IOPORT_DATA).read()
+    }
+}
+
+/// Returns total Bochs/QEMU VBE adapter VRAM in bytes if present.
+pub fn bga_vram_bytes() -> Option<usize> {
+    let id = unsafe { bga_read(VBE_DISPI_INDEX_ID) };
+    if !(0xB0C0..=0xB0C5).contains(&id) {
+        return None;
+    }
+    let blocks_64k = unsafe { bga_read(VBE_DISPI_INDEX_VIDEO_MEMORY_64K) } as usize;
+    if blocks_64k == 0 {
+        Some(16 * 1024 * 1024)
+    } else {
+        Some(blocks_64k * 65536)
+    }
+}
+
+/// Live-switch the linear framebuffer resolution via Bochs/QEMU VBE Display Interface (BGA).
+/// Works at runtime in QEMU (`-vga std` / `-device VGA`) and VirtualBox without rebooting.
+pub fn set_resolution(width: usize, height: usize) -> Result<(), &'static str> {
+    if width < 640 || height < 400 || width > 3840 || height > 2160 {
+        return Err("Resolution out of range (allowed: 640x400 .. 3840x2160)");
+    }
+    if (width & 7) != 0 {
+        return Err("Width must be a multiple of 8");
+    }
+
+    let Some(vram_total) = bga_vram_bytes() else {
+        return Err("Bochs/QEMU VBE adapter not detected (bare-metal GOP/VBE mode is fixed at boot)");
+    };
+
+    let new_bytes = width.checked_mul(height).and_then(|n| n.checked_mul(4))
+        .ok_or("Resolution overflow")?;
+    if new_bytes > vram_total {
+        return Err("Requested resolution exceeds adapter VRAM");
+    }
+
+    // Locate physical LFB address from existing framebuffer mapping
+    let cur_vram_virt = {
+        let guard = FB.lock();
+        guard.as_ref().map(|f| f.vram as u64)
+    }
+    .ok_or("Framebuffer not initialized")?;
+
+    let lfb_phys = crate::memory::virt_to_phys(cur_vram_virt)
+        .ok_or("Failed to resolve framebuffer physical address")?;
+
+    // Map full new VRAM region & enable PAT Write-Combining
+    let new_vram_ptr = crate::memory::map_mmio(lfb_phys, new_bytes)
+        .ok_or("Failed to map expanded framebuffer VRAM")?;
+    let _ = crate::memory::set_write_combining(new_vram_ptr as u64, new_bytes);
+
+    let new_back = vec![0u32; width * height];
+
+    unsafe {
+        bga_write(VBE_DISPI_INDEX_ENABLE, 0x0000);
+        bga_write(VBE_DISPI_INDEX_XRES, width as u16);
+        bga_write(VBE_DISPI_INDEX_YRES, height as u16);
+        bga_write(VBE_DISPI_INDEX_BPP, 32);
+        bga_write(VBE_DISPI_INDEX_VIRT_WIDTH, width as u16);
+        bga_write(VBE_DISPI_INDEX_VIRT_HEIGHT, height as u16);
+        bga_write(VBE_DISPI_INDEX_X_OFFSET, 0);
+        bga_write(VBE_DISPI_INDEX_Y_OFFSET, 0);
+        // Bit 0 = ENABLED, Bit 6 = LFB_ENABLED (0x41)
+        bga_write(VBE_DISPI_INDEX_ENABLE, 0x0041);
+    }
+
+    {
+        let mut guard = FB.lock();
+        if let Some(f) = guard.as_mut() {
+            f.vram = new_vram_ptr;
+            f.back = new_back;
+            f.buf_len = new_bytes;
+            f.width = width;
+            f.height = height;
+            f.stride = width;
+            f.bpp = 4;
+            f.format = PixelFormat::Bgr;
+            f.present();
+        }
+    }
+
+    FB_WIDTH.store(width, Ordering::Relaxed);
+    FB_HEIGHT.store(height, Ordering::Relaxed);
+
+    Ok(())
 }

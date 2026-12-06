@@ -1332,6 +1332,100 @@ fn execute(line: &str) {
         "panic" => {
             panic!("Manual kernel panic triggered by user!");
         }
+        "fonted" => {
+            let name = arg.trim();
+            crate::fonted::run(if name.is_empty() { None } else { Some(name) });
+        }
+        "font" => {
+            let trimmed = arg.trim();
+            if trimmed.is_empty() {
+                println!("Active OS font: {}", crate::font::current_name());
+                println!("Usage:");
+                println!("  font <default|bold|cyber|retro|thin>  - Switch live OS font preset");
+                println!("  font load <file.afnt|psf|fnt>         - Load custom/PSF font file");
+                println!("  font edit [file.afnt]                 - Open ArnsFont Studio HD editor");
+            } else if trimmed == "edit" {
+                crate::fonted::run(None);
+            } else if let Some(rest) = trimmed.strip_prefix("edit ") {
+                crate::fonted::run(Some(rest.trim()));
+            } else if let Some(path) = trimmed.strip_prefix("load ") {
+                let target = path.trim().trim_matches('"').trim_matches('\'');
+                let data_opt = if target.starts_with("/fat/") {
+                    crate::fat32::read_file(&target[4..]).ok()
+                } else {
+                    let (in_fat, fcwd) = {
+                        let s = SHELL.lock();
+                        (s.in_fat32, s.fat_cwd.clone())
+                    };
+                    if in_fat {
+                        crate::fat32::read_file(&resolve_fat_path(&fcwd, target)).ok()
+                    } else {
+                        crate::ramfs::read(&resolve_arns_path(target))
+                    }
+                };
+                match data_opt {
+                    Some(bytes) => match crate::font::decode_font_bytes(&bytes) {
+                        Ok(tbl) => {
+                            crate::font::apply_table(&tbl, Some(target));
+                            vga_buffer::clear_screen();
+                            vga_buffer::set_color(Color::LightGreen, Color::Black);
+                            println!("Loaded and applied font '{}' live across ArnsOS!", target);
+                            vga_buffer::clear_color();
+                        }
+                        Err(e) => println!("font load: {}", e),
+                    },
+                    None => println!("font load: file not found: '{}'", target),
+                }
+            } else if crate::font::apply_preset(trimmed) {
+                vga_buffer::clear_screen();
+                vga_buffer::set_color(Color::LightGreen, Color::Black);
+                println!("Switched live OS font to preset '{}'!", crate::font::current_name());
+                vga_buffer::clear_color();
+            } else {
+                println!("Unknown font preset '{}'. Try: default, bold, cyber, retro, thin, load <file>, edit [file]", trimmed);
+            }
+        }
+        "res" | "resolution" => {
+            let trimmed = arg.trim();
+            if trimmed.is_empty() {
+                let (w, h) = crate::fb::dimensions();
+                println!("Current resolution: {}x{} (32bpp)", w, h);
+                if let Some(vram) = crate::fb::bga_vram_bytes() {
+                    println!("Adapter: Bochs/QEMU VBE ({} MiB VRAM) — live switching supported!", vram / (1024 * 1024));
+                    println!("Usage: res <W>x<H>  (presets: 720p, 900p, 1080p, 1440p, 4k)");
+                } else {
+                    println!("Adapter: Fixed BIOS/UEFI GOP framebuffer.");
+                }
+            } else {
+                let parsed = match trimmed {
+                    "720p" => Some((1280usize, 720usize)),
+                    "900p" => Some((1600, 900)),
+                    "1080p" => Some((1920, 1080)),
+                    "1440p" => Some((2560, 1440)),
+                    "4k" | "2160p" => Some((3840, 2160)),
+                    _ => trimmed
+                        .split_once('x')
+                        .or_else(|| trimmed.split_once('X'))
+                        .and_then(|(ws, hs)| Some((ws.parse::<usize>().ok()?, hs.parse::<usize>().ok()?))),
+                };
+                match parsed {
+                    Some((w, h)) => match crate::fb::set_resolution(w, h) {
+                        Ok(()) => {
+                            vga_buffer::clear_screen();
+                            vga_buffer::set_color(Color::LightGreen, Color::Black);
+                            println!("Display resolution switched live to {}x{} (32bpp WC)!", w, h);
+                            vga_buffer::clear_color();
+                        }
+                        Err(e) => {
+                            vga_buffer::set_color(Color::LightRed, Color::Black);
+                            println!("res: {}", e);
+                            vga_buffer::clear_color();
+                        }
+                    },
+                    None => println!("Usage: res <W>x<H> | res 720p | 900p | 1080p | 1440p | 4k"),
+                }
+            }
+        }
         "torrent" => {
             crate::net::torrent::run(arg);
         }
