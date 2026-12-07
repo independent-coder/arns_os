@@ -12,7 +12,7 @@ use spin::Mutex;
 
 use crate::drivers::NetDevice;
 use crate::vga_buffer::{self, Color};
-use crate::{e1000, interrupts, println, ramfs, rtl8168};
+use crate::{e1000, interrupts, println, ramfs, rtl8125, rtl8168};
 
 pub(crate) const ETHERTYPE_ARP: u16 = 0x0806;
 pub(crate) const ETHERTYPE_IPV4: u16 = 0x0800;
@@ -52,6 +52,8 @@ static NET: Mutex<NetState> = Mutex::new(NetState {
 pub fn init() {
     let mut nic = NIC_DEV.lock();
     if let Some(dev) = e1000::probe() {
+        *nic = Some(Box::new(dev));
+    } else if let Some(dev) = rtl8125::probe() {
         *nic = Some(Box::new(dev));
     } else if let Some(dev) = rtl8168::probe() {
         *nic = Some(Box::new(dev));

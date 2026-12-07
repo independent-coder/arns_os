@@ -17,7 +17,7 @@ A freestanding 64-bit (`x86_64`) operating system written **100% in Rust**, boot
   - **Cooperative Service Manager** (`kernel/src/services.rs`, `service list|start|stop|restart|status`): auto-starts **`ftpd` (:21)** and **3s debounced `autosave`** at boot (plus `httpd`, `sshd`, `netd`) while using the shell or `ArnsWM 2.0`
   - **Instant HD Boot Screen** with real-time driver initialization progress bar (`AHCI` → `Audio` → `Ethernet/DHCP` → `ArnsFS` → `USB EHCI` → `FAT32`)
   - **PCI Bus Scanner** (`kernel/src/drivers/pci.rs`, `lspci`) + **100% Rust AHCI SATA 448 KiB Multi-PRDT DMA driver** (`kernel/src/drivers/ahci.rs`, `lsblk`, 896-sector scatter-gather bursts) + **USB 2.0 EHCI Host Controller & Mass Storage (BOT + SCSI 4 KiB bursts)** (`kernel/src/drivers/usb.rs`, `lsusb`): BIOS-to-OS handoff (`USBLEGSUP`), hot-rescan (`lsusb rescan`), verified on real USB flash drives on bare-metal hardware
-  - **Custom Networking Stack + TLS 1.3 + HTTP / FTP / SSH-2 Servers** (`kernel/src/drivers/e1000.rs`, `kernel/src/drivers/rtl8168.rs`, `kernel/src/net/`): Intel e1000 & Realtek RTL8168/8111 Gigabit DMA drivers, Ethernet II, ARP, IPv4, ICMP (`ping`), UDP/DNS (`nslookup`), **DHCP** (`dhcp`), **TCP + HTTP/HTTPS (TLS 1.3 `AES-128-GCM-SHA256`)** (`curl`, `speedtest`), **HTTP Web Server** (`httpd`, `http://localhost:8080`), **RFC 959 FTP Server** (`ftpd`, `localhost:2121`, PASV/EPSV, WinSCP/FileZilla verified with multi-megabyte transfers), and **Pure-Rust SSH-2 Server** (`sshd`, `ssh -p 2222 arns@localhost`, `ecdh-sha2-nistp256` + `ecdsa-sha2-nistp256` + `aes128-ctr` + `hmac-sha2-256`, interactive PTY shell & `exec`)
+  - **Custom Networking Stack + TLS 1.3 + HTTP / FTP / SSH-2 Servers** (`kernel/src/drivers/e1000.rs`, `kernel/src/drivers/rtl8125.rs`, `kernel/src/drivers/rtl8168.rs`, `kernel/src/net/`): Intel e1000, **Realtek RTL8125/8126 2.5GbE/5GbE**, & Realtek RTL8168/8111 Gigabit DMA drivers, Ethernet II, ARP, IPv4, ICMP (`ping`), UDP/DNS (`nslookup`), **DHCP** (`dhcp`), **TCP + HTTP/HTTPS (TLS 1.3 `AES-128-GCM-SHA256`)** (`curl`, `speedtest`), **HTTP Web Server** (`httpd`, `http://localhost:8080`), **RFC 959 FTP Server** (`ftpd`, `localhost:2121`, PASV/EPSV, WinSCP/FileZilla verified with multi-megabyte transfers), and **Pure-Rust SSH-2 Server** (`sshd`, `ssh -p 2222 arns@localhost`, `ecdh-sha2-nistp256` + `ecdsa-sha2-nistp256` + `aes128-ctr` + `hmac-sha2-256`, interactive PTY shell & `exec`)
   - **8259 PIC + PIT (60 Hz)** with hardware IRQ masking & lock-free PS/2 keyboard scancode ring-buffer
   - **PS/2 Mouse driver (IRQ 12)** + **CMOS Real-Time Clock (RTC)** + **PC Speaker audio**
   - **Psychedelic animated Kernel Panic BSOD** with glitch/plasma animation, 5-note synth alarm, clean filename reporting, and `R` to reboot
@@ -71,7 +71,7 @@ A freestanding 64-bit (`x86_64`) operating system written **100% in Rust**, boot
 | **Display** | 32-bit VBE / GOP linear framebuffer (`800×600`) | `1280×720` or higher |
 | **Input** | PS/2 keyboard & mouse (or USB with BIOS Legacy Emulation) | PS/2 KB + Mouse |
 | **Storage** | *Optional* — runs fully in RAM | AHCI SATA / ATA PIO (`ARNSFS01` 64-bit 5 GiB) + USB 2.0 EHCI FAT32 |
-| **Network** | *Optional* | Intel `e1000` (`8086:100e`) or Realtek `RTL8168/8111` (`10ec:8168`) |
+| **Network** | *Optional* | Intel `e1000` (`8086:100e`), Realtek `RTL8125/8126` 2.5GbE (`10ec:8125`), or Realtek `RTL8168/8111` (`10ec:8168`) |
 | **Audio** | *Optional* | Intel HDA or Intel AC'97 16-bit Stereo DMA + Legacy PC Speaker (`0x61` / PIT Ch. 2) |
 
 ---

@@ -55,8 +55,10 @@ struct Shell {
     history_nav: Option<usize>,
     env: BTreeMap<String, String>,
     in_fat32: bool,
+    in_ntfs: bool,
     arns_cwd: String,
     fat_cwd: String,
+    ntfs_cwd: String,
     fat_prefix: &'static str,
 }
 
@@ -124,13 +126,28 @@ static SHELL: Mutex<Shell> = Mutex::new(Shell {
     history_nav: None,
     env: BTreeMap::new(),
     in_fat32: false,
+    in_ntfs: false,
     arns_cwd: String::new(),
     fat_cwd: String::new(),
+    ntfs_cwd: String::new(),
     fat_prefix: "fat",
 });
 
 fn prompt_string(shell: &Shell) -> String {
-    if !shell.in_fat32 {
+    if shell.in_ntfs {
+        let rw = if crate::ntfs::is_write_allowed() { "[RW]" } else { "" };
+        if shell.ntfs_cwd.is_empty() || shell.ntfs_cwd == "/" {
+            alloc::format!("arns:/ntfs{}> ", rw)
+        } else {
+            let cwd = shell.ntfs_cwd.as_str();
+            if cwd.len() <= 24 {
+                alloc::format!("arns:/ntfs{}{}> ", rw, cwd)
+            } else {
+                let tail = &cwd[cwd.len() - 21..];
+                alloc::format!("arns:/ntfs{}/...{}> ", rw, tail)
+            }
+        }
+    } else if !shell.in_fat32 {
         if shell.arns_cwd.is_empty() {
             String::from("arns> ")
         } else if shell.arns_cwd.len() <= 24 {
@@ -156,6 +173,20 @@ fn prompt_string(shell: &Shell) -> String {
 fn resolve_arns_path(arg: &str) -> String {
     let cwd = SHELL.lock().arns_cwd.clone();
     crate::ramfs::normalize_path(&cwd, arg)
+}
+
+fn cwd_is_ntfs() -> (bool, String) {
+    let s = SHELL.lock();
+    if s.in_ntfs {
+        let p = if s.ntfs_cwd.is_empty() {
+            String::from("/")
+        } else {
+            s.ntfs_cwd.clone()
+        };
+        (true, p)
+    } else {
+        (false, String::new())
+    }
 }
 
 fn expand_arns_cwd(pat: &str) -> Vec<String> {
@@ -1799,12 +1830,14 @@ fn execute(line: &str) {
             let (maj, min) = crate::ahci::hba_version();
             vga_buffer::set_color(Color::LightCyan, Color::Black);
             println!(
-                "=== Block Devices (Backend: {} | AHCI: {} v{}.{:x} | EHCI: {}) ===",
+                "=== Block Devices (Backend: {} | AHCI: {} v{}.{:x} | NVMe RO: {} | EHCI: {} | xHCI: {}) ===",
                 crate::ramfs::backend_name(),
                 ctrls,
                 maj,
                 min,
-                crate::usb::controller_count()
+                crate::nvme::device_count(),
+                crate::usb::controller_count(),
+                crate::xhci::controller_count()
             );
             vga_buffer::clear_color();
             let mut rows: Vec<Vec<String>> = Vec::new();
@@ -1828,6 +1861,15 @@ fn execute(line: &str) {
                     String::from("PIO"),
                     String::from("-"),
                     String::from("Legacy ATA slave"),
+                ]);
+            }
+            for (idx, model, total_bytes, lba_sz) in crate::nvme::list_devices() {
+                rows.push(alloc::vec![
+                    alloc::format!("nvme{}", idx),
+                    alloc::format!("ns1 ({}B)", lba_sz),
+                    String::from("NVMe-RO"),
+                    fmt_size(total_bytes),
+                    alloc::format!("{} [READ-ONLY]", model),
                 ]);
             }
             for u in crate::usb::list_drives() {
@@ -1940,6 +1982,133 @@ fn execute(line: &str) {
                     println!("  [diag] {}", line);
                 }
                 vga_buffer::clear_color();
+            }
+            if arg == "xhci-init" {
+                let n = crate::xhci::takeover_and_init();
+                println!("xHCI BIOS-to-OS handoff & reset complete ({} controller(s) running).", n);
+            }
+            let xctrls = crate::xhci::list_controllers();
+            if !xctrls.is_empty() {
+                vga_buffer::set_color(Color::LightCyan, Color::Black);
+                println!("=== USB 3.x xHCI ({} controller(s)) ===", xctrls.len());
+                vga_buffer::clear_color();
+                for xc in &xctrls {
+                    println!(
+                        "  xhci{} [{:04x}:{:04x}] v{:x}.{:02x} | {} ports | {} | {} connected | HID: {} kbd, {} mouse",
+                        xc.index,
+                        xc.vendor_id,
+                        xc.device_id,
+                        xc.hci_version >> 8,
+                        xc.hci_version & 0xFF,
+                        xc.max_ports,
+                        if xc.os_owned { "OS-owned" } else if xc.running { "Running" } else { "Halted" },
+                        xc.ports.len(),
+                        xc.hid_keyboards,
+                        xc.hid_mice
+                    );
+                    for p in &xc.ports {
+                        println!(
+                            "    Port {:>2}: {} ({})",
+                            p.port_num,
+                            p.speed,
+                            if p.enabled { "Enabled" } else { "Connected" }
+                        );
+                    }
+                }
+            }
+        }
+        "ntfs" => {
+            let trimmed = arg.trim();
+            if trimmed == "-allow-write-access" {
+                crate::ntfs::set_write_access(true);
+                vga_buffer::set_color(Color::Yellow, Color::Black);
+                println!("WARNING: NVMe & NTFS write-access UNLOCKED (safe in-place overwrite only; MFT structure stays protected).");
+                println!("Run 'ntfs -read-only' to re-lock write protection.");
+                vga_buffer::clear_color();
+            } else if trimmed == "-read-only" || trimmed == "--read-only" {
+                crate::ntfs::set_write_access(false);
+                vga_buffer::set_color(Color::LightGreen, Color::Black);
+                println!("NVMe & NTFS write protection LOCKED (100% READ-ONLY).");
+                vga_buffer::clear_color();
+            } else if trimmed.is_empty() || trimmed == "info" {
+                let vols = crate::ntfs::list_volumes();
+                let mode = if crate::ntfs::is_write_allowed() { "RW-UNLOCKED" } else { "100% READ-ONLY" };
+                vga_buffer::set_color(Color::LightCyan, Color::Black);
+                println!("=== NTFS Volumes [{}] ({} mounted) ===", mode, vols.len());
+                vga_buffer::clear_color();
+                if vols.is_empty() {
+                    println!("  (no NTFS partitions detected on NVMe or AHCI SATA drives)");
+                } else {
+                    for (i, src, off, sz, bps) in vols {
+                        println!(
+                            "  [{}] {} @ +{} | {} ({}B/sec) [{}]",
+                            i,
+                            src,
+                            fmt_size(off),
+                            fmt_size(sz),
+                            bps,
+                            mode
+                        );
+                    }
+                    println!("Usage: cd /ntfs | ntfs ls [path] | ntfs cat <path> | ntfs cp <src> <dst> | ntfs select <N>");
+                    println!("       ntfs -allow-write-access | ntfs -read-only");
+                }
+            } else if let Some(rest) = trimmed.strip_prefix("select ") {
+                if let Ok(idx) = rest.trim().parse::<usize>() {
+                    if crate::ntfs::select_volume(idx) {
+                        println!("Selected NTFS volume [{}] (READ-ONLY).", idx);
+                    } else {
+                        println!("ntfs: invalid volume index {}", idx);
+                    }
+                }
+            } else if trimmed == "ls" || trimmed.starts_with("ls ") {
+                let path = trimmed.strip_prefix("ls").unwrap_or("").trim().trim_matches('"');
+                match crate::ntfs::list_dir(path) {
+                    Ok(entries) => {
+                        for e in entries {
+                            if e.is_dir {
+                                vga_buffer::set_color(Color::LightCyan, Color::Black);
+                                println!("  <DIR>        {}/", e.name);
+                                vga_buffer::clear_color();
+                            } else {
+                                println!("  {:>10}  {}", fmt_size(e.size), e.name);
+                            }
+                        }
+                    }
+                    Err(e) => println!("ntfs ls: {}", e),
+                }
+            } else if let Some(path) = trimmed.strip_prefix("cat ") {
+                let p = path.trim().trim_matches('"');
+                match crate::ntfs::read_file(p) {
+                    Ok(data) => {
+                        let show = data.len().min(65536);
+                        if let Ok(s) = core::str::from_utf8(&data[..show]) {
+                            println!("{}", s);
+                        } else {
+                            println!("(binary file, {} bytes — use 'ntfs cp' then 'hex'/'view'/'video')", data.len());
+                        }
+                    }
+                    Err(e) => println!("ntfs cat: {}", e),
+                }
+            } else if let Some(rest) = trimmed.strip_prefix("cp ") {
+                let parts = parse_quoted_args(rest);
+                if parts.len() < 2 {
+                    println!("Usage: ntfs cp \"<ntfs_path>\" <arnsfs_dest>");
+                } else {
+                    match crate::ntfs::read_file(&parts[0]) {
+                        Ok(data) => {
+                            let dest = resolve_arns_path(&parts[1]);
+                            let sz = data.len();
+                            crate::ramfs::write(&dest, &data);
+                            vga_buffer::set_color(Color::LightGreen, Color::Black);
+                            println!("Copied '{}' ({}) from NTFS [RO] -> ArnsFS '{}'", parts[0], fmt_size(sz as u64), dest);
+                            vga_buffer::clear_color();
+                        }
+                        Err(e) => println!("ntfs cp: {}", e),
+                    }
+                }
+            } else {
+                println!("Usage: ntfs [info | select <N> | ls [path] | cat <path> | cp <src> <dst>]");
             }
         }
         "net" | "ifconfig" => {
@@ -2366,12 +2535,36 @@ fn execute(line: &str) {
             }
         }
         "cd" => {
-            let target = arg.trim();
+            let mut target = arg.trim();
+            if let Some(stripped) = target.strip_suffix(" -allow-write-access") {
+                crate::ntfs::set_write_access(true);
+                vga_buffer::set_color(Color::Yellow, Color::Black);
+                println!("WARNING: NVMe & NTFS write-access UNLOCKED!");
+                vga_buffer::clear_color();
+                target = stripped.trim();
+            }
             if target.is_empty() || target == "/" || target == "/arns" || target == "~" {
                 let mut s = SHELL.lock();
                 s.in_fat32 = false;
+                s.in_ntfs = false;
                 s.arns_cwd.clear();
                 s.fat_cwd.clear();
+                s.ntfs_cwd.clear();
+            } else if target == "/ntfs" || target.starts_with("/ntfs/") {
+                if crate::ntfs::volume_count() == 0 {
+                    println!("No NTFS volume found on NVMe or AHCI SATA drives.");
+                } else {
+                    let sub = target.strip_prefix("/ntfs").unwrap_or("");
+                    let path = if sub.is_empty() { String::from("/") } else { resolve_fat_path("/", sub) };
+                    if crate::ntfs::list_dir(&path).is_ok() {
+                        let mut s = SHELL.lock();
+                        s.in_fat32 = false;
+                        s.in_ntfs = true;
+                        s.ntfs_cwd = path;
+                    } else {
+                        println!("Directory not found on NTFS: '{}'", path);
+                    }
+                }
             } else if target == "/usb" || target.starts_with("/usb/") {
                 let vols = crate::fat32::list_volumes();
                 let usb_vol = vols.iter().find(|v| v.device.starts_with("usb"));
@@ -2382,6 +2575,7 @@ fn execute(line: &str) {
                     if crate::fat32::list_dir(&path).is_ok() {
                         let mut s = SHELL.lock();
                         s.in_fat32 = true;
+                        s.in_ntfs = false;
                         s.fat_prefix = "usb";
                         s.fat_cwd = path;
                     } else {
@@ -2400,6 +2594,7 @@ fn execute(line: &str) {
                     if crate::fat32::list_dir(&path).is_ok() {
                         let mut s = SHELL.lock();
                         s.in_fat32 = true;
+                        s.in_ntfs = false;
                         s.fat_prefix = "fat";
                         s.fat_cwd = path;
                     } else {
@@ -2407,8 +2602,22 @@ fn execute(line: &str) {
                     }
                 }
             } else {
+                let (in_ntfs, ncwd) = cwd_is_ntfs();
                 let (in_fat, cwd) = cwd_is_fat32();
-                if !in_fat {
+                if in_ntfs {
+                    if target == ".." && (ncwd == "/" || ncwd.is_empty()) {
+                        let mut s = SHELL.lock();
+                        s.in_ntfs = false;
+                        s.ntfs_cwd.clear();
+                    } else {
+                        let next = resolve_fat_path(&ncwd, target);
+                        if crate::ntfs::list_dir(&next).is_ok() {
+                            SHELL.lock().ntfs_cwd = next;
+                        } else {
+                            println!("Directory not found on NTFS: '{}'", target);
+                        }
+                    }
+                } else if !in_fat {
                     let cur = SHELL.lock().arns_cwd.clone();
                     let next = crate::ramfs::normalize_path(&cur, target);
                     if crate::ramfs::is_dir(&next) {
@@ -2432,7 +2641,14 @@ fn execute(line: &str) {
         }
         "pwd" => {
             let s = SHELL.lock();
-            if !s.in_fat32 {
+            if s.in_ntfs {
+                let mode = if crate::ntfs::is_write_allowed() { "NTFS RW-UNLOCKED" } else { "NTFS READ-ONLY" };
+                if s.ntfs_cwd.is_empty() || s.ntfs_cwd == "/" {
+                    println!("/ntfs ({})", mode);
+                } else {
+                    println!("/ntfs{} ({})", s.ntfs_cwd, mode);
+                }
+            } else if !s.in_fat32 {
                 if s.arns_cwd.is_empty() {
                     println!("/ (ArnsFS)");
                 } else {
@@ -2445,6 +2661,10 @@ fn execute(line: &str) {
             }
         }
         "mkdir" => {
+            if cwd_is_ntfs().0 {
+                println!("mkdir: NTFS metadata modification is disabled for Windows safety (read-only / in-place write only).");
+                return;
+            }
             let (in_fat, cwd) = cwd_is_fat32();
             if arg.is_empty() {
                 println!("Usage: mkdir <dir>");
@@ -2543,6 +2763,42 @@ fn execute(line: &str) {
             }
         }
         "ls" => {
+            let (in_ntfs, ncwd) = cwd_is_ntfs();
+            if in_ntfs {
+                let path = if arg.is_empty() {
+                    ncwd
+                } else if !is_pattern(arg) {
+                    resolve_fat_path(&ncwd, arg)
+                } else {
+                    ncwd
+                };
+                let pat = if !arg.is_empty() && is_pattern(arg) { Some(arg) } else { None };
+                match crate::ntfs::list_dir(&path) {
+                    Ok(entries) => {
+                        let mut count = 0usize;
+                        for e in entries {
+                            if let Some(p) = pat {
+                                if !match_pattern(p, &e.name) {
+                                    continue;
+                                }
+                            }
+                            if e.is_dir {
+                                vga_buffer::set_color(Color::LightCyan, Color::Black);
+                                println!("  <DIR>        {}/", e.name);
+                                vga_buffer::clear_color();
+                            } else {
+                                println!("  {:>10}   {}", fmt_size(e.size), e.name);
+                            }
+                            count += 1;
+                        }
+                        if count == 0 {
+                            println!("  (empty)");
+                        }
+                    }
+                    Err(e) => println!("ls error: {}", e),
+                }
+                return;
+            }
             let (in_fat, cwd) = cwd_is_fat32();
             if in_fat {
                 let path = if arg.is_empty() {
@@ -2862,6 +3118,20 @@ fn execute(line: &str) {
         "cat" => {
             if arg.is_empty() {
                 println!("Usage: cat <filename>");
+            } else if cwd_is_ntfs().0 {
+                let (_, ncwd) = cwd_is_ntfs();
+                match crate::ntfs::read_file(&resolve_fat_path(&ncwd, arg)) {
+                    Ok(data) => match core::str::from_utf8(&data) {
+                        Ok(text) => {
+                            print!("{}", text);
+                            if !text.ends_with('\n') {
+                                println!();
+                            }
+                        }
+                        Err(_) => println!("<binary NTFS file: {} bytes>", data.len()),
+                    },
+                    Err(e) => println!("cat error: {}", e),
+                }
             } else if cwd_is_fat32().0 {
                 let (_, cwd) = cwd_is_fat32();
                 match crate::fat32::read_file(&resolve_fat_path(&cwd, arg)) {
@@ -2914,6 +3184,15 @@ fn execute(line: &str) {
         }
         "write" => {
             if let Some((name, content)) = arg.split_once(' ') {
+                let (in_ntfs, ncwd) = cwd_is_ntfs();
+                if in_ntfs {
+                    let p = resolve_fat_path(&ncwd, name.trim());
+                    match crate::ntfs::write_file_inplace(&p, content.as_bytes()) {
+                        Ok(()) => println!("Wrote {} bytes in-place to NTFS '{}'.", content.len(), p),
+                        Err(e) => println!("write error: {}", e),
+                    }
+                    return;
+                }
                 let (in_fat, cwd) = cwd_is_fat32();
                 if in_fat {
                     let p = resolve_fat_path(&cwd, name.trim());
@@ -2949,6 +3228,10 @@ fn execute(line: &str) {
             }
         }
         "rm" => {
+            if cwd_is_ntfs().0 {
+                println!("rm: NTFS file deletion is disabled for Windows safety.");
+                return;
+            }
             let (in_fat, cwd) = cwd_is_fat32();
             if arg.is_empty() {
                 println!("Usage: rm <filename | glob | /regex/>  (e.g. rm *.jpg)");

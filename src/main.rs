@@ -137,10 +137,29 @@ fn main() {
     ensure_disk_image();
     ensure_fat32_image();
 
-    let bios_path = env!("BIOS_PATH");
+    let uefi_mode = std::env::args().any(|a| a == "--uefi");
+    let xhci_hid = std::env::args().any(|a| a == "--xhci-hid");
+    let boot_path = if uefi_mode {
+        env!("UEFI_PATH")
+    } else {
+        env!("BIOS_PATH")
+    };
     let mut cmd = Command::new("qemu-system-x86_64");
+    if uefi_mode {
+        let ovmf = r"C:\Program Files\qemu\share\edk2-x86_64-code.fd";
+        if Path::new(ovmf).exists() {
+            cmd.args(["-drive", &format!("if=pflash,format=raw,readonly=on,file={}", ovmf)]);
+        } else {
+            eprintln!("Warning: OVMF firmware not found at {}", ovmf);
+        }
+        if xhci_hid {
+            cmd.args(["-device", "qemu-xhci,id=xhci", "-device", "usb-kbd,bus=xhci.0", "-device", "usb-mouse,bus=xhci.0"]);
+        } else {
+            cmd.args(["-device", "qemu-xhci,id=xhci"]);
+        }
+    }
     cmd.arg("-drive")
-        .arg(format!("format=raw,file={},index=0,media=disk", bios_path))
+        .arg(format!("format=raw,file={},index=0,media=disk", boot_path))
         .args(["-device", "ich9-ahci,id=ahci"])
         .arg("-drive")
         .arg(format!("id=arnsdisk,file={},format=raw,if=none", DISK_IMG))

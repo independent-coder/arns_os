@@ -31,7 +31,7 @@ fn main() {
     // Strip host user home path from compiled binary (no PII in panic/debug paths)
     if let Ok(home) = std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")) {
         let mut flags = String::from(
-            "-C relocation-model=static -C link-arg=-no-pie -C link-arg=-z -C link-arg=separate-loadable-segments --cfg aes_force_soft --cfg polyval_force_soft",
+            "-C relocation-model=static -C link-arg=-no-pie -C link-arg=--image-base=0xFFFFFFFF80000000 -C link-arg=-z -C link-arg=separate-loadable-segments --cfg aes_force_soft --cfg polyval_force_soft",
         );
         flags.push_str(&format!(" --remap-path-prefix={}=/src", home));
         cmd.env("CARGO_ENCODED_RUSTFLAGS", flags.replace(' ', "\x1f"));
@@ -73,8 +73,12 @@ fn main() {
         }
     }
 
+    let mut uefi_cfg = bootloader::BootConfig::default();
+    uefi_cfg.frame_buffer.minimum_framebuffer_width = Some(1920);
+    uefi_cfg.frame_buffer.minimum_framebuffer_height = Some(1080);
+
     bootloader::UefiBoot::new(&kernel)
-        .set_boot_config(&boot_cfg)
+        .set_boot_config(&uefi_cfg)
         .create_disk_image(&uefi_path)
         .expect("Failed to create UEFI disk image");
 

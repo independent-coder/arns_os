@@ -201,7 +201,13 @@ fn push_scancode(scancode: u8) {
 }
 
 #[inline]
+pub fn inject_scancode(scancode: u8) {
+    push_scancode(scancode);
+}
+
+#[inline]
 pub fn pop_scancode() -> Option<u8> {
+    crate::xhci::poll_hid();
     let tail = SCANCODE_TAIL.load(Ordering::Relaxed);
     if tail == SCANCODE_HEAD.load(Ordering::Acquire) {
         return None;

@@ -392,7 +392,9 @@ pub fn init(rsdp_addr: Option<u64>) {
         }
         let gdtr_ptr = (MAILBOX_PHYS + 0x20) as *mut u8;
         core::ptr::write_volatile(gdtr_ptr as *mut u16, (gdt.len() * 8 - 1) as u16);
-        core::ptr::write_volatile(gdtr_ptr.add(2) as *mut u32, gdt_phys as u32);
+        for (i, &b) in (gdt_phys as u32).to_le_bytes().iter().enumerate() {
+            core::ptr::write_volatile(gdtr_ptr.add(2 + i), b);
+        }
     }
 
     // Boot each AP via INIT -> SIPI -> SIPI

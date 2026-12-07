@@ -13,5 +13,6 @@ frequency = "never"
 rustflags = [
     "-C", "relocation-model=static",
     "-C", "link-arg=-no-pie",
+    "-C", "link-arg=--image-base=0xFFFFFFFF80000000",
     "-C", "link-arg=-z", "-C", "link-arg=separate-loadable-segments"
 ]

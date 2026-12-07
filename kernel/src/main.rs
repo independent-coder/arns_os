@@ -26,8 +26,8 @@ pub use apps::{
     arnsmpeg, breakout, browser, crunch, editor, exif, fire, fonted, gfx_demo, grapher, hex, htop, mandel, matrix, paint, piano, raster, raycast, sand,
     seigneurie, sheet, snake, sortviz, video, viewer, wm,
 };
-pub use drivers::{ac97, ahci, ata, e1000, fb, hda, mouse, pci, rtc, rtl8168, sound, usb};
-pub use fs::{archive, arnsaaz, arnszip, fat32, ramfs};
+pub use drivers::{ac97, ahci, ata, e1000, fb, hda, mouse, nvme, pci, rtc, rtl8125, rtl8168, sound, usb, xhci};
+pub use fs::{archive, arnsaaz, arnszip, fat32, ntfs, ramfs};
 pub use net::{ftpd, http, httpd, sshd};
 
 use core::panic::PanicInfo;
@@ -208,18 +208,21 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
 
     draw_boot_progress(10, "Waking SMP CPU cores (ACPI MADT / LAPIC)...");
     smp::init(rsdp_addr);
-    draw_boot_progress(18, "Initializing AHCI SATA DMA...");
+    draw_boot_progress(18, "Initializing AHCI SATA & NVMe (Read-Only)...");
     ahci::init();
+    nvme::init();
     draw_boot_progress(30, "Initializing Audio (HDA / AC'97)...");
     ac97::init();
     draw_boot_progress(45, "Initializing Ethernet & DHCP...");
     net::init();
     draw_boot_progress(65, "Mounting ArnsFS disk...");
     ramfs::init();
-    draw_boot_progress(85, "Scanning USB 2.0 EHCI Mass Storage...");
+    draw_boot_progress(80, "Scanning USB 2.0 EHCI & USB 3.x xHCI...");
     usb::init();
-    draw_boot_progress(95, "Mounting FAT32 volumes...");
+    xhci::init();
+    draw_boot_progress(92, "Mounting FAT32 & NTFS (Read-Only) volumes...");
     fat32::init();
+    ntfs::init();
     let autosave_ok = services::start("autosave", None).is_ok();
     let ftpd_ok = services::start("ftpd", None).is_ok();
     draw_boot_progress(100, "Ready!");
@@ -246,6 +249,16 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
             "Services: {} {}",
             if ftpd_ok { "ftpd (:21)" } else { "" },
             if autosave_ok { "autosave (60s)" } else { "" }
+        );
+    }
+    if let Some(xs) = xhci::boot_summary() {
+        println!("{}", xs);
+    }
+    if nvme::device_count() > 0 || ntfs::volume_count() > 0 {
+        println!(
+            "Storage : {} NVMe RO drive(s) | {} NTFS RO volume(s) (try 'cd /ntfs')",
+            nvme::device_count(),
+            ntfs::volume_count()
         );
     }
     println!("Type 'help' for a list of commands.\n");

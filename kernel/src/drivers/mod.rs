@@ -5,11 +5,14 @@ pub mod e1000;
 pub mod fb;
 pub mod hda;
 pub mod mouse;
+pub mod nvme;
 pub mod pci;
 pub mod rtc;
+pub mod rtl8125;
 pub mod rtl8168;
 pub mod sound;
 pub mod usb;
+pub mod xhci;
 
 /// Trait implemented by Ethernet NIC drivers (see `e1000.rs` and `rtl8168.rs`).
 /// Any driver implementing this trait automatically gets ARP, IPv4, DHCP, DNS,

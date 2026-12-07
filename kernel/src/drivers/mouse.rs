@@ -199,8 +199,29 @@ pub fn handle_byte(byte: u8) {
     }
 }
 
+/// Inject a relative USB HID mouse movement/button/wheel event (from xHCI USB HID driver).
+pub fn inject_hid_event(dx: i32, dy: i32, buttons: u8, wheel: i32) {
+    let x = (MOUSE_X.load(Ordering::Relaxed) + dx / 2).clamp(0, 319);
+    let y = (MOUSE_Y.load(Ordering::Relaxed) + dy / 2).clamp(0, 199);
+    MOUSE_X.store(x, Ordering::Relaxed);
+    MOUSE_Y.store(y, Ordering::Relaxed);
+
+    let (fb_w, fb_h) = crate::fb::dimensions();
+    let max_x = (fb_w as i32 - 1).max(319);
+    let max_y = (fb_h as i32 - 1).max(199);
+    let hx = (MOUSE_HD_X.load(Ordering::Relaxed) + dx).clamp(0, max_x);
+    let hy = (MOUSE_HD_Y.load(Ordering::Relaxed) + dy).clamp(0, max_y);
+    MOUSE_HD_X.store(hx, Ordering::Relaxed);
+    MOUSE_HD_Y.store(hy, Ordering::Relaxed);
+    MOUSE_BUTTONS.store(buttons & 0x07, Ordering::Relaxed);
+    if wheel != 0 {
+        MOUSE_SCROLL.fetch_add(wheel, Ordering::Relaxed);
+    }
+}
+
 /// Returns `(x, y, buttons)` where `buttons` bit 0 = left, bit 1 = right, bit 2 = middle.
 pub fn state() -> (i32, i32, u8) {
+    crate::xhci::poll_hid();
     (
         MOUSE_X.load(Ordering::Relaxed),
         MOUSE_Y.load(Ordering::Relaxed),
@@ -210,6 +231,7 @@ pub fn state() -> (i32, i32, u8) {
 
 /// Returns `(x, y, buttons)` in native HD framebuffer pixel coordinates `(0..fb_w, 0..fb_h)`.
 pub fn state_hd() -> (i32, i32, u8) {
+    crate::xhci::poll_hid();
     (
         MOUSE_HD_X.load(Ordering::Relaxed),
         MOUSE_HD_Y.load(Ordering::Relaxed),
