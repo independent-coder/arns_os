@@ -13,6 +13,7 @@
 **A freestanding 64-bit (`x86_64`) operating system written 100% in pure Rust (`#![no_std]`, 0% C)**  
 Booting natively on **QEMU (BIOS & UEFI OVMF)** and **real bare-metal PCs** — from a 2010 4 GB laptop to a 12-core UEFI desktop — in a **~7 MiB** image.
 
+[![Docs](https://img.shields.io/badge/Docs-GitHub%20Pages-7aa2f7?style=flat-square&logo=github)](https://independent-coder.github.io/arns_os/)
 [![Status](https://img.shields.io/badge/Status-Heavy%20WIP-yellow?style=flat-square)](#)
 [![PRs Welcome](https://img.shields.io/badge/PRs-Welcome-brightgreen?style=flat-square)](#-contributing)
 [![Language](https://img.shields.io/badge/Rust-100%25%20%23!%5Bno__std%5D-orange?style=flat-square&logo=rust)](https://www.rust-lang.org/)

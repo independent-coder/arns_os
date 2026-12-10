@@ -1,0 +1,348 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ArnsOS v1.3.0 — Pure-Rust x86_64 Bare-Metal OS Docs</title>
+  <meta name="description" content="Official documentation for ArnsOS — a 100% pure Rust (#![no_std], 0% C) 64-bit x86_64 bare-metal operating system with SMP, Ring 3 ELF, ArnsAI GGUF LLM, 4K H.264, ArnsView 3.0, and BitTorrent." />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <button id="mobile-toggle" class="mobile-toggle">Menu</button>
+
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="brand-logo">A</div>
+      <div>
+        <div class="brand-title">ArnsOS <span class="brand-ver">v1.3.0</span></div>
+        <div style="font-size:0.74rem;color:var(--text-dim);">100% Pure Rust • 0% C</div>
+      </div>
+    </div>
+
+    <div class="nav-group">Overview</div>
+    <a class="nav-link active" href="#overview">Introduction</a>
+    <a class="nav-link" href="#screenshots">Screenshots</a>
+    <a class="nav-link" href="#quickstart">Quick Start &amp; USB Boot</a>
+
+    <div class="nav-group">Guides</div>
+    <a class="nav-link" href="#commands">Command Reference</a>
+    <a class="nav-link" href="#arnsai">ArnsAI (Local LLM)</a>
+    <a class="nav-link" href="#arnsview">ArnsView 3.0 &amp; Screenshots</a>
+    <a class="nav-link" href="#input">LineEditor &amp; Locales</a>
+
+    <div class="nav-group">Development</div>
+    <a class="nav-link" href="#arnsscript">ArnsScript 2.0</a>
+    <a class="nav-link" href="#ring3">Ring 3 ELF &amp; arns_std</a>
+    <a class="nav-link" href="#architecture">Architecture &amp; Drivers</a>
+    <a class="nav-link" href="#requirements">Hardware &amp; Credits</a>
+
+    <div class="nav-group">Links</div>
+    <a class="nav-link" href="https://github.com/independent-coder/arns_os" target="_blank" rel="noopener">GitHub Repository ↗</a>
+    <a class="nav-link" href="https://github.com/independent-coder/arns_os/releases" target="_blank" rel="noopener">Releases ↗</a>
+  </aside>
+
+  <main class="main">
+    <!-- HERO -->
+    <div id="overview" class="hero">
+      <div class="badges">
+        <span class="badge orange">Heavy WIP</span>
+        <span class="badge green">100% Rust #![no_std]</span>
+        <span class="badge blue">0% C Code</span>
+        <span class="badge purple">Higher-Half x86_64 • BIOS + UEFI</span>
+      </div>
+      <h1><span>ArnsOS</span> Documentation</h1>
+      <p>
+        A freestanding 64-bit (<code>x86_64</code>) operating system written 100% in pure Rust — booting on
+        <strong>QEMU (BIOS &amp; UEFI)</strong> and <strong>real bare-metal PCs</strong> in a ~7 MiB image, with
+        multi-core SMP, Ring 3 ELF userspace, local GGUF LLM inference, 4K H.264 video, NTFS/FAT32/ArnsFS, and a full pure-Rust TCP/TLS 1.3 stack.
+      </p>
+      <div class="cta-row">
+        <a class="btn primary" href="#quickstart">Get Started</a>
+        <a class="btn" href="#commands">Browse Commands</a>
+        <a class="btn" href="https://github.com/independent-coder/arns_os" target="_blank" rel="noopener">View on GitHub ↗</a>
+      </div>
+    </div>
+
+    <div class="callout">
+      <strong>⚠️ Heavy Work In Progress (WIP):</strong> ArnsOS is an active, experimental bare-metal OS under rapid development.
+      APIs, UI, and driver support evolve continuously — issues, bare-metal test reports, and pull requests are always welcome!
+      <br />
+      <strong>🤖 Transparency Note:</strong> Built over many hours of human-directed design, debugging, and real hardware testing using
+      <strong>Google Antigravity (AGY)</strong> powered by <strong>Gemini 4 Neon</strong>.
+    </div>
+
+    <div class="cards">
+      <div class="card">
+        <h4>⚡ True Multi-Core SMP + SIMD</h4>
+        <p>ACPI MADT + LAPIC work-stealing across up to 12+ cores (3.9× speedup on 4 cores), hardware SSE2 target + runtime AVX2/FMA3 &amp; bare-metal AVX-512F.</p>
+      </div>
+      <div class="card">
+        <h4>🧠 ArnsAI Bare-Metal LLM</h4>
+        <p>Pure-Rust GGUF v2/v3 Transformer (<code>Q4_0</code>, <code>Q8_0</code>, <code>Q4_K</code>, <code>Q5_K</code>, <code>Q6_K</code>) with auto ChatML/Llama-3 templates &amp; multi-turn memory.</p>
+      </div>
+      <div class="card">
+        <h4>🎬 4K H.264 + ArnsView 3.0</h4>
+        <p>SIMD-accelerated 1080p30/4K H.264 + AAC/MP3 player, HD photo studio &amp; gallery, live 4K resolution switching, and lossless PNG/BMP screenshots.</p>
+      </div>
+      <div class="card">
+        <h4>🌐 Pure-Rust Net &amp; Storage</h4>
+        <p>e1000, RTL8125 2.5GbE, RTL8168, TLS 1.3, HTTP/FTP/SSH-2, BitTorrent (2.4+ MiB/s), AHCI SATA, PCIe NVMe (RO), NTFS (RO), FAT32, xHCI USB 3.x HID.</p>
+      </div>
+    </div>
+
+    <!-- SCREENSHOTS -->
+    <section id="screenshots">
+      <h2>📸 Native Screenshots</h2>
+      <p style="color:var(--text-dim);font-size:0.92rem;">
+        <em>All screenshots below were captured natively inside ArnsOS <code>v1.3.0</code> (December 10, 2026) using the built-in pure-Rust lossless PNG screenshot engine (<code>F12</code> / <code>screenshot</code>). Visuals and UI are subject to change as development progresses. Click any image to zoom.</em>
+      </p>
+      <div class="gallery">
+        <figure class="shot">
+          <img src="screenshots/boot_banner.png" alt="ArnsOS Boot Banner" loading="lazy" />
+          <figcaption>Bare-Metal Boot &amp; HD Console (v1.3.0)</figcaption>
+        </figure>
+        <figure class="shot">
+          <img src="screenshots/arnsai_qwen25.png" alt="ArnsAI Qwen2.5-1.5B Local LLM" loading="lazy" />
+          <figcaption>ArnsAI — Qwen2.5-1.5B-Instruct (ChatML, AVX2+FMA3, Multi-Turn)</figcaption>
+        </figure>
+        <figure class="shot">
+          <img src="screenshots/shell_help_pci.png" alt="Shell Reference, ArnsMPEG & PCI" loading="lazy" />
+          <figcaption>Shell Command Reference, ArnsMPEG &amp; PCI Bus Inspector</figcaption>
+        </figure>
+        <figure class="shot">
+          <img src="screenshots/mandelbrot_128bit.png" alt="128-bit Mandelbrot Deep Zoom" loading="lazy" />
+          <figcaption>128-bit Fixed-Point Mandelbrot Deep Zoom (2^16)</figcaption>
+        </figure>
+        <figure class="shot">
+          <img src="screenshots/matrix.png" alt="HD Matrix Digital Rain" loading="lazy" />
+          <figcaption>HD Matrix Digital Rain</figcaption>
+        </figure>
+        <figure class="shot">
+          <img src="screenshots/raster_chaos.jpg" alt="ArnsRasterPlayground GDI-CHAOS" loading="lazy" />
+          <figcaption>ArnsRasterPlayground — GDI BitBlt / ROP Chaos</figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <!-- QUICK START -->
+    <section id="quickstart">
+      <h2>🛠️ Quick Start &amp; Bare-Metal USB Boot</h2>
+      <h3>Prerequisites</h3>
+      <ul>
+        <li><strong>Rust nightly</strong> with <code>rust-src</code>: <code>rustup component add rust-src</code></li>
+        <li><strong>QEMU</strong> (<code>qemu-system-x86_64</code> in your <code>PATH</code>)</li>
+      </ul>
+
+      <h3>Run in QEMU</h3>
+      <pre><code># Clone the repository
+git clone https://github.com/independent-coder/arns_os.git
+cd arns_os
+
+# Recommended: Release build (LTO + SSE2/AVX2 + 4 cores)
+cargo run --release
+
+# Boot in UEFI mode (OVMF + xHCI USB 3.x)
+cargo run --release -- --uefi
+
+# Boot in UEFI mode with USB HID Keyboard &amp; Mouse on xHCI
+cargo run --release -- --uefi --xhci-hid</code></pre>
+
+      <h3>Flash to Real Hardware (USB)</h3>
+      <p>Every build generates ready-to-flash images in <code>dist/</code>:</p>
+      <ul>
+        <li><code>dist/arns_os_bios.img</code> — Legacy BIOS / MBR (CHS-patched for older laptops)</li>
+        <li><code>dist/arns_os_uefi.img</code> — Modern 64-bit UEFI (disable Secure Boot in BIOS)</li>
+      </ul>
+      <p>Write either image to a USB drive with <strong>Rufus</strong> (<em>DD Image</em> mode) or <strong>balenaEtcher</strong>, then boot from USB.</p>
+    </section>
+
+    <!-- COMMAND REFERENCE -->
+    <section id="commands">
+      <h2>⌨️ Interactive Command Reference</h2>
+      <div class="cmd-controls">
+        <input id="cmd-search" class="search-input" type="search" placeholder="Search commands (e.g. ai, ntfs, screenshot, keymap, torrent)..." />
+        <div class="chips">
+          <button class="chip active" data-cat="all">All</button>
+          <button class="chip" data-cat="ai">AI</button>
+          <button class="chip" data-cat="gfx">GFX &amp; Media</button>
+          <button class="chip" data-cat="sys">System</button>
+          <button class="chip" data-cat="net">Network</button>
+          <button class="chip" data-cat="files">Files &amp; Dev</button>
+          <button class="chip" data-cat="games">Games</button>
+        </div>
+      </div>
+
+      <table id="cmd-table">
+        <thead>
+          <tr><th>Command</th><th>Category</th><th>Description</th></tr>
+        </thead>
+        <tbody>
+          <tr data-cat="ai"><td><code>ai &lt;model.gguf&gt;</code></td><td>AI</td><td>Interactive streaming local LLM chat (alias: <code>llm</code>). Use <code>ai info &lt;model.gguf&gt;</code> to inspect metadata.</td></tr>
+          <tr data-cat="gfx"><td><code>view [file|dir]</code></td><td>GFX &amp; Media</td><td>ArnsView 3.0 — HD photo viewer, 4-col gallery grid, live color/filter studio, RGB histogram, EXIF, slideshow, NTFS/FAT32/ArnsFS.</td></tr>
+          <tr data-cat="gfx"><td><code>screenshot</code> / <code>ss</code></td><td>GFX &amp; Media</td><td>Capture full native HD screen (<code>ss png</code>, <code>ss raw</code>, <code>ss iaz</code>, <code>ss delay 3</code>, <code>ss mode raw|png</code>). Global hotkey: <code>F12</code> / <code>PrintScreen</code>.</td></tr>
+          <tr data-cat="gfx"><td><code>video &lt;file&gt;</code></td><td>GFX &amp; Media</td><td>1080p30 / 4K UHD H.264/AVC + AAC/MP3 stereo video player (MP4/MOV/AVI/MPG).</td></tr>
+          <tr data-cat="gfx"><td><code>res &lt;mode&gt;</code></td><td>GFX &amp; Media</td><td>Switch HD resolution live in QEMU/Bochs: <code>res 720p|900p|1080p|1440p|4k|&lt;W&gt;x&lt;H&gt;</code>.</td></tr>
+          <tr data-cat="gfx"><td><code>font</code> / <code>fonted</code></td><td>GFX &amp; Media</td><td>Live OS bitmap font switcher (5 presets + <code>.afnt</code>/PSF1/PSF2) and interactive 8×8 pixel font studio.</td></tr>
+          <tr data-cat="gfx"><td><code>wm</code></td><td>GFX &amp; Media</td><td>ArnsWM 2.0 native HD desktop environment with 6 windows &amp; dock.</td></tr>
+          <tr data-cat="gfx"><td><code>paint</code></td><td>GFX &amp; Media</td><td>ArnsPaint Studio HD 2.0 drawing application.</td></tr>
+          <tr data-cat="gfx"><td><code>mandel</code> / <code>raster</code> / <code>matrix</code> / <code>fire</code></td><td>GFX &amp; Media</td><td>128/256-bit Mandelbrot fractal, GDI BitBlt chaos playground, Matrix rain, and Doom fire.</td></tr>
+          <tr data-cat="sys"><td><code>keymap &lt;us|ca|fr&gt;</code></td><td>System</td><td>Switch keyboard layout live (alias: <code>locale</code>): US QWERTY, Canadian French (Québécois), or French AZERTY.</td></tr>
+          <tr data-cat="sys"><td><code>htop</code> / <code>fetch</code> / <code>bench</code></td><td>System</td><td>Live per-core SMP monitor, OS neofetch summary, and multi-core SMP benchmark.</td></tr>
+          <tr data-cat="sys"><td><code>lspci</code> / <code>lsblk</code> / <code>lsusb</code> / <code>cpuid</code></td><td>System</td><td>Inspect PCI devices, AHCI/NVMe drives, USB EHCI/xHCI controllers &amp; HID devices, and CPU features.</td></tr>
+          <tr data-cat="sys"><td><code>service &lt;list|start|stop&gt;</code></td><td>System</td><td>Manage background services (<code>ftpd</code>, <code>httpd</code>, <code>sshd</code>, <code>autosave</code>).</td></tr>
+          <tr data-cat="sys"><td><code>audio</code> / <code>play &lt;file&gt;</code> / <code>piano</code></td><td>System</td><td>Intel HDA / AC'97 48 kHz stereo playback (FLAC, MP3, AAC, WAV, QOA, AAZ1) &amp; polyphonic synth.</td></tr>
+          <tr data-cat="net"><td><code>torrent &lt;file.torrent&gt;</code></td><td>Network</td><td>ArnsTorrent BitTorrent client (HTTP/HTTPS/UDP trackers, SOCKS5 proxy, SHA-1 verified, 16-peer mux, <code>.part</code> resume).</td></tr>
+          <tr data-cat="net"><td><code>curl</code> / <code>browse</code> / <code>speedtest</code></td><td>Network</td><td>TLS 1.3 HTTPS client, ArnsWeb graphical browser, and download throughput test.</td></tr>
+          <tr data-cat="net"><td><code>httpd</code> / <code>ftpd</code> / <code>sshd</code></td><td>Network</td><td>Built-in HTTP web server (:8080), RFC 959 FTP server (:2121), and pure-Rust SSH-2 server (:2222).</td></tr>
+          <tr data-cat="net"><td><code>net</code> / <code>dhcp</code> / <code>ping</code> / <code>nslookup</code></td><td>Network</td><td>Inspect NIC (e1000 / RTL8125 / RTL8168), renew DHCP lease, ICMP ping, and DNS lookup.</td></tr>
+          <tr data-cat="files"><td><code>ntfs</code> / <code>fat32</code> / <code>cd /ntfs</code></td><td>Files &amp; Dev</td><td>Mount &amp; browse Windows NTFS volumes (Read-Only by default; gated <code>-allow-write-access</code>) and FAT32/USB drives.</td></tr>
+          <tr data-cat="files"><td><code>arnsmpeg</code> / <code>ffmpeg</code></td><td>Files &amp; Dev</td><td>Universal media transcoder &amp; archive tool (13 image formats, 8 audio codecs, H.264 video, ZIP/RAR4/RAR5/Zstd/XZ/Brotli).</td></tr>
+          <tr data-cat="files"><td><code>getexif &lt;file&gt;</code></td><td>Files &amp; Dev</td><td>Streaming anti-OOM metadata inspector for MP4/H.264/AAC/JPEG EXIF/PNG/WebP/FLAC/archives.</td></tr>
+          <tr data-cat="files"><td><code>edit</code> / <code>hex</code> / <code>sheet</code></td><td>Files &amp; Dev</td><td>ArnsEdit 2.0 Tokyo Night code editor, 3-pane hex viewer, and spreadsheet.</td></tr>
+          <tr data-cat="files"><td><code>run &lt;file.as&gt;</code> / <code>arns</code></td><td>Files &amp; Dev</td><td>Execute ArnsScript 2.0 programs or open the interactive REPL.</td></tr>
+          <tr data-cat="files"><td><code>exec &lt;app.elf&gt;</code> / <code>./app.elf</code></td><td>Files &amp; Dev</td><td>Load and execute isolated Ring 3 ELF64 binaries (try built-in <code>./hello.elf</code> or <code>./crash.elf</code>).</td></tr>
+          <tr data-cat="games"><td><code>seigneurie</code> / <code>sand</code> / <code>raycast</code></td><td>Games</td><td><em>La Seigneurie (1665)</em> economy sim, 12-element falling sand sandbox, and 3D textured Wolfenstein raycaster.</td></tr>
+          <tr data-cat="games"><td><code>snake</code> / <code>breakout</code></td><td>Games</td><td>Native HD Snake and mouse-controlled Breakout.</td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <!-- ARNSAI -->
+    <section id="arnsai">
+      <h2>🧠 ArnsAI — Local Bare-Metal LLM Engine</h2>
+      <p>
+        <strong>ArnsAI</strong> (<code>kernel/src/apps/ai.rs</code>) is a 100% pure-Rust <code>#![no_std]</code> GGUF v2/v3 Transformer inference engine with zero external ML libraries.
+      </p>
+      <ul>
+        <li><strong>Quantizations:</strong> <code>Q4_0</code>, <code>Q8_0</code>, <code>Q4_K</code>, <code>Q5_K</code>, <code>Q6_K</code>, <code>F16</code>, <code>F32</code> (compatible with 99% of HuggingFace GGUFs, including <code>Q4_K_M</code> &amp; <code>Q5_K_M</code>).</li>
+        <li><strong>Architectures:</strong> LLaMA, SmolLM / SmolLM2, TinyLlama, Llama-3.2, Mistral, Qwen2 / Qwen2.5 (RMSNorm, RoPE/NeoX-RoPE, GQA + KV-Cache, SwiGLU).</li>
+        <li><strong>3-Tier Runtime SIMD + SMP:</strong> Automatically dispatches <strong>AVX-512F</strong> (bare-metal) → <strong>AVX2+FMA3</strong> → <strong>SSE2</strong>, parallelized across all CPU cores via <code>smp::parallel_for</code>.</li>
+        <li><strong>Auto Chat Templates &amp; Memory:</strong> Detects <strong>ChatML</strong>, <strong>Llama-3</strong>, or <strong>Zephyr</strong> automatically from the vocabulary and preserves multi-turn KV-cache history (type <code>clear</code> to reset memory, <code>Esc</code> to stop generation).</li>
+      </ul>
+      <pre><code># Inspect any GGUF model (from ArnsFS, /ntfs/..., or /fat/...)
+ai info qwen2.5-1.5b-instruct-q4_0.gguf
+
+# Start multi-turn interactive chat
+ai qwen2.5-1.5b-instruct-q4_0.gguf
+
+# Single-shot prompt
+ai smollm2-360m-instruct-q8_0.gguf "Explain paging in x86_64 in 3 lines"</code></pre>
+      <div class="callout info">
+        <strong>Verified Benchmarks (QEMU 4 cores, AVX2+FMA3):</strong> <code>SmolLM2-360M-Instruct-Q8_0</code> @ <strong>26.5 tok/s</strong> • <code>Qwen2.5-1.5B-Instruct-Q4_0</code> @ <strong>6.5 tok/s</strong>. On a 12-core bare-metal desktop with AVX-512F and 28 GiB RAM, 3B–7B models run natively.
+      </div>
+    </section>
+
+    <!-- ARNSVIEW & SCREENSHOTS -->
+    <section id="arnsview">
+      <h2>🖼️ ArnsView 3.0 &amp; Super-HD Screenshots</h2>
+      <h3>ArnsView 3.0 (<code>view</code>)</h3>
+      <p>Supports 13 image formats (PNG, JPEG, WebP, GIF, QOI, BMP, TGA, ICO, IAZ, PPM/PGM/PBM) across ArnsFS, FAT32, NTFS, and HTTP/HTTPS.</p>
+      <ul>
+        <li><strong>Gallery Grid Mode:</strong> Run <code>view</code> with no arguments (or press <code>G</code>) to browse a 4-column lazy thumbnail grid.</li>
+        <li><strong>Clickable HD Toolbar:</strong> Prev/Next, Grid, Zoom (<code>-</code>/<code>1:1</code>/<code>+</code>/<code>FIT</code>), Rotate, Flip H/V, Edit Studio, Slideshow (4s), Info+Histogram, Quit.</li>
+        <li><strong>Zoom-to-Cursor &amp; Minimap:</strong> Mouse wheel zooms toward your cursor; a live minimap appears bottom-right when zoomed in.</li>
+        <li><strong>Live Color &amp; Filter Studio (<code>E</code>):</strong> Multi-core real-time Brightness, Contrast, Saturation, 7 presets (<code>Normal</code>, <code>B&amp;W</code>, <code>Sepia</code>, <code>Invert</code>, <code>Warm</code>, <code>Cool</code>, <code>Vintage</code>), and lossless <strong>Save BMP</strong> (<code>Ctrl+S</code>).</li>
+        <li><strong>Oversized Image Pop-up:</strong> Images over 8192×8192 display a clean modal dialog with a one-click <strong>Load Anyway (<code>-no_limit</code>)</strong> button.</li>
+      </ul>
+
+      <h3>Super-HD Screenshots (<code>F12</code> / <code>screenshot</code>)</h3>
+      <pre><code># Press F12 or PrintScreen anywhere in ArnsOS (Shift+F12 toggles PNG/BMP)
+ss                  # Lossless compressed PNG (pure-Rust heap-allocated zlib DEFLATE)
+ss raw              # Uncompressed 24-bit raw BMP
+ss delay 3 png      # 3-second countdown before capture
+ss mode raw         # Set F12 default to uncompressed BMP</code></pre>
+    </section>
+
+    <!-- INPUT & LOCALES -->
+    <section id="input">
+      <h2>⌨️ Unified LineEditor &amp; Keyboard Locales</h2>
+      <p>Both the main shell and interactive prompts (including <code>ai</code>) share a unified <code>LineEditor</code> with an OS-wide clipboard:</p>
+      <ul>
+        <li><strong>Navigation:</strong> <code>←</code>/<code>→</code>, <code>Ctrl+←</code>/<code>Ctrl+→</code> (word jump), <code>Home</code>/<code>End</code>, <code>↑</code>/<code>↓</code> history.</li>
+        <li><strong>Selection &amp; Clipboard:</strong> <code>Shift+←/→/Home/End</code>, <code>Ctrl+A</code> (select all with blue highlight), <code>Ctrl+C</code>, <code>Ctrl+X</code>, <code>Ctrl+V</code>.</li>
+        <li><strong>Undo / Redo:</strong> <code>Ctrl+Z</code> (up to 64 snapshots) and <code>Ctrl+Y</code> / <code>Ctrl+Shift+Z</code>.</li>
+        <li><strong>Keyboard Locales:</strong> Switch live with <code>keymap us</code> (US QWERTY), <code>keymap ca</code> (Canadian French / Québécois), or <code>keymap fr</code> (French AZERTY).</li>
+      </ul>
+    </section>
+
+    <!-- ARNSSCRIPT -->
+    <section id="arnsscript">
+      <h2>📜 ArnsScript 2.0 (<code>.as</code>)</h2>
+      <p>ArnsScript is a built-in interpreted language with dynamic types (<code>num</code>, <code>str</code>, <code>bool</code>, <code>list</code>), functions, 40+ OS builtins, and a 60 FPS HD 2D Game API. Press <code>F5</code> in <code>edit</code> to save &amp; run immediately.</p>
+      <pre><code># Quick ArnsScript 2.0 example
+fn fib(n)
+    if n &lt;= 1
+        return n
+    end
+    return fib(n - 1) + fib(n - 2)
+end
+
+for i = 0 to 10
+    print "fib(" i ") = " fib(i)
+end</code></pre>
+      <p>See the full language specification in <a href="https://github.com/independent-coder/arns_os/blob/master/ARNSSCRIPT.md" target="_blank" rel="noopener">ARNSSCRIPT.md ↗</a>.</p>
+    </section>
+
+    <!-- RING 3 -->
+    <section id="ring3">
+      <h2>🛡️ Ring 3 Userspace &amp; <code>arns_std</code></h2>
+      <p>
+        ArnsOS supports true <code>x86_64</code> Ring 3 (<code>CPL=3</code>) ELF64 execution via hardware <code>syscall</code>/<code>sysret</code>,
+        isolated <code>USER_ACCESSIBLE</code> page tables, and fault containment — a Ring 3 null-pointer dereference or divide-by-zero cleanly reports
+        <code>SIGSEGV</code>/<code>SIGFPE</code> and returns to the shell without a kernel panic.
+      </p>
+      <pre><code># Try the built-in Ring 3 demos inside ArnsOS:
+./hello.elf    # Prints via Ring 3 sys_write syscall and exits cleanly (code 0)
+./crash.elf    # Triggers a Ring 3 Page Fault -> safely caught as SIGSEGV!</code></pre>
+    </section>
+
+    <!-- ARCHITECTURE & DRIVERS -->
+    <section id="architecture">
+      <h2>🏗️ Architecture &amp; Contributing a Driver</h2>
+      <p>
+        Want to add support for another Ethernet NIC (VirtIO-net, Intel I219/I225, Broadcom)? Implement the <code>NetDevice</code> trait in
+        <code>kernel/src/drivers/&lt;your_nic&gt;.rs</code>, export it in <code>drivers/mod.rs</code>, and register its <code>probe()</code> in <code>net/mod.rs</code>.
+        You automatically get <strong>ARP, IPv4, DHCP, DNS, ICMP, TCP, TLS 1.3, HTTP, FTP, SSH-2, and BitTorrent</strong> for free!
+      </p>
+      <pre><code>pub trait NetDevice: Send {
+    fn name(&amp;self) -&gt; &amp;'static str;
+    fn mac_address(&amp;self) -&gt; [u8; 6];
+    fn link_up(&amp;self) -&gt; bool;
+    fn send_frame(&amp;mut self, frame: &amp;[u8]) -&gt; bool;
+    fn recv_frame(&amp;mut self, out: &amp;mut [u8]) -&gt; Option&lt;usize&gt;;
+}</code></pre>
+    </section>
+
+    <!-- REQUIREMENTS & CREDITS -->
+    <section id="requirements">
+      <h2>💻 Hardware Requirements &amp; Credits</h2>
+      <table>
+        <thead>
+          <tr><th>Component</th><th>Minimum</th><th>Recommended</th></tr>
+        </thead>
+        <tbody>
+          <tr><td><strong>CPU</strong></td><td>64-bit <code>x86_64</code> with SSE2 (2003+)</td><td>Multi-core <code>x86_64</code> with AVX2+FMA3 or AVX-512F</td></tr>
+          <tr><td><strong>RAM</strong></td><td><strong>128 MiB</strong> (dynamic heap)</td><td><strong>512 MiB+</strong> (4 GiB+ for 4K video / ArnsAI LLMs)</td></tr>
+          <tr><td><strong>Firmware</strong></td><td>Legacy BIOS (MBR) or 64-bit UEFI (Secure Boot off)</td><td>64-bit UEFI or Legacy BIOS</td></tr>
+          <tr><td><strong>Display</strong></td><td>32-bit VBE / GOP framebuffer (<code>800×600</code>)</td><td><code>1920×1080</code> up to <code>4K UHD</code></td></tr>
+          <tr><td><strong>Storage / Net</strong></td><td>Optional (runs 100% in RAM)</td><td>AHCI SATA, PCIe NVMe (RO), USB FAT32; e1000 / RTL8125 / RTL8168</td></tr>
+        </tbody>
+      </table>
+      <footer>
+        <p>
+          <strong>ArnsOS v1.3.0</strong> — Licensed under <a href="https://github.com/independent-coder/arns_os/blob/master/LICENSE" target="_blank" rel="noopener">Apache-2.0</a>.
+          Built in 100% pure Rust (<code>#![no_std]</code>) with vendored ports of <code>rusty_aac</code> (Apache-2.0) and <code>rusty_h264-accel</code> (BSD-2-Clause).
+        </p>
+      </footer>
+    </section>
+  </main>
+
+  <div id="lightbox" class="lightbox">
+    <button id="lightbox-close" class="lightbox-close">Esc / Close</button>
+    <img id="lightbox-img" src="" alt="Screenshot preview" />
+    <div id="lightbox-cap" class="lightbox-cap"></div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>
