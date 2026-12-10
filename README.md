@@ -33,7 +33,7 @@ Booting natively on **QEMU (BIOS & UEFI OVMF)** and **real bare-metal PCs** — 
 
 ## 📸 Screenshots
 
-*All screenshots below (except the ArnsAI QEMU capture) were captured natively inside ArnsOS using the built-in pure-Rust lossless PNG screenshot engine (`F12` / `screenshot`).*
+*All screenshots below were captured natively inside ArnsOS using the built-in pure-Rust lossless PNG screenshot engine (`F12` / `screenshot`).*
 
 | Bare-Metal Boot & Shell | ArnsAI — Qwen2.5-1.5B Local LLM |
 | :---: | :---: |
