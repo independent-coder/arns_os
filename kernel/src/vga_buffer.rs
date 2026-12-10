@@ -363,6 +363,21 @@ impl Writer {
                     '\n' => b'\n',
                     '\r' => b'\r',
                     '\x08' => 0x08,
+                    'é' | 'è' | 'ê' | 'ë' => b'e',
+                    'É' | 'È' | 'Ê' | 'Ë' => b'E',
+                    'à' | 'â' | 'ä' | 'á' => b'a',
+                    'À' | 'Â' | 'Ä' | 'Á' => b'A',
+                    'ç' => b'c',
+                    'Ç' => b'C',
+                    'ù' | 'û' | 'ü' | 'ú' => b'u',
+                    'Ù' | 'Û' | 'Ü' | 'Ú' => b'U',
+                    'ô' | 'ö' | 'ó' => b'o',
+                    'Ô' | 'Ö' | 'Ó' => b'O',
+                    'î' | 'ï' | 'í' => b'i',
+                    'Î' | 'Ï' | 'Í' => b'I',
+                    '’' | '‘' => b'\'',
+                    '“' | '”' | '«' | '»' => b'"',
+                    '–' | '—' => b'-',
                     c if c.is_ascii() && (c as u8) >= 0x20 && (c as u8) <= 0x7e => c as u8,
                     _ => 0xfe,
                 };
@@ -682,8 +697,25 @@ pub fn set_cursor(row: usize, col: usize) {
     });
 }
 
+pub fn current_col() -> usize {
+    interrupts::without_interrupts(|| WRITER.lock().col)
+}
+
 pub fn redraw_input(start_col: usize, text: &[u8], cursor: usize, prev_len: usize) {
+    redraw_input_selected(start_col, text, cursor, prev_len, None);
+}
+
+pub fn redraw_input_selected(
+    start_col: usize,
+    text: &[u8],
+    cursor: usize,
+    prev_len: usize,
+    sel: Option<(usize, usize)>,
+) {
     let (cols, _) = grid_dims();
+    let (sel_a, sel_b) = sel
+        .map(|(a, b)| if a <= b { (a, b) } else { (b, a) })
+        .unwrap_or((0, 0));
     interrupts::without_interrupts(|| {
         let mut w = WRITER.lock();
         w.erase_old_cursor();
@@ -693,10 +725,11 @@ pub fn redraw_input(start_col: usize, text: &[u8], cursor: usize, prev_len: usiz
 
         for (i, &b) in text.iter().enumerate() {
             if start_col + i < cols {
+                let is_sel = sel.is_some() && i >= sel_a && i < sel_b;
                 let ch = ScreenChar {
                     ascii_character: b,
-                    fg,
-                    bg,
+                    fg: if is_sel { Color::White } else { fg },
+                    bg: if is_sel { Color::Blue } else { bg },
                 };
                 w.cells[row][start_col + i] = ch;
                 render_cell(row, start_col + i, ch, false);

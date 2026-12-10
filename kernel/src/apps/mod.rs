@@ -1,3 +1,4 @@
+pub mod ai;
 pub mod arnsmpeg;
 pub mod breakout;
 pub mod browser;

@@ -60,6 +60,20 @@ pub fn is_in_user_mode() -> bool {
     IN_USER_MODE.load(Ordering::Relaxed)
 }
 
+/// Load the kernel's 64-bit GDT (`CS = 0x08`, `DS/ES/SS = 0x10`) on an SMP AP core
+/// so its code segment matches the IDT gates initialized by BSP.
+pub fn load_kernel_gdt_for_ap() {
+    if let Some((gdt, kcs, kds, _)) = GDT.get() {
+        gdt.load();
+        unsafe {
+            CS::set_reg(*kcs);
+            SS::set_reg(*kds);
+            DS::set_reg(*kds);
+            ES::set_reg(*kds);
+        }
+    }
+}
+
 /// Initialize Ring 0/3 GDT, TSS (RSP0), and `IA32_EFER`/`STAR`/`LSTAR`/`FMASK` MSRs.
 pub fn init() {
     let kstack_top = unsafe {

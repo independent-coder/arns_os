@@ -71,7 +71,7 @@ global_asm!(
     "mov rdi, [rax + 8]",
     "mov rax, [rax + 16]",
     "xor rbp, rbp",
-    "jmp rax",
+    "call rax",
     "ap_trampoline_end:",
     ".popsection",
 );
@@ -284,6 +284,7 @@ fn parse_madt(rsdp_phys: u64) -> Option<(u64, Vec<u8>)> {
 // ============================= AP ENTRY & WORKER LOOP =============================
 
 extern "C" fn ap_entry(cpu_idx: u64) -> ! {
+    crate::user::load_kernel_gdt_for_ap();
     crate::enable_fpu_sse();
     memory::configure_pat_wc_current_cpu();
     interrupts::init_idt();

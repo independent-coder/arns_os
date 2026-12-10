@@ -8,7 +8,7 @@
 /_/  |_/_/  /_/ /_/____/\____//____/
 ```
 
-# ArnsOS `v1.2.0`
+# ArnsOS `v1.3.0`
 
 **A freestanding 64-bit (`x86_64`) operating system written 100% in pure Rust (`#![no_std]`, 0% C)**  
 Booting natively on **QEMU (BIOS & UEFI OVMF)** and **real bare-metal PCs** — from a 2010 4 GB laptop to a 12-core UEFI desktop — in a **~7 MiB** image.
@@ -21,7 +21,7 @@ Booting natively on **QEMU (BIOS & UEFI OVMF)** and **real bare-metal PCs** — 
 [![Boot](https://img.shields.io/badge/Boot-BIOS%20%2B%20UEFI-blueviolet?style=flat-square)](#)
 [![License](https://img.shields.io/badge/License-Apache--2.0-lightgrey?style=flat-square)](LICENSE)
 
-[Highlights](#-highlights) • [Features](#-features) • [Hardware Requirements](#-minimum--recommended-requirements) • [Build & Run](#-building--running) • [Commands](#-quick-command-reference) • [Contributing](#-contributing) • [Credits](#-credits--third-party-notices)
+[Screenshots](#-screenshots) • [Highlights](#-highlights) • [Features](#-features) • [Hardware Requirements](#-minimum--recommended-requirements) • [Build & Run](#-building--running) • [Commands](#-quick-command-reference) • [Contributing](#-contributing) • [Credits](#-credits--third-party-notices)
 
 </div>
 
@@ -31,16 +31,31 @@ Booting natively on **QEMU (BIOS & UEFI OVMF)** and **real bare-metal PCs** — 
 
 ---
 
+## 📸 Screenshots
+
+*All screenshots below (except the ArnsAI QEMU capture) were captured natively inside ArnsOS using the built-in pure-Rust lossless PNG screenshot engine (`F12` / `screenshot`).*
+
+| Bare-Metal Boot & Shell | ArnsAI — Qwen2.5-1.5B Local LLM |
+| :---: | :---: |
+| ![ArnsOS Boot](docs/screenshots/boot_banner.png) | ![ArnsAI Qwen2.5](docs/screenshots/arnsai_qwen25.png) |
+| **Shell Reference, ArnsMPEG & PCI Bus** | **128-bit Mandelbrot Deep Zoom (`2^16`)** |
+| ![Shell & PCI](docs/screenshots/shell_help_pci.png) | ![Mandelbrot 128-bit](docs/screenshots/mandelbrot_128bit.png) |
+| **HD Matrix Digital Rain** | **ArnsRasterPlayground (GDI-CHAOS)** |
+| ![Matrix](docs/screenshots/matrix.png) | ![Raster Chaos](docs/screenshots/raster_chaos.jpg) |
+
+---
+
 ## ✨ Highlights
 
 | Subsystem | Capabilities |
 | :--- | :--- |
-| **Core Kernel** | Higher-Half `x86_64` (`0xFFFFFFFF80000000`), hardware SSE2 target (`x86_64-arns_os.json`) + runtime AVX/AVX2 (`CR4.OSXSAVE`/`XCR0`), **True Multi-Core SMP** (ACPI MADT + LAPIC, **3.9× speedup** on 4 cores, **12-core bare-metal verified**), preemptive multi-threading, **Ring 3 Userspace + `syscall`/`sysret` + ELF64 loader** with fault isolation |
-| **Graphics & UI** | Native 32-bit HD linear framebuffer with **PAT Write-Combining**, live runtime resolution switching up to **4K (`res 720p\|1080p\|1440p\|4k`)**, **ArnsWM 2.0** desktop, **ArnsFont Studio** live OS font editor, **ArnsTop (`htop`)** |
+| **Core Kernel** | Higher-Half `x86_64` (`0xFFFFFFFF80000000`), hardware SSE2 target (`x86_64-arns_os.json`) + runtime **AVX / AVX2 / FMA3 / bare-metal AVX-512F** (`CR4.OSXSAVE`/`XCR0`), **True Multi-Core SMP** (ACPI MADT + LAPIC, **3.9× speedup** on 4 cores, **12-core bare-metal verified**), preemptive multi-threading, **Ring 3 Userspace + `syscall`/`sysret` + ELF64 loader** with fault isolation |
+| **Local AI (`ArnsAI`)** | **100% Pure-Rust `#![no_std]` GGUF v2/v3 LLM Inference Engine** (`ai <model.gguf>`): LLaMA / Qwen2 / Qwen2.5 / SmolLM2 / Mistral, **`Q4_0`, `Q8_0`, `Q4_K`, `Q5_K`, `Q6_K`, `F16`, `F32`**, 3-tier SIMD (**AVX-512F → AVX2+FMA3 → SSE2**) + SMP multi-core MatMul, auto **ChatML / Llama-3 / Zephyr** templates & multi-turn KV-Cache memory |
+| **Graphics & UI** | Native 32-bit HD linear framebuffer with **PAT Write-Combining**, live runtime resolution switching up to **4K (`res 720p\|1080p\|1440p\|4k`)**, **ArnsView 3.0** photo studio & gallery, **Super-HD PNG/BMP Screenshots (`F12` / `ss`)**, **ArnsWM 2.0** desktop, **ArnsFont Studio**, **ArnsTop (`htop`)** |
 | **Storage & FS** | **5 GiB 64-bit Lazy ArnsFS 2.0** (0 MiB RAM at boot, zero-copy multi-GB transfers), **AHCI SATA 448 KiB DMA**, **PCIe NVMe** (read-only protected), **NTFS** (`/ntfs`, read-only protected + `-allow-write-access` toggle), **FAT32 R/W** (`/fat`, `/usb`), **USB 2.0 EHCI** & **USB 3.x xHCI + HID Keyboard/Mouse** |
 | **Networking** | Intel **e1000**, Realtek **RTL8125/8126 2.5GbE/5GbE**, Realtek **RTL8168/8111**, full custom TCP/UDP/IPv4/ARP/ICMP/DHCP/DNS stack, **TLS 1.3 (`AES-128-GCM-SHA256`)**, **HTTP/FTP/SSH-2 servers**, **ArnsWeb** browser, **ArnsTorrent** BitTorrent client (`2.4+ MiB/s`, SHA-1 verified) |
 | **Media & Codecs** | **4K UHD / 1080p30 H.264/AVC** (`rusty_h264` + `#![no_std]` SSE2/SSE4.1/AVX2 SIMD), **AAC-LC/HE-AAC** (`rusty_aac` `#![no_std]`), **MP3**, **FLAC**, **QOA**, **WebP**, **PNG/JPEG/GIF/QOI**, **ArnsMPEG** universal transcoder, **Intel HDA + AC'97** 16-bit 48 kHz stereo DMA |
-| **Dev & Scripting** | **ArnsScript 2.0** interpreted language + REPL + 60 FPS 2D Game API, **ArnsEdit 2.0** Tokyo Night code editor, **ArnsHex** 3-pane hex viewer, **ArnsSheet** spreadsheet, **`arns_std`** Ring 3 Rust SDK |
+| **Shell & Input** | Unified **LineEditor** (arrows, `Ctrl+←/→` word jump, blue selection `Shift+←/→` / `Ctrl+A`, OS clipboard `Ctrl+C/X/V`, 64-step Undo/Redo `Ctrl+Z/Y`), live **Keyboard Locales (`keymap us\|ca\|fr`)**, **ArnsScript 2.0**, **ArnsEdit 2.0**, **ArnsHex**, **ArnsSheet**, **`arns_std`** Ring 3 Rust SDK |
 
 ---
 
@@ -105,7 +120,10 @@ Booting natively on **QEMU (BIOS & UEFI OVMF)** and **real bare-metal PCs** — 
 - **`wm` (`ArnsWM 2.0`)**: native HD desktop with 6 resizable/minimizable/maximizable windows, bottom Dock, and live status bar.
 - **`video` (`ArnsVideo`)**: **1080p30 & 4K UHD (`3840×2160 @ 30fps`)** H.264/AVC player (`rusty_h264` + `#![no_std]` SSE2/SSE4.1/AVX2 SIMD `rusty_h264-accel`, ~7.1 ms/frame @ 1080p30, 0 dropped, B-frame POC reordering, SMP-parallel YUV420→`u32` blit) inside MP4/MOV/M4V/AVI/MPG with synchronized **AAC / MP3 / PCM** stereo audio, mouse seek, fullscreen (`F`), and live info overlay (`I`).
 - **`font` / `fonted` (`ArnsFont Studio`)**: lock-free global OS bitmap font engine, 5 presets (`default`, `bold`, `cyber`, `retro`, `thin`), `.afnt` + Linux **PSF1/PSF2** loader, and interactive HD mouse/keyboard 8×8 pixel font editor.
-- **`htop` (`ArnsTop`)**, **`view` (`ArnsView 2.0`, 13 image formats + pan/zoom)**, **`paint` (`ArnsPaint Studio HD 2.0`)**, **`browse` (`ArnsWeb` HTTPS browser)**, **`sort` (`ArnsSortViz` + SMP-MergeSort)**, **`mandel` (128-bit & 256-bit Extreme)**, **`raster` (GDI BitBlt/StretchBlt)**, **`crunch` (BigInt)**.
+- **`view` (`ArnsView 3.0`)**: full HD photo studio & gallery — clickable Tokyo Night toolbar, 4-column lazy thumbnail grid (`view` / `G`), zoom-to-cursor + minimap, live SMP color & filter studio (Brightness, Contrast, Saturation, 7 filters, `Save BMP`), live 64-bin RGB Histogram + JPEG EXIF, auto-slideshow, NTFS/FAT32/ArnsFS/HTTP support, and modal `Load Anyway` pop-up for oversized images.
+- **`screenshot` / `ss` (`F12` / `PrintScreen`)**: global Super-HD screenshot capture from any app at native resolution (up to 4K) with choice of **lossless compressed PNG** (pure-Rust heap-allocated zlib DEFLATE), **raw uncompressed 24-bit BMP**, or **IAZ ArnsZip**.
+- **`ai` / `llm` (`ArnsAI`)**: bare-metal pure-Rust GGUF v2/v3 Transformer LLM inference (`Q4_0`, `Q8_0`, `Q4_K`, `Q5_K`, `Q6_K`, `F16`, `F32`) with 3-tier SIMD (**AVX-512F / AVX2+FMA3 / SSE2**), multi-core SMP MatMul, auto **ChatML / Llama-3 / Zephyr** templates, and multi-turn conversation memory (`SmolLM2-360M` @ **26.5 tok/s**, `Qwen2.5-1.5B` @ **6.5 tok/s** on 4 QEMU cores).
+- **`htop` (`ArnsTop`)**, **`paint` (`ArnsPaint Studio HD 2.0`)**, **`browse` (`ArnsWeb` HTTPS browser)**, **`sort` (`ArnsSortViz` + SMP-MergeSort)**, **`mandel` (128-bit & 256-bit Extreme)**, **`raster` (GDI BitBlt/StretchBlt)**, **`crunch` (BigInt)**.
 - **Games**: **`seigneurie`** (*La Seigneurie, Nouvelle-France 1665* economy sim), **`sand`** (12-element physics sandbox), **`breakout`**, **`raycast`** (3D textured raycaster), **`snake`**, **`piano`** (8-voice polyphonic synth + oscilloscope), **`fire`**, **`matrix`**, **`graph`**.
 
 ---
@@ -123,7 +141,7 @@ Booting natively on **QEMU (BIOS & UEFI OVMF)** and **real bare-metal PCs** — 
 | **Network** | *Optional* | Intel `e1000` (`8086:100e`), Realtek `RTL8125/8126` (`10ec:8125`), or `RTL8168/8111` (`10ec:8168`) |
 | **Audio** | *Optional* | Intel HDA or Intel AC'97 16-bit Stereo DMA + Legacy PC Speaker |
 
-*Verified on real bare-metal hardware: 12-core UEFI desktop (32 GiB RAM, Ryzen 5 9600x, 1080p GOP) and HP Pavilion dv6 (2010, AMD Phenom II N870, Legacy BIOS, AHCI SATA, Realtek RTL8168, USB EHCI).*
+*Verified on real bare-metal hardware: 16C/12T UEFI desktop (32 GiB RAM, Ryzen 5 9600x, 1080p GOP) and HP Pavilion dv6 (2010, AMD Phenom II N870, Legacy BIOS, AHCI SATA, Realtek RTL8168, USB EHCI).*
 
 ---
 
@@ -158,10 +176,11 @@ Flash to a USB drive using **Rufus** (*DD Image* mode) or **balenaEtcher**, then
 
 | Category | Commands |
 | :--- | :--- |
-| **System & Net** | `about`, `fetch`, `cpuid`, `lspci`, `lsblk`, `lsusb`, `service`, `net`, `dhcp`, `ping`, `nslookup`, `curl`, `browse`, `torrent`, `httpd`, `ftpd`, `sshd`, `speedtest`, `bench`, `mem`, `uptime`, `date`, `time`, `audio`, `play`, `aaz`, `beep`, `mute`, `clear`, `panic`, `reboot` |
+| **System & Net** | `about`, `fetch`, `cpuid`, `lspci`, `lsblk`, `lsusb`, `service`, `keymap` / `locale`, `net`, `dhcp`, `ping`, `nslookup`, `curl`, `browse`, `torrent`, `httpd`, `ftpd`, `sshd`, `speedtest`, `bench`, `mem`, `uptime`, `date`, `time`, `audio`, `play`, `aaz`, `beep`, `mute`, `clear`, `panic`, `reboot` |
+| **AI & Local LLM** | `ai <model.gguf>`, `ai info <model.gguf>`, `llm` |
 | **Shell & Math** | `help [cat]`, `echo`, `table`, `set`, `unset`, `env`, `history`, `color`, `scale <1\|1.5\|2>`, `calc`, `crunch`, `graph` |
 | **Files & Scripts** | `cd`, `pwd`, `mkdir`, `ls`, `df`, `fat32`, `ntfs`, `grep`, `cat`, `touch`, `write`, `append`, `rm`, `mv`, `sync`, `arnsmpeg` / `ffmpeg`, `zip`, `unzip`, `getexif`, `hex`, `edit`, `run`, `arns`, `exec` / `./<app.elf>` |
-| **GFX & Desktop** | `wm`, `htop`, `video`, `sort`, `sheet`, `raster`, `paint`, `font` / `fonted`, `res`, `view`, `mandel`, `matrix`, `fire`, `gfx`, `fps` |
+| **GFX & Desktop** | `wm`, `htop`, `video`, `sort`, `sheet`, `raster`, `paint`, `font` / `fonted`, `res`, `view`, `screenshot` / `ss` (`F12`), `mandel`, `matrix`, `fire`, `gfx`, `fps` |
 | **Games** | `seigneurie`, `sand`, `breakout`, `raycast`, `snake`, `piano` |
 
 ---

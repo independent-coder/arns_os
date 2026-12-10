@@ -35,11 +35,11 @@ pub fn fmt_size(bytes: u64) -> String {
 }
 
 const COMMANDS: &[&str] = &[
-    "aaz", "about", "append", "arnsmpeg", "audio", "beep", "bench", "bg", "breakout", "browse", "calc", "cat", "cd", "clear", "color", "cpuid", "crunch", "curl",
-    "date", "df", "dhcp", "echo", "edit", "env", "excel", "fat32", "fetch", "ffmpeg", "fire", "fps", "ftpd", "getexif", "gfx", "graph", "grep", "help", "hex", "hexdump", "history", "htop", "httpd", "httpget", "kill", "ls", "lsblk", "lspci", "lsusb", "mandel",
-    "matrix", "mem", "mkdir", "mkfile", "mute", "mv", "net", "nslookup", "paint", "panic", "piano", "ping", "play", "ps", "pwd", "raster", "raycast", "reboot", "ren", "rename", "rm", "rmdir", "run", "sand", "scale", "seigneurie", "service", "set", "snake", "sort", "sortviz", "sound", "spawn",
-    "speedtest", "splash", "sshd", "sync", "table", "time", "top", "touch", "unset", "unzip", "uptime", "video", "view", "wm", "write", "zip",
-    "sheet",
+    "aaz", "about", "ai", "append", "arnsmpeg", "audio", "beep", "bench", "bg", "breakout", "browse", "calc", "cat", "cd", "clear", "color", "cpuid", "crunch", "curl",
+    "date", "df", "dhcp", "echo", "edit", "env", "excel", "fat32", "fetch", "ffmpeg", "fire", "font", "fps", "ftpd", "getexif", "gfx", "graph", "grep", "help", "hex", "hexdump", "history", "htop", "httpd", "httpget", "keymap", "kill", "locale", "ls", "lsblk", "lspci", "lsusb", "mandel",
+    "matrix", "mem", "mkdir", "mkfile", "mute", "mv", "net", "nslookup", "ntfs", "paint", "panic", "piano", "ping", "play", "ps", "pwd", "raster", "raycast", "reboot", "ren", "rename", "res", "rm", "rmdir", "run", "sand", "scale", "seigneurie", "service", "set", "snake", "sort", "sortviz", "sound", "spawn",
+    "speedtest", "splash", "ss", "sshd", "sync", "table", "time", "top", "torrent", "touch", "unset", "unzip", "uptime", "video", "view", "wm", "write", "zip",
+    "screenshot", "sheet",
 ];
 
 use core::sync::atomic::{AtomicBool, Ordering};
@@ -47,9 +47,7 @@ use core::sync::atomic::{AtomicBool, Ordering};
 static READY: AtomicBool = AtomicBool::new(false);
 
 struct Shell {
-    buffer: [u8; BUFFER_SIZE],
-    len: usize,
-    cursor: usize,
+    ed: interrupts::LineEditor,
     text_color: Color,
     history: Vec<String>,
     history_nav: Option<usize>,
@@ -81,11 +79,8 @@ impl Shell {
         if steps_back >= count {
             return;
         }
-        let entry = self.history[count - 1 - steps_back].as_bytes();
-        let h_len = entry.len().min(BUFFER_SIZE);
-        self.buffer[..h_len].copy_from_slice(&entry[..h_len]);
-        self.len = h_len;
-        self.cursor = h_len;
+        let entry = self.history[count - 1 - steps_back].clone();
+        self.ed.set_text(entry.as_bytes());
     }
 
     fn expand_env(&self, input: &str) -> String {
@@ -118,9 +113,7 @@ impl Shell {
 }
 
 static SHELL: Mutex<Shell> = Mutex::new(Shell {
-    buffer: [0; BUFFER_SIZE],
-    len: 0,
-    cursor: 0,
+    ed: interrupts::LineEditor::new(BUFFER_SIZE),
     text_color: Color::White,
     history: Vec::new(),
     history_nav: None,
@@ -293,24 +286,28 @@ pub fn handle_key(key: DecodedKey) {
     }
     match key {
         DecodedKey::Unicode('\n') => {
-            println!();
-            let mut cmd_buf = [0u8; BUFFER_SIZE];
-            let cmd_len;
-            {
+            let (line_str, had_sel, prev_bytes) = {
                 let mut shell = SHELL.lock();
-                cmd_len = shell.len;
-                cmd_buf[..cmd_len].copy_from_slice(&shell.buffer[..cmd_len]);
-                if let Ok(s) = core::str::from_utf8(&cmd_buf[..cmd_len]) {
-                    shell.push_history(s.trim());
-                }
-                shell.len = 0;
-                shell.cursor = 0;
+                let had_sel = shell.ed.selection().is_some();
+                let prev_bytes = shell.ed.buf.clone();
+                let s = String::from_utf8(shell.ed.buf.clone()).unwrap_or_default();
+                shell.push_history(s.trim());
+                shell.ed.clear();
                 shell.history_nav = None;
+                (s, had_sel, prev_bytes)
+            };
+            if had_sel {
+                vga_buffer::redraw_input_selected(
+                    current_prompt_len(),
+                    &prev_bytes,
+                    prev_bytes.len(),
+                    prev_bytes.len(),
+                    None,
+                );
             }
-            if let Ok(line) = core::str::from_utf8(&cmd_buf[..cmd_len]) {
-                let expanded = SHELL.lock().expand_env(line.trim());
-                execute(expanded.trim());
-            }
+            println!();
+            let expanded = SHELL.lock().expand_env(line_str.trim());
+            execute(expanded.trim());
             if !crate::matrix::is_active()
                 && !crate::fire::is_active()
                 && !crate::snake::is_active()
@@ -335,12 +332,12 @@ pub fn handle_key(key: DecodedKey) {
             }
         }
         DecodedKey::Unicode('\t') => {
-            let mut snapshot = [0u8; BUFFER_SIZE];
-            let mut redraw = None;
+            let mut redraw: Option<(Vec<u8>, usize, usize)> = None;
             {
                 let mut shell = SHELL.lock();
-                if let Ok(current) = core::str::from_utf8(&shell.buffer[..shell.len]) {
-                    let prev_len = shell.len;
+                if let Ok(current_owned) = core::str::from_utf8(&shell.ed.buf).map(|s| s.to_string()) {
+                    let current = current_owned.as_str();
+                    let prev_len = shell.ed.buf.len();
                     let completed: Option<String> = if let Some((before_last_sp, last_tok)) = current.rsplit_once(' ') {
                         let (dir_prefix, file_prefix) = match last_tok.rsplit_once('/') {
                             Some((d, f)) => (Some(d), f),
@@ -420,129 +417,33 @@ pub fn handle_key(key: DecodedKey) {
                         }
                     };
                     if let Some(new_str) = completed {
-                        let bytes = new_str.as_bytes();
-                        let new_len = bytes.len().min(BUFFER_SIZE);
-                        shell.buffer[..new_len].copy_from_slice(&bytes[..new_len]);
-                        shell.len = new_len;
-                        shell.cursor = new_len;
-                        snapshot[..new_len].copy_from_slice(&shell.buffer[..new_len]);
-                        redraw = Some((new_len, new_len, prev_len));
+                        shell.ed.set_text(new_str.as_bytes());
+                        redraw = Some((shell.ed.buf.clone(), shell.ed.cursor, prev_len));
                     }
                 }
             }
-            if let Some((len, cursor, prev_len)) = redraw {
-                vga_buffer::redraw_input(current_prompt_len(), &snapshot[..len], cursor, prev_len);
+            if let Some((buf, cursor, prev_len)) = redraw {
+                vga_buffer::redraw_input_selected(current_prompt_len(), &buf, cursor, prev_len, None);
             }
-        }
-        DecodedKey::Unicode('\x08') => {
-            let mut snapshot = [0u8; BUFFER_SIZE];
-            let mut redraw = None;
-            {
-                let mut shell = SHELL.lock();
-                if shell.cursor > 0 {
-                    let prev_len = shell.len;
-                    let c = shell.cursor;
-                    shell.buffer.copy_within(c..prev_len, c - 1);
-                    shell.len -= 1;
-                    shell.cursor -= 1;
-                    shell.history_nav = None;
-                    snapshot[..shell.len].copy_from_slice(&shell.buffer[..shell.len]);
-                    redraw = Some((shell.len, shell.cursor, prev_len));
-                }
-            }
-            if let Some((len, cursor, prev_len)) = redraw {
-                vga_buffer::redraw_input(current_prompt_len(), &snapshot[..len], cursor, prev_len);
-            }
-        }
-        DecodedKey::Unicode('\x7f') | DecodedKey::RawKey(KeyCode::Delete) => {
-            let mut snapshot = [0u8; BUFFER_SIZE];
-            let mut redraw = None;
-            {
-                let mut shell = SHELL.lock();
-                if shell.cursor < shell.len {
-                    let prev_len = shell.len;
-                    let c = shell.cursor;
-                    shell.buffer.copy_within(c + 1..prev_len, c);
-                    shell.len -= 1;
-                    shell.history_nav = None;
-                    snapshot[..shell.len].copy_from_slice(&shell.buffer[..shell.len]);
-                    redraw = Some((shell.len, shell.cursor, prev_len));
-                }
-            }
-            if let Some((len, cursor, prev_len)) = redraw {
-                vga_buffer::redraw_input(current_prompt_len(), &snapshot[..len], cursor, prev_len);
-            }
-        }
-        DecodedKey::RawKey(KeyCode::ArrowLeft) => {
-            let mut snapshot = [0u8; BUFFER_SIZE];
-            let mut redraw = None;
-            {
-                let mut shell = SHELL.lock();
-                if shell.cursor > 0 {
-                    shell.cursor -= 1;
-                    snapshot[..shell.len].copy_from_slice(&shell.buffer[..shell.len]);
-                    redraw = Some((shell.len, shell.cursor));
-                }
-            }
-            if let Some((len, cursor)) = redraw {
-                vga_buffer::redraw_input(current_prompt_len(), &snapshot[..len], cursor, len);
-            }
-        }
-        DecodedKey::RawKey(KeyCode::ArrowRight) => {
-            let mut snapshot = [0u8; BUFFER_SIZE];
-            let mut redraw = None;
-            {
-                let mut shell = SHELL.lock();
-                if shell.cursor < shell.len {
-                    shell.cursor += 1;
-                    snapshot[..shell.len].copy_from_slice(&shell.buffer[..shell.len]);
-                    redraw = Some((shell.len, shell.cursor));
-                }
-            }
-            if let Some((len, cursor)) = redraw {
-                vga_buffer::redraw_input(current_prompt_len(), &snapshot[..len], cursor, len);
-            }
-        }
-        DecodedKey::RawKey(KeyCode::Home) => {
-            let mut snapshot = [0u8; BUFFER_SIZE];
-            let (len, cursor) = {
-                let mut shell = SHELL.lock();
-                shell.cursor = 0;
-                snapshot[..shell.len].copy_from_slice(&shell.buffer[..shell.len]);
-                (shell.len, shell.cursor)
-            };
-            vga_buffer::redraw_input(current_prompt_len(), &snapshot[..len], cursor, len);
-        }
-        DecodedKey::RawKey(KeyCode::End) => {
-            let mut snapshot = [0u8; BUFFER_SIZE];
-            let (len, cursor) = {
-                let mut shell = SHELL.lock();
-                shell.cursor = shell.len;
-                snapshot[..shell.len].copy_from_slice(&shell.buffer[..shell.len]);
-                (shell.len, shell.cursor)
-            };
-            vga_buffer::redraw_input(current_prompt_len(), &snapshot[..len], cursor, len);
         }
         DecodedKey::RawKey(KeyCode::ArrowUp) => {
-            let mut snapshot = [0u8; BUFFER_SIZE];
-            let mut redraw = None;
+            let mut redraw: Option<(Vec<u8>, usize, usize)> = None;
             {
                 let mut shell = SHELL.lock();
                 let count = shell.history.len();
                 if count > 0 {
-                    let prev_len = shell.len;
+                    let prev_len = shell.ed.buf.len();
                     let next = match shell.history_nav {
                         None => 0,
                         Some(n) => (n + 1).min(count - 1),
                     };
                     shell.history_nav = Some(next);
                     shell.load_history(next);
-                    snapshot[..shell.len].copy_from_slice(&shell.buffer[..shell.len]);
-                    redraw = Some((shell.len, shell.cursor, prev_len));
+                    redraw = Some((shell.ed.buf.clone(), shell.ed.cursor, prev_len));
                 }
             }
-            if let Some((len, cursor, prev_len)) = redraw {
-                vga_buffer::redraw_input(current_prompt_len(), &snapshot[..len], cursor, prev_len);
+            if let Some((buf, cursor, prev_len)) = redraw {
+                vga_buffer::redraw_input_selected(current_prompt_len(), &buf, cursor, prev_len, None);
             }
         }
         DecodedKey::RawKey(KeyCode::PageUp) => {
@@ -554,52 +455,46 @@ pub fn handle_key(key: DecodedKey) {
             return;
         }
         DecodedKey::RawKey(KeyCode::ArrowDown) => {
-            let mut snapshot = [0u8; BUFFER_SIZE];
-            let mut redraw = None;
+            let mut redraw: Option<(Vec<u8>, usize, usize)> = None;
             {
                 let mut shell = SHELL.lock();
                 if let Some(n) = shell.history_nav {
-                    let prev_len = shell.len;
+                    let prev_len = shell.ed.buf.len();
                     if n == 0 {
                         shell.history_nav = None;
-                        shell.len = 0;
-                        shell.cursor = 0;
+                        shell.ed.set_text(b"");
                     } else {
                         let next = n - 1;
                         shell.history_nav = Some(next);
                         shell.load_history(next);
                     }
-                    snapshot[..shell.len].copy_from_slice(&shell.buffer[..shell.len]);
-                    redraw = Some((shell.len, shell.cursor, prev_len));
+                    redraw = Some((shell.ed.buf.clone(), shell.ed.cursor, prev_len));
                 }
             }
-            if let Some((len, cursor, prev_len)) = redraw {
-                vga_buffer::redraw_input(current_prompt_len(), &snapshot[..len], cursor, prev_len);
+            if let Some((buf, cursor, prev_len)) = redraw {
+                vga_buffer::redraw_input_selected(current_prompt_len(), &buf, cursor, prev_len, None);
             }
         }
-        DecodedKey::Unicode(c) if c.is_ascii() && !c.is_ascii_control() => {
+        other => {
             vga_buffer::snap_to_bottom();
-            let mut snapshot = [0u8; BUFFER_SIZE];
-            let mut redraw = None;
+            let mut redraw: Option<(Vec<u8>, usize, usize, Option<(usize, usize)>)> = None;
             {
                 let mut shell = SHELL.lock();
-                if shell.len < BUFFER_SIZE {
-                    let prev_len = shell.len;
-                    let cur = shell.cursor;
-                    shell.buffer.copy_within(cur..prev_len, cur + 1);
-                    shell.buffer[cur] = c as u8;
-                    shell.len += 1;
-                    shell.cursor += 1;
+                let prev_len = shell.ed.buf.len();
+                if shell.ed.handle_edit_key(other) {
                     shell.history_nav = None;
-                    snapshot[..shell.len].copy_from_slice(&shell.buffer[..shell.len]);
-                    redraw = Some((shell.len, shell.cursor, prev_len));
+                    redraw = Some((
+                        shell.ed.buf.clone(),
+                        shell.ed.cursor,
+                        prev_len,
+                        shell.ed.selection(),
+                    ));
                 }
             }
-            if let Some((len, cursor, prev_len)) = redraw {
-                vga_buffer::redraw_input(current_prompt_len(), &snapshot[..len], cursor, prev_len);
+            if let Some((buf, cursor, prev_len, sel)) = redraw {
+                vga_buffer::redraw_input_selected(current_prompt_len(), &buf, cursor, prev_len, sel);
             }
         }
-        _ => {}
     }
 }
 
@@ -973,11 +868,15 @@ fn execute(line: &str) {
                     let rows = alloc::vec![
                         alloc::vec![
                             String::from("sys"),
-                            String::from("about fetch cpuid lspci lsblk lsusb service df mem bench uptime date clear reboot"),
+                            String::from("about fetch cpuid lspci lsblk lsusb service df mem bench uptime date res font keymap clear reboot"),
                         ],
                         alloc::vec![
                             String::from("net"),
-                            String::from("net dhcp ping nslookup curl speedtest httpd ftpd sshd browse"),
+                            String::from("net dhcp ping nslookup curl speedtest torrent httpd ftpd sshd browse"),
+                        ],
+                        alloc::vec![
+                            String::from("ai"),
+                            String::from("ai llm (GGUF v2/v3 local LLM: AVX-512F/AVX2+FMA3/SSE2, Q4_0/Q8_0/Q4_K/Q5_K/Q6_K)"),
                         ],
                         alloc::vec![
                             String::from("audio"),
@@ -985,15 +884,15 @@ fn execute(line: &str) {
                         ],
                         alloc::vec![
                             String::from("files"),
-                            String::from("cd pwd mkdir rmdir mv ls cat grep touch write append rm edit hex run sync arnsmpeg ffmpeg zip unzip getexif fat32"),
+                            String::from("cd pwd mkdir rmdir mv ls cat grep touch write append rm edit hex exec run sync arnsmpeg zip unzip getexif fat32 ntfs"),
                         ],
                         alloc::vec![
                             String::from("shell"),
-                            String::from("echo table set unset env history color scale calc crunch graph"),
+                            String::from("echo table set unset env history color scale calc crunch graph locale"),
                         ],
                         alloc::vec![
                             String::from("gfx"),
-                            String::from("wm sheet excel view paint browse raster mandel matrix fire gfx fps"),
+                            String::from("wm sheet view paint ss screenshot video raster mandel matrix fire gfx fps"),
                         ],
                         alloc::vec![
                             String::from("games"),
@@ -1170,6 +1069,135 @@ fn execute(line: &str) {
         "echo" => {
             println!("{}", arg);
         }
+        "screenshot" | "ss" => {
+            let parts: Vec<&str> = arg.split_whitespace().collect();
+            if parts.first().copied() == Some("help") || parts.first().copied() == Some("-h") {
+                vga_buffer::set_color(Color::LightCyan, Color::Black);
+                println!("=== ArnsOS Super-HD Screenshot ===");
+                vga_buffer::clear_color();
+                println!("  screenshot                  - Capture full native HD ({})", if crate::fb::screenshot_compressed_default() { "PNG compressed" } else { "BMP uncompressed" });
+                println!("  screenshot png | comp       - Lossless compressed PNG (universal, ~10x smaller)");
+                println!("  screenshot raw | bmp        - Uncompressed 24-bit raw BMP (zero compression)");
+                println!("  screenshot iaz              - Lossless ArnsZip compressed IAZ");
+                println!("  screenshot <file.png|.bmp>  - Save to custom path (format from extension)");
+                println!("  screenshot delay <N> [fmt]  - Wait N seconds before capturing");
+                println!("  screenshot mode <png|raw>   - Set default format for F12 / PrintScreen hotkey");
+                println!("Global Hotkey: Press F12 or PrintScreen anywhere! (Shift+F12 toggles raw/png)");
+            } else if parts.first().copied() == Some("mode") {
+                match parts.get(1).copied().unwrap_or("") {
+                    "raw" | "bmp" | "uncompressed" | "off" => {
+                        crate::fb::set_screenshot_compressed(false);
+                        println!("Screenshot default set to: RAW uncompressed BMP (.bmp)");
+                    }
+                    "png" | "comp" | "compressed" | "on" => {
+                        crate::fb::set_screenshot_compressed(true);
+                        println!("Screenshot default set to: Compressed lossless PNG (.png)");
+                    }
+                    _ => {
+                        println!(
+                            "Current default: {} (use: screenshot mode png | raw)",
+                            if crate::fb::screenshot_compressed_default() { "PNG compressed" } else { "BMP raw uncompressed" }
+                        );
+                    }
+                }
+            } else {
+                let mut delay_sec: u64 = 0;
+                let mut idx = 0usize;
+                if parts.first().copied() == Some("delay") {
+                    delay_sec = parts.get(1).and_then(|s| s.parse::<u64>().ok()).unwrap_or(3).min(30);
+                    idx = 2;
+                }
+                let opt = parts.get(idx).copied().unwrap_or("");
+                let (fmt, custom) = match opt {
+                    "" => (
+                        if crate::fb::screenshot_compressed_default() {
+                            crate::fb::ScreenshotFormat::Png
+                        } else {
+                            crate::fb::ScreenshotFormat::Bmp
+                        },
+                        None,
+                    ),
+                    "raw" | "bmp" | "-raw" | "--raw" | "uncompressed" => (crate::fb::ScreenshotFormat::Bmp, None),
+                    "png" | "comp" | "-c" | "--compressed" => (crate::fb::ScreenshotFormat::Png, None),
+                    "iaz" => (crate::fb::ScreenshotFormat::Iaz, None),
+                    name => {
+                        let lower = name.to_ascii_lowercase();
+                        let f = if lower.ends_with(".bmp") {
+                            crate::fb::ScreenshotFormat::Bmp
+                        } else if lower.ends_with(".iaz") {
+                            crate::fb::ScreenshotFormat::Iaz
+                        } else {
+                            crate::fb::ScreenshotFormat::Png
+                        };
+                        (f, Some(resolve_arns_path(name)))
+                    }
+                };
+                if delay_sec > 0 {
+                    println!("Capturing in {}s...", delay_sec);
+                    let target_tick = interrupts::ticks() + delay_sec * interrupts::TIMER_HZ;
+                    while interrupts::ticks() < target_tick {
+                        x86_64::instructions::hlt();
+                    }
+                }
+                match crate::fb::capture_screenshot(fmt, custom.as_deref()) {
+                    Ok((path, w, h, sz)) => {
+                        crate::sound::play_tone(1400, 35);
+                        let raw_sz = w * h * 3 + 54;
+                        let kind = match fmt {
+                            crate::fb::ScreenshotFormat::Png => "PNG compressed",
+                            crate::fb::ScreenshotFormat::Bmp => "BMP raw uncompressed",
+                            crate::fb::ScreenshotFormat::Iaz => "IAZ ArnsZip",
+                        };
+                        vga_buffer::set_color(Color::LightGreen, Color::Black);
+                        println!(
+                            "Screenshot saved: '{}' ({}x{} | {} | {} vs {} raw)",
+                            path,
+                            w,
+                            h,
+                            kind,
+                            fmt_size(sz as u64),
+                            fmt_size(raw_sz as u64)
+                        );
+                        vga_buffer::clear_color();
+                    }
+                    Err(e) => println!("screenshot: {}", e),
+                }
+            }
+        }
+        "keymap" | "locale" => {
+            let a = arg.trim().to_ascii_lowercase();
+            match a.as_str() {
+                "" => {
+                    let cur = interrupts::get_locale();
+                    vga_buffer::set_color(Color::LightCyan, Color::Black);
+                    println!(
+                        "Active keyboard locale: [{}] {}",
+                        interrupts::locale_code(cur),
+                        interrupts::locale_name(cur)
+                    );
+                    vga_buffer::clear_color();
+                    println!("Available locales:");
+                    println!("  keymap us   - US QWERTY (en-US)");
+                    println!("  keymap ca   - Canadian French / Quebecois (fr-CA: Shift+6='?', Shift+2='\"', Shift+3='/')");
+                    println!("  keymap fr   - French AZERTY (fr-FR)");
+                }
+                "us" | "en" | "en-us" | "qwerty" => {
+                    interrupts::set_locale(interrupts::KeyboardLocale::Us);
+                    println!("Keyboard locale set to: {}", interrupts::locale_name(interrupts::KeyboardLocale::Us));
+                }
+                "ca" | "cf" | "qc" | "fr-ca" | "ca-fr" => {
+                    interrupts::set_locale(interrupts::KeyboardLocale::Ca);
+                    println!("Keyboard locale set to: {}", interrupts::locale_name(interrupts::KeyboardLocale::Ca));
+                }
+                "fr" | "fr-fr" | "azerty" => {
+                    interrupts::set_locale(interrupts::KeyboardLocale::Fr);
+                    println!("Keyboard locale set to: {}", interrupts::locale_name(interrupts::KeyboardLocale::Fr));
+                }
+                _ => {
+                    println!("Unknown locale '{}'. Use: keymap us | ca | fr", arg.trim());
+                }
+            }
+        }
         "crunch" => {
                 crate::crunch::run(arg);
         }
@@ -1200,14 +1228,28 @@ fn execute(line: &str) {
                     }
                 }
             }
+            let (in_ntfs, ntfs_cwd) = cwd_is_ntfs();
+            let (in_fat, fat_cwd) = cwd_is_fat32();
             if target.is_empty() {
-                println!("Usage: view [-no_limit] <file> (supports PNG, JPEG, BMP, IAZ, PPM)");
-            } else {
-                let (in_fat, cwd) = cwd_is_fat32();
-                if in_fat {
-                    crate::viewer::start_from_fat32_with_opts(&cwd, target, no_limit);
+                if in_ntfs {
+                    crate::viewer::start_gallery_ntfs(&ntfs_cwd);
+                } else if in_fat {
+                    crate::viewer::start_gallery_fat32(&fat_cwd);
                 } else {
-                    let path = resolve_arns_path(target);
+                    let cwd = SHELL.lock().arns_cwd.clone();
+                    crate::viewer::start_gallery_arns(&cwd);
+                }
+            } else if target.starts_with("http://") || target.starts_with("https://") || target.starts_with("/ntfs/") || target.starts_with("/fat/") {
+                crate::viewer::start_with_opts(target, no_limit);
+            } else if in_ntfs {
+                crate::viewer::start_from_ntfs_with_opts(&ntfs_cwd, target, no_limit);
+            } else if in_fat {
+                crate::viewer::start_from_fat32_with_opts(&fat_cwd, target, no_limit);
+            } else {
+                let path = resolve_arns_path(target);
+                if crate::ramfs::is_dir(&path) {
+                    crate::viewer::start_gallery_arns(&path);
+                } else {
                     crate::viewer::start_with_opts(&path, no_limit);
                 }
             }
@@ -1362,6 +1404,9 @@ fn execute(line: &str) {
         }
         "panic" => {
             panic!("Manual kernel panic triggered by user!");
+        }
+        "ai" | "llm" => {
+            crate::ai::run(arg);
         }
         "fonted" => {
             let name = arg.trim();

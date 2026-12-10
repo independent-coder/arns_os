@@ -23,7 +23,7 @@ mod user;
 mod vga_buffer;
 
 pub use apps::{
-    arnsmpeg, breakout, browser, crunch, editor, exif, fire, fonted, gfx_demo, grapher, hex, htop, mandel, matrix, paint, piano, raster, raycast, sand,
+    ai, arnsmpeg, breakout, browser, crunch, editor, exif, fire, fonted, gfx_demo, grapher, hex, htop, mandel, matrix, paint, piano, raster, raycast, sand,
     seigneurie, sheet, snake, sortviz, video, viewer, wm,
 };
 pub use drivers::{ac97, ahci, ata, e1000, fb, hda, mouse, nvme, pci, rtc, rtl8125, rtl8168, sound, usb, xhci};
@@ -64,6 +64,16 @@ pub fn enable_fpu_sse() {
                 options(nomem, nostack, preserves_flags),
             );
             xcr0_lo |= 0x7; // bit 0 = x87, bit 1 = SSE, bit 2 = AVX
+            // Activer AVX-512F (XCR0 bits 5..7 = 0xE0) uniquement sur vrai matériel bare-metal :
+            // Windows QEMU WHPX ne supporte pas l'état XSAVE étendu AVX-512 (`failed to get xsave state`).
+            let is_hypervisor = (leaf1.ecx & (1 << 31)) != 0;
+            let max_leaf = core::arch::x86_64::__cpuid(0).eax;
+            if !is_hypervisor && max_leaf >= 7 {
+                let leaf7 = core::arch::x86_64::__cpuid_count(7, 0);
+                if (leaf7.ebx & (1 << 16)) != 0 {
+                    xcr0_lo |= 0xE0; // 0xE7 total = x87 | SSE | AVX | AVX-512
+                }
+            }
             core::arch::asm!(
                 "xsetbv",
                 in("ecx") 0u32,

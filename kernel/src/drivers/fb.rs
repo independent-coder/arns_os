@@ -646,3 +646,359 @@ pub fn set_resolution(width: usize, height: usize) -> Result<(), &'static str> {
 
     Ok(())
 }
+
+// ============================= SUPER-HD SCREENSHOT ENGINE (PNG / BMP / IAZ) =============================
+
+static SS_DEFAULT_COMPRESSED: AtomicBool = AtomicBool::new(true);
+static SS_SEQ: AtomicU32 = AtomicU32::new(1);
+
+pub fn set_screenshot_compressed(compressed: bool) {
+    SS_DEFAULT_COMPRESSED.store(compressed, Ordering::Relaxed);
+}
+
+pub fn screenshot_compressed_default() -> bool {
+    SS_DEFAULT_COMPRESSED.load(Ordering::Relaxed)
+}
+
+/// Capture the full native HD framebuffer into a tightly packed RGB888 buffer `(width, height, rgb)`.
+pub fn capture_rgb888() -> Option<(usize, usize, Vec<u8>)> {
+    let guard = FB.lock();
+    let f = guard.as_ref()?;
+    let w = f.width;
+    let h = f.height;
+    if w == 0 || h == 0 {
+        return None;
+    }
+    let mut rgb = vec![0u8; w * h * 3];
+    let is_rgb = matches!(f.format, PixelFormat::Rgb);
+    if f.is_u32_fb() {
+        for y in 0..h {
+            let src_row = y * f.stride;
+            let dst_row = y * w * 3;
+            for x in 0..w {
+                let px = f.back[src_row + x];
+                let d = dst_row + x * 3;
+                if is_rgb {
+                    rgb[d] = (px & 0xFF) as u8;
+                    rgb[d + 1] = ((px >> 8) & 0xFF) as u8;
+                    rgb[d + 2] = ((px >> 16) & 0xFF) as u8;
+                } else {
+                    rgb[d] = ((px >> 16) & 0xFF) as u8;
+                    rgb[d + 1] = ((px >> 8) & 0xFF) as u8;
+                    rgb[d + 2] = (px & 0xFF) as u8;
+                }
+            }
+        }
+    } else if f.bpp == 3 {
+        let ptr = f.back.as_ptr() as *const u8;
+        for y in 0..h {
+            let src_row = y * f.stride * 3;
+            let dst_row = y * w * 3;
+            for x in 0..w {
+                let s = src_row + x * 3;
+                let d = dst_row + x * 3;
+                if s + 2 < f.buf_len {
+                    unsafe {
+                        let b0 = *ptr.add(s);
+                        let b1 = *ptr.add(s + 1);
+                        let b2 = *ptr.add(s + 2);
+                        if is_rgb {
+                            rgb[d] = b0;
+                            rgb[d + 1] = b1;
+                            rgb[d + 2] = b2;
+                        } else {
+                            rgb[d] = b2;
+                            rgb[d + 1] = b1;
+                            rgb[d + 2] = b0;
+                        }
+                    }
+                }
+            }
+        }
+    } else {
+        return None;
+    }
+    Some((w, h, rgb))
+}
+
+fn png_crc32(chunk_type: &[u8; 4], data: &[u8]) -> u32 {
+    let mut crc: u32 = 0xFFFF_FFFF;
+    for &b in chunk_type.iter().chain(data.iter()) {
+        crc ^= b as u32;
+        for _ in 0..8 {
+            if (crc & 1) != 0 {
+                crc = (crc >> 1) ^ 0xEDB8_8320;
+            } else {
+                crc >>= 1;
+            }
+        }
+    }
+    !crc
+}
+
+fn push_png_chunk(out: &mut Vec<u8>, tag: &[u8; 4], data: &[u8]) {
+    out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+    out.extend_from_slice(tag);
+    out.extend_from_slice(data);
+    out.extend_from_slice(&png_crc32(tag, data).to_be_bytes());
+}
+
+/// Heap-allocated, zero-stack-overflow RFC 1950/1951 zlib Fixed-Huffman LZ77 compressor.
+/// Uses < 1 KiB of kernel stack (safe on 64 KiB bare-metal kernel stacks!) while compressing HD PNGs ~5-15x.
+fn zlib_compress_fixed_lz77(input: &[u8]) -> Vec<u8> {
+    struct BitWriter {
+        out: Vec<u8>,
+        acc: u64,
+        bits: u32,
+    }
+    impl BitWriter {
+        #[inline(always)]
+        fn put_lsb(&mut self, val: u32, n: u32) {
+            self.acc |= (val as u64) << self.bits;
+            self.bits += n;
+            while self.bits >= 8 {
+                self.out.push((self.acc & 0xFF) as u8);
+                self.acc >>= 8;
+                self.bits -= 8;
+            }
+        }
+        #[inline(always)]
+        fn put_msb(&mut self, code: u32, n: u32) {
+            // Bit-reverse `n`-bit Huffman code into LSB-first DEFLATE stream
+            let rev = code.reverse_bits() >> (32 - n);
+            self.put_lsb(rev, n);
+        }
+        #[inline(always)]
+        fn put_lit_len(&mut self, sym: u32) {
+            if sym <= 143 {
+                self.put_msb(0x30 + sym, 8);
+            } else if sym <= 255 {
+                self.put_msb(0x190 + (sym - 144), 9);
+            } else if sym <= 279 {
+                self.put_msb(sym - 256, 7);
+            } else {
+                self.put_msb(0xC0 + (sym - 280), 8);
+            }
+        }
+        fn finish(mut self, adler: u32) -> Vec<u8> {
+            self.put_lit_len(256); // End-of-block
+            if self.bits > 0 {
+                self.out.push((self.acc & 0xFF) as u8);
+            }
+            self.out.extend_from_slice(&adler.to_be_bytes());
+            self.out
+        }
+    }
+
+    const LEN_BASE: [u16; 29] = [
+        3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31,
+        35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258,
+    ];
+    const LEN_EXTRA: [u8; 29] = [
+        0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2,
+        3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0,
+    ];
+    const DIST_BASE: [u16; 30] = [
+        1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193,
+        257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577,
+    ];
+    const DIST_EXTRA: [u8; 30] = [
+        0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6,
+        7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13,
+    ];
+
+    // Compute Adler-32 checksum
+    let mut s1: u32 = 1;
+    let mut s2: u32 = 0;
+    for &b in input {
+        s1 += b as u32;
+        if s1 >= 65521 { s1 -= 65521; }
+        s2 += s1;
+        if s2 >= 65521 { s2 -= 65521; }
+    }
+    let adler = (s2 << 16) | s1;
+
+    let mut bw = BitWriter {
+        out: Vec::with_capacity(input.len() / 2 + 64),
+        acc: 0,
+        bits: 0,
+    };
+    // Zlib header: CMF=0x78 (DEFLATE, 32K window), FLG=0x01 (checksum valid)
+    bw.out.push(0x78);
+    bw.out.push(0x01);
+    // DEFLATE block header: BFINAL=1, BTYPE=01 (Fixed Huffman) -> 0b011
+    bw.put_lsb(0b011, 3);
+
+    // 16K-entry hash table on the HEAP (64 KiB, zero stack usage!)
+    const HASH_BITS: usize = 14;
+    const HASH_MASK: usize = (1 << HASH_BITS) - 1;
+    let mut head = vec![u32::MAX; 1 << HASH_BITS];
+
+    let n = input.len();
+    let mut pos = 0usize;
+    while pos < n {
+        if pos + 3 <= n {
+            let h = (((input[pos] as usize) << 10)
+                ^ ((input[pos + 1] as usize) << 5)
+                ^ (input[pos + 2] as usize))
+                & HASH_MASK;
+            let prev = head[h];
+            head[h] = pos as u32;
+
+            if prev != u32::MAX {
+                let p = prev as usize;
+                let dist = pos - p;
+                if dist >= 1 && dist <= 32768 && input[p] == input[pos] && input[p + 1] == input[pos + 1] && input[p + 2] == input[pos + 2] {
+                    let max_len = (n - pos).min(258);
+                    let mut mlen = 3usize;
+                    while mlen < max_len && input[p + mlen] == input[pos + mlen] {
+                        mlen += 1;
+                    }
+                    // Emit length symbol
+                    let mut li = 0usize;
+                    while li + 1 < 29 && (LEN_BASE[li + 1] as usize) <= mlen {
+                        li += 1;
+                    }
+                    bw.put_lit_len(257 + li as u32);
+                    if LEN_EXTRA[li] > 0 {
+                        bw.put_lsb((mlen - LEN_BASE[li] as usize) as u32, LEN_EXTRA[li] as u32);
+                    }
+                    // Emit distance symbol
+                    let mut di = 0usize;
+                    while di + 1 < 30 && (DIST_BASE[di + 1] as usize) <= dist {
+                        di += 1;
+                    }
+                    bw.put_msb(di as u32, 5);
+                    if DIST_EXTRA[di] > 0 {
+                        bw.put_lsb((dist - DIST_BASE[di] as usize) as u32, DIST_EXTRA[di] as u32);
+                    }
+                    pos += mlen;
+                    continue;
+                }
+            }
+        }
+        bw.put_lit_len(input[pos] as u32);
+        pos += 1;
+    }
+
+    bw.finish(adler)
+}
+
+/// Pure-Rust lossless PNG encoder (RGB888, Sub row filter + zero-stack-overflow zlib DEFLATE).
+pub fn encode_png_rgb888(w: usize, h: usize, rgb: &[u8]) -> Vec<u8> {
+    let row_bytes = w * 3;
+    let mut filtered = Vec::with_capacity((row_bytes + 1) * h);
+    for y in 0..h {
+        filtered.push(1u8); // PNG Filter Type 1 (Sub): great compression on UI/screenshots!
+        let row = &rgb[y * row_bytes..(y + 1) * row_bytes];
+        for i in 0..row_bytes {
+            let left = if i >= 3 { row[i - 3] } else { 0 };
+            filtered.push(row[i].wrapping_sub(left));
+        }
+    }
+    let idat = zlib_compress_fixed_lz77(&filtered);
+    drop(filtered);
+
+    let mut png = Vec::with_capacity(64 + idat.len());
+    png.extend_from_slice(&[137, 80, 78, 71, 13, 10, 26, 10]);
+
+    let mut ihdr = [0u8; 13];
+    ihdr[0..4].copy_from_slice(&(w as u32).to_be_bytes());
+    ihdr[4..8].copy_from_slice(&(h as u32).to_be_bytes());
+    ihdr[8] = 8; // 8-bit depth
+    ihdr[9] = 2; // Truecolor RGB
+    push_png_chunk(&mut png, b"IHDR", &ihdr);
+    push_png_chunk(&mut png, b"IDAT", &idat);
+    push_png_chunk(&mut png, b"IEND", &[]);
+    png
+}
+
+/// Pure-Rust uncompressed lossless 24-bit BMP encoder (top-down RGB888 -> BGR).
+pub fn encode_bmp_rgb888(w: usize, h: usize, rgb: &[u8]) -> Vec<u8> {
+    let stride = (w * 3 + 3) & !3;
+    let pixel_bytes = stride * h;
+    let file_size = 54 + pixel_bytes;
+    let mut out = vec![0u8; file_size];
+    out[0] = b'B';
+    out[1] = b'M';
+    out[2..6].copy_from_slice(&(file_size as u32).to_le_bytes());
+    out[10..14].copy_from_slice(&54u32.to_le_bytes());
+    out[14..18].copy_from_slice(&40u32.to_le_bytes());
+    out[18..22].copy_from_slice(&(w as i32).to_le_bytes());
+    out[22..26].copy_from_slice(&(-(h as i32)).to_le_bytes());
+    out[26..28].copy_from_slice(&1u16.to_le_bytes());
+    out[28..30].copy_from_slice(&24u16.to_le_bytes());
+    out[34..38].copy_from_slice(&(pixel_bytes as u32).to_le_bytes());
+    for y in 0..h {
+        let src_row = y * w * 3;
+        let dst_row = 54 + y * stride;
+        for x in 0..w {
+            let s = src_row + x * 3;
+            let d = dst_row + x * 3;
+            out[d] = rgb[s + 2];
+            out[d + 1] = rgb[s + 1];
+            out[d + 2] = rgb[s];
+        }
+    }
+    out
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ScreenshotFormat {
+    Png, // Lossless compressed PNG (universal)
+    Bmp, // Uncompressed raw 24-bit BMP
+    Iaz, // Lossless ArnsZip IAZ1
+}
+
+/// Capture the entire live native HD framebuffer and save it to ArnsFS.
+/// Returns `(saved_path, width, height, file_bytes)`.
+pub fn capture_screenshot(
+    fmt: ScreenshotFormat,
+    custom_path: Option<&str>,
+) -> Result<(alloc::string::String, usize, usize, usize), &'static str> {
+    let (w, h, rgb) = capture_rgb888().ok_or("Framebuffer unavailable")?;
+    let bytes = match fmt {
+        ScreenshotFormat::Png => encode_png_rgb888(w, h, &rgb),
+        ScreenshotFormat::Bmp => encode_bmp_rgb888(w, h, &rgb),
+        ScreenshotFormat::Iaz => {
+            let comp = crate::arnszip::compress(&rgb);
+            let mut out = Vec::with_capacity(8 + comp.len());
+            out.extend_from_slice(b"IAZ1");
+            out.extend_from_slice(&(w as u16).to_le_bytes());
+            out.extend_from_slice(&(h as u16).to_le_bytes());
+            out.extend_from_slice(&comp);
+            out
+        }
+    };
+    let ext = match fmt {
+        ScreenshotFormat::Png => "png",
+        ScreenshotFormat::Bmp => "bmp",
+        ScreenshotFormat::Iaz => "iaz",
+    };
+    let path = if let Some(p) = custom_path {
+        alloc::string::String::from(p)
+    } else {
+        let dt = crate::rtc::read_datetime();
+        let seq = SS_SEQ.fetch_add(1, Ordering::Relaxed);
+        crate::ramfs::mkdir("pics");
+        format!(
+            "pics/ss_{:04}{:02}{:02}_{:02}{:02}{:02}_{}.{}",
+            dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second, seq, ext
+        )
+    };
+    let len = bytes.len();
+    crate::ramfs::write(&path, &bytes);
+    Ok((path, w, h, len))
+}
+
+/// Flash a crisp non-destructive Tokyo Night confirmation badge in the top-right corner of the HD screen.
+pub fn flash_screenshot_badge(msg: &str) {
+    with_fb(|f| {
+        let bw = (msg.len() * 8 + 20).min(f.width().saturating_sub(16));
+        let bx = f.width().saturating_sub(bw + 12);
+        let by = 10usize;
+        f.fill_rect(bx, by, bw, 24, 18, 42, 34);
+        f.draw_rect_outline(bx, by, bw, 24, 158, 206, 106);
+        f.draw_str_8x8(bx + 10, by + 8, msg, 220, 255, 225, 1);
+    });
+}
