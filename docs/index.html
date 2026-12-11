@@ -19,6 +19,11 @@
       </div>
     </div>
 
+    <div id="kbd-search-trigger" class="kbd-hint" title="Jump to command search">
+      <span>Search commands...</span>
+      <kbd>Ctrl+K</kbd>
+    </div>
+
     <div class="nav-group">Overview</div>
     <a class="nav-link active" href="#overview">Introduction</a>
     <a class="nav-link" href="#screenshots">Screenshots</a>
@@ -171,6 +176,8 @@ cargo run --release -- --uefi --xhci-hid</code></pre>
           <button class="chip" data-cat="games">Games</button>
         </div>
       </div>
+
+      <div id="cmd-meta" class="cmd-meta"></div>
 
       <table id="cmd-table">
         <thead>
@@ -339,8 +346,13 @@ end</code></pre>
 
   <div id="lightbox" class="lightbox">
     <button id="lightbox-close" class="lightbox-close">Esc / Close</button>
-    <img id="lightbox-img" src="" alt="Screenshot preview" />
+    <button id="lb-prev" class="lb-nav lb-prev" aria-label="Previous screenshot">‹</button>
+    <button id="lb-next" class="lb-nav lb-next" aria-label="Next screenshot">›</button>
+    <div class="lightbox-stage">
+      <img id="lightbox-img" src="" alt="Screenshot preview" />
+    </div>
     <div id="lightbox-cap" class="lightbox-cap"></div>
+    <div id="lightbox-counter" class="lightbox-counter"></div>
   </div>
 
   <script src="app.js"></script>
