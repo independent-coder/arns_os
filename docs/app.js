@@ -1,274 +1,271 @@
 (() => {
-  // 1. Top Reading Progress Bar + Back-to-Top Button
-  const progressBar = document.createElement('div');
-  progressBar.className = 'scroll-progress';
-  document.body.appendChild(progressBar);
-
-  const backTop = document.createElement('button');
-  backTop.className = 'back-top';
-  backTop.title = 'Back to top';
-  backTop.setAttribute('aria-label', 'Back to top');
-  backTop.textContent = '↑';
-  backTop.addEventListener('click', () => window.scrollTo({ top: 0, behavior: 'smooth' }));
-  document.body.appendChild(backTop);
-
-  let rafPending = false;
-  function onScrollFrame() {
-    rafPending = false;
-    const docH = document.documentElement.scrollHeight - window.innerHeight;
-    const pct = docH > 0 ? Math.min(100, Math.max(0, (window.scrollY / docH) * 100)) : 0;
-    progressBar.style.width = pct.toFixed(1) + '%';
-    backTop.classList.toggle('visible', window.scrollY > 420);
-    updateActiveNav();
+  // 1. Dark / Light Theme Toggle (persisted)
+  const root = document.documentElement;
+  const themeBtn = document.getElementById('theme-toggle');
+  const savedTheme = localStorage.getItem('arnsos-docs-theme');
+  if (savedTheme === 'light' || savedTheme === 'dark') {
+    root.dataset.theme = savedTheme;
   }
-  window.addEventListener('scroll', () => {
-    if (!rafPending) {
-      rafPending = true;
-      requestAnimationFrame(onScrollFrame);
-    }
-  }, { passive: true });
-
-  // 2. Live Command Reference Search + Category Filter + Count + Ctrl+K / '/' Shortcut
-  const searchInput = document.getElementById('cmd-search');
-  const chips = Array.from(document.querySelectorAll('.chip'));
-  const tbody = document.querySelector('#cmd-table tbody');
-  const rows = tbody ? Array.from(tbody.querySelectorAll('tr')) : [];
-  const metaEl = document.getElementById('cmd-meta');
-  let activeCat = 'all';
-
-  // Style category badges automatically
-  const catClassMap = {
-    ai: 'cat-ai',
-    gfx: 'cat-gfx',
-    sys: 'cat-sys',
-    net: 'cat-net',
-    files: 'cat-files',
-    games: 'cat-games',
-  };
-  for (const row of rows) {
-    const cat = row.dataset.cat || '';
-    const cell = row.children[1];
-    if (cell && !cell.querySelector('.cat-pill')) {
-      const pill = document.createElement('span');
-      pill.className = 'cat-pill ' + (catClassMap[cat] || '');
-      pill.textContent = cell.textContent.trim();
-      cell.textContent = '';
-      cell.appendChild(pill);
-    }
+  function syncThemeBtn() {
+    if (!themeBtn) return;
+    const isLight = root.dataset.theme === 'light';
+    themeBtn.textContent = isLight ? 'Dark' : 'Light';
   }
-
-  let emptyRow = null;
-  if (tbody) {
-    emptyRow = document.createElement('tr');
-    emptyRow.className = 'hidden';
-    emptyRow.innerHTML = '<td colspan="3" style="text-align:center;color:var(--text-dim);padding:20px;">No commands match your filter.</td>';
-    tbody.appendChild(emptyRow);
-  }
-
-  function filterCommands() {
-    const q = (searchInput ? searchInput.value : '').trim().toLowerCase();
-    let shown = 0;
-    for (const row of rows) {
-      const cat = row.dataset.cat || '';
-      const text = row.textContent.toLowerCase();
-      const matchCat = activeCat === 'all' || cat === activeCat;
-      const matchQ = !q || text.includes(q);
-      const vis = matchCat && matchQ;
-      row.classList.toggle('hidden', !vis);
-      if (vis) shown++;
-    }
-    if (emptyRow) emptyRow.classList.toggle('hidden', shown > 0);
-    if (metaEl) {
-      metaEl.textContent = `Showing ${shown} of ${rows.length} commands`;
-    }
-  }
-
-  if (searchInput) {
-    searchInput.addEventListener('input', filterCommands);
-  }
-  for (const chip of chips) {
-    chip.addEventListener('click', () => {
-      activeCat = chip.dataset.cat || 'all';
-      chips.forEach((c) => c.classList.toggle('active', c === chip));
-      filterCommands();
+  syncThemeBtn();
+  if (themeBtn) {
+    themeBtn.addEventListener('click', () => {
+      const next = root.dataset.theme === 'light' ? 'dark' : 'light';
+      root.dataset.theme = next;
+      localStorage.setItem('arnsos-docs-theme', next);
+      syncThemeBtn();
     });
   }
-  filterCommands();
 
-  // Sidebar quick-search button + Ctrl+K / '/' shortcut
-  function focusCmdSearch() {
-    if (!searchInput) return;
-    document.getElementById('commands')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    setTimeout(() => {
-      searchInput.focus();
-      searchInput.select();
-    }, 250);
-  }
-  const kbdHint = document.getElementById('kbd-search-trigger');
-  if (kbdHint) kbdHint.addEventListener('click', focusCmdSearch);
-
-  document.addEventListener('keydown', (e) => {
-    const tag = document.activeElement?.tagName;
-    const typing = tag === 'INPUT' || tag === 'TEXTAREA';
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
-      e.preventDefault();
-      focusCmdSearch();
-    } else if (!typing && e.key === '/') {
-      e.preventDefault();
-      focusCmdSearch();
-    }
-  });
-
-  // 3. Enhanced Screenshot Lightbox (Next / Prev + Keyboard + Counter + Hover Zoom Pill)
-  const shots = Array.from(document.querySelectorAll('.shot'));
-  const lb = document.getElementById('lightbox');
-  const lbImg = document.getElementById('lightbox-img');
-  const lbCap = document.getElementById('lightbox-cap');
-  const lbCounter = document.getElementById('lightbox-counter');
-  const lbClose = document.getElementById('lightbox-close');
-  const lbPrev = document.getElementById('lb-prev');
-  const lbNext = document.getElementById('lb-next');
-  let lbIndex = 0;
-
-  // Wrap shot images for smooth zoom + hover pill
-  shots.forEach((card, idx) => {
-    const img = card.querySelector('img');
-    if (img && !card.querySelector('.shot-img-wrap')) {
-      const wrap = document.createElement('div');
-      wrap.className = 'shot-img-wrap';
-      img.parentNode.insertBefore(wrap, img);
-      wrap.appendChild(img);
-      const pill = document.createElement('span');
-      pill.className = 'shot-zoom-pill';
-      pill.textContent = 'Expand ⤢';
-      wrap.appendChild(pill);
-    }
-    card.addEventListener('click', () => openLightbox(idx));
-  });
-
-  function renderLightbox() {
-    const card = shots[lbIndex];
-    if (!card || !lbImg || !lbCap) return;
-    const img = card.querySelector('img');
-    const cap = card.querySelector('figcaption');
-    if (img) lbImg.src = img.src;
-    lbCap.textContent = cap ? cap.textContent : '';
-    if (lbCounter) lbCounter.textContent = `${lbIndex + 1} / ${shots.length}`;
-  }
-
-  function openLightbox(idx) {
-    if (!lb || shots.length === 0) return;
-    lbIndex = (idx + shots.length) % shots.length;
-    renderLightbox();
-    lb.classList.add('open');
-  }
-  function closeLightbox() {
-    if (lb) lb.classList.remove('open');
-  }
-  function stepLightbox(delta) {
-    if (!lb || !lb.classList.contains('open')) return;
-    lbIndex = (lbIndex + delta + shots.length) % shots.length;
-    renderLightbox();
-  }
-
-  if (lbClose) lbClose.addEventListener('click', closeLightbox);
-  if (lbPrev) lbPrev.addEventListener('click', (e) => { e.stopPropagation(); stepLightbox(-1); });
-  if (lbNext) lbNext.addEventListener('click', (e) => { e.stopPropagation(); stepLightbox(1); });
-  if (lb) lb.addEventListener('click', (e) => { if (e.target === lb) closeLightbox(); });
-  document.addEventListener('keydown', (e) => {
-    if (!lb || !lb.classList.contains('open')) return;
-    if (e.key === 'Escape') closeLightbox();
-    else if (e.key === 'ArrowLeft') stepLightbox(-1);
-    else if (e.key === 'ArrowRight') stepLightbox(1);
-  });
-
-  // 4. Terminal-Chrome Code Blocks + One-Click Copy
-  function guessLang(codeText) {
-    if (codeText.includes('pub trait ') || codeText.includes('fn name(&self)')) return 'rust';
-    if (codeText.includes('fn fib(') || codeText.includes('for i = 0 to')) return 'arnsscript';
-    if (codeText.includes('cargo run') || codeText.includes('git clone')) return 'shell';
-    return 'arnsos';
-  }
-
-  document.querySelectorAll('pre').forEach((pre) => {
-    const code = pre.querySelector('code');
-    if (!code || pre.parentElement?.classList.contains('code-wrap')) return;
-
-    const wrap = document.createElement('div');
-    wrap.className = 'code-wrap';
-
-    const head = document.createElement('div');
-    head.className = 'code-head';
-    head.innerHTML = `<div class="code-dots"><span></span><span></span><span></span><span class="code-lang">${guessLang(code.textContent)}</span></div>`;
-
-    const btn = document.createElement('button');
-    btn.className = 'copy-btn';
-    btn.textContent = 'Copy';
-    btn.addEventListener('click', async () => {
-      try {
-        await navigator.clipboard.writeText(code.textContent);
-        btn.textContent = '✓ Copied';
-        btn.classList.add('copied');
-        setTimeout(() => {
-          btn.textContent = 'Copy';
-          btn.classList.remove('copied');
-        }, 1500);
-      } catch {
-        btn.textContent = 'Error';
+  // 2. Auto-generate Right "On This Page" Table of Contents
+  const tocList = document.getElementById('toc-list');
+  const headings = Array.from(document.querySelectorAll('.article h2, .article h3'));
+  const tocLinks = [];
+  if (tocList) {
+    headings.forEach((h) => {
+      if (!h.id) {
+        h.id = h.textContent
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, '-')
+          .replace(/^-|-$/g, '');
       }
-    });
-    head.appendChild(btn);
-
-    pre.parentNode.insertBefore(wrap, pre);
-    wrap.appendChild(head);
-    wrap.appendChild(pre);
-  });
-
-  // 5. Scroll-Reveal Animation (IntersectionObserver)
-  const revealTargets = document.querySelectorAll('.card, .shot, section h2');
-  if ('IntersectionObserver' in window) {
-    const io = new IntersectionObserver(
-      (entries) => {
-        for (const e of entries) {
-          if (e.isIntersecting) {
-            e.target.classList.add('in-view');
-            io.unobserve(e.target);
-          }
-        }
-      },
-      { threshold: 0.08, rootMargin: '0px 0px -30px 0px' }
-    );
-    revealTargets.forEach((el) => {
-      el.classList.add('reveal');
-      io.observe(el);
+      const li = document.createElement('li');
+      const a = document.createElement('a');
+      a.href = '#' + h.id;
+      a.textContent = h.textContent.trim();
+      if (h.tagName === 'H3') a.className = 'toc-h3';
+      li.appendChild(a);
+      tocList.appendChild(li);
+      tocLinks.push({ id: h.id, el: a, target: h });
     });
   }
 
-  // 6. Mobile Sidebar Toggle + Active Section Spy
+  // 3. Scroll-Spy for Left Sidebar & Right TOC
+  const navItems = Array.from(document.querySelectorAll('.sidebar .nav-item[href^="#"]'));
+  const navSections = navItems
+    .map((a) => ({ a, sec: document.querySelector(a.getAttribute('href')) }))
+    .filter((x) => x.sec);
+
+  function updateScrollSpy() {
+    let activeSec = navSections[0]?.sec;
+    for (const item of navSections) {
+      if (item.sec.getBoundingClientRect().top <= 110) activeSec = item.sec;
+    }
+    if (activeSec) {
+      navItems.forEach((a) => a.classList.toggle('active', a.getAttribute('href') === '#' + activeSec.id));
+    }
+
+    let activeToc = tocLinks[0];
+    for (const t of tocLinks) {
+      if (t.target.getBoundingClientRect().top <= 110) activeToc = t;
+    }
+    if (activeToc) {
+      tocLinks.forEach((t) => t.el.classList.toggle('active', t === activeToc));
+    }
+  }
+  window.addEventListener('scroll', () => requestAnimationFrame(updateScrollSpy), { passive: true });
+  updateScrollSpy();
+
+  // 4. Mobile Sidebar Drawer
   const sidebar = document.querySelector('.sidebar');
-  const mobBtn = document.getElementById('mobile-toggle');
-  if (mobBtn && sidebar) {
-    mobBtn.addEventListener('click', () => sidebar.classList.toggle('open'));
+  const menuBtn = document.getElementById('menu-btn');
+  if (menuBtn && sidebar) {
+    menuBtn.addEventListener('click', () => sidebar.classList.toggle('open'));
     sidebar.querySelectorAll('a').forEach((a) => {
       a.addEventListener('click', () => sidebar.classList.remove('open'));
     });
   }
 
-  const navLinks = Array.from(document.querySelectorAll('.nav-link[href^="#"]'));
-  const sections = navLinks
-    .map((l) => document.querySelector(l.getAttribute('href')))
-    .filter(Boolean);
+  // 5. Command Reference Filter + Category Chips + Live Count
+  const cmdInput = document.getElementById('cmd-filter');
+  const chips = Array.from(document.querySelectorAll('.chip'));
+  const tbody = document.querySelector('#cmd-table tbody');
+  const cmdRows = tbody ? Array.from(tbody.querySelectorAll('tr')) : [];
+  const countEl = document.getElementById('cmd-count');
+  let activeCat = 'all';
 
-  function updateActiveNav() {
-    let cur = sections[0];
-    for (const s of sections) {
-      if (s.getBoundingClientRect().top <= 130) cur = s;
-    }
-    if (cur) {
-      navLinks.forEach((l) => {
-        l.classList.toggle('active', l.getAttribute('href') === '#' + cur.id);
-      });
-    }
+  let emptyRow = null;
+  if (tbody) {
+    emptyRow = document.createElement('tr');
+    emptyRow.className = 'hidden';
+    emptyRow.innerHTML = '<td colspan="4" style="text-align:center;color:var(--text-muted);padding:18px;">No matching commands found.</td>';
+    tbody.appendChild(emptyRow);
   }
-  updateActiveNav();
+
+  function filterCmds() {
+    const q = (cmdInput ? cmdInput.value : '').trim().toLowerCase();
+    let shown = 0;
+    for (const row of cmdRows) {
+      const cat = row.dataset.cat || '';
+      const txt = row.textContent.toLowerCase();
+      const vis = (activeCat === 'all' || cat === activeCat) && (!q || txt.includes(q));
+      row.classList.toggle('hidden', !vis);
+      if (vis) shown++;
+    }
+    if (emptyRow) emptyRow.classList.toggle('hidden', shown > 0);
+    if (countEl) countEl.textContent = `Showing ${shown} of ${cmdRows.length} commands`;
+  }
+
+  if (cmdInput) cmdInput.addEventListener('input', filterCmds);
+  chips.forEach((chip) => {
+    chip.addEventListener('click', () => {
+      activeCat = chip.dataset.cat || 'all';
+      chips.forEach((c) => c.classList.toggle('active', c === chip));
+      filterCmds();
+    });
+  });
+  filterCmds();
+
+  // 6. Global Ctrl+K Search Modal (searches ALL headings + ALL commands!)
+  const modalBg = document.getElementById('search-modal-bg');
+  const modalInput = document.getElementById('search-modal-input');
+  const modalResults = document.getElementById('search-results');
+  const searchTrigger = document.getElementById('search-trigger');
+
+  const searchIndex = [];
+  headings.forEach((h) => {
+    searchIndex.push({
+      type: 'Section',
+      title: h.textContent.trim(),
+      sub: '#' + h.id,
+      action: () => {
+        closeModal();
+        h.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      },
+    });
+  });
+  cmdRows.forEach((row) => {
+    const cmd = row.children[0]?.textContent.trim() || '';
+    const desc = row.children[3]?.textContent.trim() || '';
+    const cat = row.children[1]?.textContent.trim() || 'Command';
+    searchIndex.push({
+      type: cat,
+      title: cmd,
+      sub: desc,
+      action: () => {
+        closeModal();
+        if (cmdInput) {
+          activeCat = 'all';
+          chips.forEach((c) => c.classList.toggle('active', c.dataset.cat === 'all'));
+          cmdInput.value = cmd.split(/[\s,/]/)[0];
+          filterCmds();
+        }
+        document.getElementById('commands')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      },
+    });
+  });
+
+  function renderModalResults(query) {
+    if (!modalResults) return;
+    const q = query.trim().toLowerCase();
+    const matches = q
+      ? searchIndex.filter((it) => it.title.toLowerCase().includes(q) || it.sub.toLowerCase().includes(q)).slice(0, 16)
+      : searchIndex.slice(0, 10);
+    modalResults.innerHTML = '';
+    if (matches.length === 0) {
+      modalResults.innerHTML = '<div style="padding:18px;text-align:center;color:var(--text-muted);font-size:0.86rem;">No results found.</div>';
+      return;
+    }
+    matches.forEach((it, idx) => {
+      const div = document.createElement('div');
+      div.className = 'search-result-item' + (idx === 0 ? ' selected' : '');
+      div.innerHTML = `<span><strong>${it.title}</strong> <span class="cat-badge" style="margin-left:6px;">${it.type}</span></span><span class="search-result-sub">${it.sub}</span>`;
+      div.addEventListener('click', it.action);
+      modalResults.appendChild(div);
+    });
+  }
+
+  function openModal() {
+    if (!modalBg || !modalInput) return;
+    modalBg.classList.add('open');
+    modalInput.value = '';
+    renderModalResults('');
+    setTimeout(() => modalInput.focus(), 20);
+  }
+  function closeModal() {
+    if (modalBg) modalBg.classList.remove('open');
+  }
+
+  if (searchTrigger) searchTrigger.addEventListener('click', openModal);
+  if (modalBg) modalBg.addEventListener('click', (e) => { if (e.target === modalBg) closeModal(); });
+  if (modalInput) {
+    modalInput.addEventListener('input', () => renderModalResults(modalInput.value));
+    modalInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        const first = modalResults?.querySelector('.search-result-item');
+        if (first) first.click();
+      }
+    });
+  }
+
+  document.addEventListener('keydown', (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+      e.preventDefault();
+      openModal();
+    } else if (e.key === 'Escape') {
+      closeModal();
+      closeLb();
+    }
+  });
+
+  // 7. Code Block Copy Buttons
+  document.querySelectorAll('.code-block').forEach((blk) => {
+    const btn = blk.querySelector('.copy-btn');
+    const code = blk.querySelector('code');
+    if (!btn || !code) return;
+    btn.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(code.textContent);
+        btn.textContent = 'Copied';
+        btn.classList.add('copied');
+        setTimeout(() => {
+          btn.textContent = 'Copy';
+          btn.classList.remove('copied');
+        }, 1400);
+      } catch {
+        btn.textContent = 'Error';
+      }
+    });
+  });
+
+  // 8. Screenshot Lightbox
+  const shots = Array.from(document.querySelectorAll('.shot'));
+  const lb = document.getElementById('lightbox');
+  const lbImg = document.getElementById('lightbox-img');
+  const lbCap = document.getElementById('lightbox-cap');
+  const lbPrev = document.getElementById('lb-prev');
+  const lbNext = document.getElementById('lb-next');
+  const lbClose = document.getElementById('lb-close');
+  let lbIdx = 0;
+
+  function renderLb() {
+    const card = shots[lbIdx];
+    if (!card || !lbImg || !lbCap) return;
+    lbImg.src = card.querySelector('img')?.src || '';
+    const cap = card.querySelector('figcaption')?.textContent || '';
+    lbCap.textContent = `${cap} (${lbIdx + 1} / ${shots.length})`;
+  }
+  function openLb(i) {
+    if (!lb || !shots.length) return;
+    lbIdx = (i + shots.length) % shots.length;
+    renderLb();
+    lb.classList.add('open');
+  }
+  function closeLb() {
+    if (lb) lb.classList.remove('open');
+  }
+  shots.forEach((s, i) => s.addEventListener('click', () => openLb(i)));
+  if (lbPrev) lbPrev.addEventListener('click', (e) => { e.stopPropagation(); openLb(lbIdx - 1); });
+  if (lbNext) lbNext.addEventListener('click', (e) => { e.stopPropagation(); openLb(lbIdx + 1); });
+  if (lbClose) lbClose.addEventListener('click', closeLb);
+  if (lb) lb.addEventListener('click', (e) => { if (e.target === lb) closeLb(); });
+  document.addEventListener('keydown', (e) => {
+    if (!lb || !lb.classList.contains('open')) return;
+    if (e.key === 'ArrowLeft') openLb(lbIdx - 1);
+    else if (e.key === 'ArrowRight') openLb(lbIdx + 1);
+  });
 })();
