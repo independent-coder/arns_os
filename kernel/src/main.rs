@@ -7,6 +7,7 @@ use bootloader_api::{BootInfo, BootloaderConfig, entry_point};
 
 mod allocator;
 mod apps;
+mod codecs;
 mod drivers;
 mod font;
 mod fs;
@@ -26,8 +27,9 @@ pub use apps::{
     ai, arnsmpeg, breakout, browser, crunch, editor, exif, explorer, fire, fonted, gfx_demo, grapher, hex, htop, mandel, matrix, paint, piano, player, raster, raycast, sand,
     seigneurie, sheet, snake, sortviz, video, viewer, wm,
 };
+pub use codecs::{archive, arnsaaz, arnszip};
 pub use drivers::{ac97, ahci, ata, e1000, fb, hda, mouse, nvme, pci, rtc, rtl8125, rtl8168, sound, usb, xhci};
-pub use fs::{archive, arnsaaz, arnszip, fat32, ntfs, ramfs};
+pub use fs::{fat32, ntfs, ramfs};
 pub use net::{ftpd, http, httpd, sshd};
 
 use core::panic::PanicInfo;
