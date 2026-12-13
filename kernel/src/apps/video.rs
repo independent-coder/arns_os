@@ -1,6 +1,5 @@
 use alloc::format;
 use alloc::string::{String, ToString};
-use alloc::vec;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, Ordering};
 use pc_keyboard::{DecodedKey, KeyCode};
@@ -1475,11 +1474,11 @@ fn render() {
                                     let sx = x_lut[dx];
                                     let y_raw = if downscale {
                                         let sx1 = (sx + 1).min(iw - 1);
-                                        (((y_data[y_row + sx] >> y_shift) as i32
+                                        ((y_data[y_row + sx] >> y_shift) as i32
                                             + (y_data[y_row + sx1] >> y_shift) as i32
                                             + (y_data[y_row1 + sx] >> y_shift) as i32
                                             + (y_data[y_row1 + sx1] >> y_shift) as i32
-                                            + 2) >> 2)
+                                            + 2) >> 2
                                     } else {
                                         (y_data[y_row + sx] >> y_shift) as i32
                                     };

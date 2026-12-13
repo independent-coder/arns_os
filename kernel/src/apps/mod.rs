@@ -1,5 +1,6 @@
 pub mod ai;
 pub mod arnsmpeg;
+pub mod blackhole;
 pub mod breakout;
 pub mod browser;
 pub mod css_lite;

@@ -914,6 +914,8 @@ pub fn process_keyboard_events() {
                     crate::sand::handle_key(key);
                 } else if crate::wm::is_active() {
                     crate::wm::handle_key(key);
+                } else if crate::blackhole::is_active() {
+                    crate::blackhole::handle_key(key);
                 } else if crate::mandel::is_active() {
                     crate::mandel::handle_key(key);
                 } else if crate::breakout::is_active() {

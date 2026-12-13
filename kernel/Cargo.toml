@@ -21,6 +21,7 @@ nanomp3 = { version = "0.1", default-features = false }
 plmpeg = { version = "0.1", default-features = false }
 ai-image-webp = { version = "0.2", default-features = false }
 no_std_io = { version = "0.6", default-features = false, features = ["alloc"] }
+libm = "0.2"
 rusty_flac = { version = "0.5", default-features = false, features = ["libm"] }
 rusty_h264 = { version = "0.16", default-features = false, features = ["libm", "asm"] }
 rusty_h265 = { path = "../crates/rusty_h265", default-features = false, features = ["simd"] }

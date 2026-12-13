@@ -89,6 +89,7 @@ dependencies = [
  "embedded-tls",
  "font8x8",
  "hmac",
+ "libm",
  "linked_list_allocator",
  "minipng",
  "miniz_oxide",

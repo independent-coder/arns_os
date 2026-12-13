@@ -24,7 +24,7 @@ mod user;
 mod vga_buffer;
 
 pub use apps::{
-    ai, arnsmpeg, breakout, browser, crunch, editor, exif, explorer, fire, fonted, gfx_demo, grapher, hex, htop, mandel, matrix, paint, piano, player, raster, raycast, sand,
+    ai, arnsmpeg, blackhole, breakout, browser, crunch, editor, exif, explorer, fire, fonted, gfx_demo, grapher, hex, htop, mandel, matrix, paint, piano, player, raster, raycast, sand,
     seigneurie, sheet, snake, sortviz, video, viewer, wm,
 };
 pub use codecs::{archive, arnsaaz, arnszip};
@@ -340,10 +340,13 @@ pub fn hlt_loop() -> ! {
             let seig_on = seigneurie::is_active();
             let exp_on = explorer::is_active();
             let player_on = player::is_active();
+            let bh_on = blackhole::is_active();
 
-            if matrix_on || fire_on || snake_on || piano_on || gfx_on || raycast_on || grapher_on || editor_on || sand_on || wm_on || mandel_on || breakout_on || paint_on || viewer_on || browser_on || raster_on || sheet_on || hex_on || htop_on || sort_on || video_on || seig_on || exp_on || player_on {
+            if matrix_on || fire_on || snake_on || piano_on || gfx_on || raycast_on || grapher_on || editor_on || sand_on || wm_on || mandel_on || breakout_on || paint_on || viewer_on || browser_on || raster_on || sheet_on || hex_on || htop_on || sort_on || video_on || seig_on || exp_on || player_on || bh_on {
                 was_active = true;
-                if player_on {
+                if bh_on {
+                    blackhole::update();
+                } else if player_on {
                     player::update();
                 } else if exp_on {
                     explorer::update();
@@ -496,6 +499,8 @@ fn panic(info: &PanicInfo) -> ! {
         "ArnsPaint HD"
     } else if editor::is_active() {
         "ArnsEdit"
+    } else if blackhole::is_active() {
+        "ArnsBlackHole (GR Raytracer)"
     } else if mandel::is_active() {
         "Mandelbrot"
     } else {
