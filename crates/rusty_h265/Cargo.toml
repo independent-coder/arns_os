@@ -1,0 +1,14 @@
+[package]
+name = "rusty_h265"
+version = "1.0.0"
+edition = "2021"
+license = "Apache-2.0"
+
+[features]
+default = ["simd"]
+simd = ["rusty_h265-accel/simd"]
+cabac-trace = []
+census = ["rusty_h265-accel/census"]
+
+[dependencies]
+rusty_h265-accel = { path = "../rusty_h265-accel", default-features = false }

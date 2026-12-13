@@ -2,6 +2,7 @@ pub mod ai;
 pub mod arnsmpeg;
 pub mod breakout;
 pub mod browser;
+pub mod css_lite;
 pub mod crunch;
 pub mod editor;
 pub mod exif;

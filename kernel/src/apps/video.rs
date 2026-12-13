@@ -15,6 +15,7 @@ enum VideoCodec {
     Mjpeg,
     Mpeg1,
     H264,
+    H265,
 }
 
 struct AudioTrack {
@@ -38,13 +39,18 @@ struct VideoState {
     container: &'static str,
     codec: VideoCodec,
     raw: Vec<u8>,
-    frames: Vec<(usize, usize)>, // (offset, len) in `raw`
+    stream_file: Option<String>,
+    stream_file_len: usize,
+    stream_cache_off: usize,
+    stream_cache: Vec<u8>,
+    frames: Vec<(usize, usize)>, // (offset, len) in `raw` or `stream_file`
     mpeg_dec: Option<plmpeg::Decoder>,
     mpeg_push_idx: usize,
     mpeg_seq_hdr: Vec<u8>,
     h264_dec: Option<SendH264Decoder>,
-    h264_extradata: Vec<u8>,   // Annex-B SPS + PPS
-    h264_nal_len_size: usize,  // 0 = Annex-B, 1..=4 = MP4 length-prefixed AVCC
+    h265_dec: Option<rusty_h265::Decoder>,
+    h264_extradata: Vec<u8>,   // Annex-B SPS + PPS (or VPS + SPS + PPS for HEVC)
+    h264_nal_len_size: usize,  // 0 = Annex-B, 1..=4 = MP4 length-prefixed AVCC/HVCC
     h264_keyframes: Vec<usize>,
     h264_primed: bool,
     h264_decode_idx: usize,
@@ -52,6 +58,7 @@ struct VideoState {
     h264_reorder: Vec<(u32, i32, rusty_h264::YuvFrame)>,
     h264_au_buf: Vec<u8>,
     last_yuv: Option<rusty_h264::YuvFrame>,
+    last_hevc: Option<rusty_h265::Frame>,
     width: usize,
     height: usize,
     fps_num: u64,
@@ -155,6 +162,7 @@ struct Mp4Track {
     height: usize,
     avcc_extradata: Vec<u8>,
     nal_len_size: usize,
+    is_h265: bool,
     aud_is_mp3: bool,
     aud_is_pcm: bool,
     aud_is_aac: bool,
@@ -179,6 +187,7 @@ impl Mp4Track {
             height: 0,
             avcc_extradata: Vec::new(),
             nal_len_size: 4,
+            is_h265: false,
             aud_is_mp3: false,
             aud_is_pcm: false,
             aud_is_aac: false,
@@ -332,6 +341,37 @@ fn parse_avcc(b: &[u8]) -> (Vec<u8>, usize) {
     (extradata, nal_len_size)
 }
 
+/// Parse ISO/IEC 14496-15 `hvcC` (HEVCDecoderConfigurationRecord) into Annex-B VPS/SPS/PPS extradata + `nal_len_size`.
+fn parse_hvcc(b: &[u8]) -> (Vec<u8>, usize) {
+    if b.len() < 23 {
+        return (Vec::new(), 4);
+    }
+    let nal_len_size = ((b[21] & 0x03) as usize) + 1;
+    let num_arrays = b[22] as usize;
+    let mut extradata = Vec::new();
+    let mut pos = 23usize;
+    for _ in 0..num_arrays {
+        if pos + 3 > b.len() {
+            break;
+        }
+        let num_nalus = rd_u16_be(b, pos + 1) as usize;
+        pos += 3;
+        for _ in 0..num_nalus {
+            if pos + 2 > b.len() {
+                break;
+            }
+            let len = rd_u16_be(b, pos) as usize;
+            pos += 2;
+            if pos + len <= b.len() {
+                extradata.extend_from_slice(&[0, 0, 0, 1]);
+                extradata.extend_from_slice(&b[pos..pos + len]);
+            }
+            pos += len;
+        }
+    }
+    (extradata, nal_len_size)
+}
+
 fn parse_mp4_trak(data: &[u8], start: usize, end: usize, trk: &mut Mp4Track) {
     let mut pos = start;
     while pos + 8 <= end {
@@ -392,6 +432,25 @@ fn parse_mp4_trak(data: &[u8], start: usize, end: usize, trk: &mut Mp4Track) {
                                 let (ed, nls) = parse_avcc(&data[cp + 8..cp + csz]);
                                 trk.avcc_extradata = ed;
                                 trk.nal_len_size = nls;
+                                trk.is_h265 = false;
+                                break;
+                            }
+                            cp += csz;
+                        }
+                    } else if (etyp == b"hvc1" || etyp == b"hev1") && e0 + 86 <= e1 {
+                        trk.width = rd_u16_be(data, e0 + 32) as usize;
+                        trk.height = rd_u16_be(data, e0 + 34) as usize;
+                        let mut cp = e0 + 86;
+                        while cp + 8 <= e1 {
+                            let csz = rd_u32_be(data, cp) as usize;
+                            if csz < 8 || cp + csz > e1 {
+                                break;
+                            }
+                            if &data[cp + 4..cp + 8] == b"hvcC" {
+                                let (ed, nls) = parse_hvcc(&data[cp + 8..cp + csz]);
+                                trk.avcc_extradata = ed;
+                                trk.nal_len_size = nls;
+                                trk.is_h265 = true;
                                 break;
                             }
                             cp += csz;
@@ -522,59 +581,40 @@ fn parse_mp4_trak(data: &[u8], start: usize, end: usize, trk: &mut Mp4Track) {
     }
 }
 
-fn parse_mp4(data: &[u8]) -> Result<ParsedVideo, &'static str> {
+fn parse_mp4_moov(moov_payload: &[u8], file_len: usize, container_name: &'static str) -> Result<ParsedVideo, &'static str> {
     let mut vid_trk: Option<Mp4Track> = None;
     let mut aud_trk: Option<Mp4Track> = None;
-
-    let mut pos = 0usize;
-    while pos + 8 <= data.len() {
-        let mut sz = rd_u32_be(data, pos) as usize;
-        let typ = &data[pos + 4..pos + 8];
-        let mut hdr = 8usize;
-        if sz == 1 && pos + 16 <= data.len() {
-            sz = rd_u64_be(data, pos + 8) as usize;
-            hdr = 16;
-        } else if sz == 0 {
-            sz = data.len() - pos;
+    let mut mp = 0usize;
+    let mend = moov_payload.len();
+    while mp + 8 <= mend {
+        let mut msz = rd_u32_be(moov_payload, mp) as usize;
+        let mtyp = &moov_payload[mp + 4..mp + 8];
+        let mut mhdr = 8usize;
+        if msz == 1 && mp + 16 <= mend {
+            msz = rd_u64_be(moov_payload, mp + 8) as usize;
+            mhdr = 16;
+        } else if msz == 0 {
+            msz = mend - mp;
         }
-        if sz < hdr || pos + sz > data.len() {
+        if msz < mhdr || mp + msz > mend {
             break;
         }
-        if typ == b"moov" {
-            let mut mp = pos + hdr;
-            let mend = pos + sz;
-            while mp + 8 <= mend {
-                let mut msz = rd_u32_be(data, mp) as usize;
-                let mtyp = &data[mp + 4..mp + 8];
-                let mut mhdr = 8usize;
-                if msz == 1 && mp + 16 <= mend {
-                    msz = rd_u64_be(data, mp + 8) as usize;
-                    mhdr = 16;
-                } else if msz == 0 {
-                    msz = mend - mp;
-                }
-                if msz < mhdr || mp + msz > mend {
-                    break;
-                }
-                if mtyp == b"trak" {
-                    let mut trk = Mp4Track::new();
-                    parse_mp4_trak(data, mp + mhdr, mp + msz, &mut trk);
-                    if trk.is_video && !trk.avcc_extradata.is_empty() && vid_trk.is_none() {
-                        vid_trk = Some(trk);
-                    } else if trk.is_audio && (trk.aud_is_aac || trk.aud_is_mp3 || trk.aud_is_pcm) && aud_trk.is_none() {
-                        aud_trk = Some(trk);
-                    }
-                }
-                mp += msz;
+        if mtyp == b"trak" {
+            let mut trk = Mp4Track::new();
+            parse_mp4_trak(moov_payload, mp + mhdr, mp + msz, &mut trk);
+            if trk.is_video && !trk.avcc_extradata.is_empty() && vid_trk.is_none() {
+                vid_trk = Some(trk);
+            } else if trk.is_audio && (trk.aud_is_aac || trk.aud_is_mp3 || trk.aud_is_pcm) && aud_trk.is_none() {
+                aud_trk = Some(trk);
             }
         }
-        pos += sz;
+        mp += msz;
     }
 
-    let vtrk = vid_trk.ok_or("MP4 has no H.264 (avc1) video track")?;
-    let frames = vtrk.build_samples(data.len());
+    let vtrk = vid_trk.ok_or("MP4 has no H.264 (avc1) or H.265/HEVC (hvc1/hev1) video track")?;
+    let frames = vtrk.build_samples(file_len);
     if frames.is_empty() {
-        return Err("MP4 H.264 track has no video frames");
+        return Err("MP4 video track has no frames");
     }
     let fps_num = if vtrk.timescale > 0 && vtrk.sample_delta > 0 {
         ((vtrk.timescale as u64 + (vtrk.sample_delta as u64 / 2)) / vtrk.sample_delta as u64).clamp(1, 60)
@@ -582,7 +622,7 @@ fn parse_mp4(data: &[u8]) -> Result<ParsedVideo, &'static str> {
         24
     };
     let audio = aud_trk.and_then(|at| {
-        let chunks = at.build_samples(data.len());
+        let chunks = at.build_samples(file_len);
         let total_bytes: usize = chunks.iter().map(|&(_, l)| l).sum();
         if total_bytes > 0 && at.aud_sr > 0 && at.aud_ch > 0 {
             Some(AudioTrack {
@@ -601,8 +641,8 @@ fn parse_mp4(data: &[u8]) -> Result<ParsedVideo, &'static str> {
     });
 
     Ok(ParsedVideo {
-        container: "MP4 (ISO-BMFF)",
-        codec: VideoCodec::H264,
+        container: container_name,
+        codec: if vtrk.is_h265 { VideoCodec::H265 } else { VideoCodec::H264 },
         frames,
         h264_extradata: vtrk.avcc_extradata,
         h264_nal_len_size: vtrk.nal_len_size,
@@ -613,6 +653,72 @@ fn parse_mp4(data: &[u8]) -> Result<ParsedVideo, &'static str> {
         fps_den: 1,
         audio,
     })
+}
+
+fn try_open_streaming_mp4(name: &str) -> Option<(ParsedVideo, usize)> {
+    let file_len = ramfs::file_size(name)?;
+    if file_len <= 32 * 1024 * 1024 {
+        return None;
+    }
+    let head = ramfs::read_slice(name, 0, 12)?;
+    if head.len() < 12 || &head[4..8] != b"ftyp" {
+        return None;
+    }
+    let mut pos = 0usize;
+    let mut steps = 0usize;
+    while pos + 8 <= file_len && steps < 64 {
+        steps += 1;
+        let hdr_bytes = ramfs::read_slice(name, pos, 16)?;
+        if hdr_bytes.len() < 8 {
+            break;
+        }
+        let mut sz = rd_u32_be(&hdr_bytes, 0) as usize;
+        let typ = [hdr_bytes[4], hdr_bytes[5], hdr_bytes[6], hdr_bytes[7]];
+        let mut hdr = 8usize;
+        if sz == 1 && hdr_bytes.len() >= 16 {
+            sz = rd_u64_be(&hdr_bytes, 8) as usize;
+            hdr = 16;
+        } else if sz == 0 {
+            sz = file_len - pos;
+        }
+        if sz < hdr || pos + sz > file_len {
+            break;
+        }
+        if &typ == b"moov" {
+            let moov_len = sz - hdr;
+            if moov_len > 32 * 1024 * 1024 {
+                return None;
+            }
+            let moov_bytes = ramfs::read_slice(name, pos + hdr, moov_len)?;
+            let parsed = parse_mp4_moov(&moov_bytes, file_len, "MP4 (Disk Stream)").ok()?;
+            return Some((parsed, file_len));
+        }
+        pos += sz;
+    }
+    None
+}
+
+fn parse_mp4(data: &[u8]) -> Result<ParsedVideo, &'static str> {
+    let mut pos = 0usize;
+    while pos + 8 <= data.len() {
+        let mut sz = rd_u32_be(data, pos) as usize;
+        let typ = &data[pos + 4..pos + 8];
+        let mut hdr = 8usize;
+        if sz == 1 && pos + 16 <= data.len() {
+            sz = rd_u64_be(data, pos + 8) as usize;
+            hdr = 16;
+        } else if sz == 0 {
+            sz = data.len() - pos;
+        }
+        if sz < hdr || pos + sz > data.len() {
+            break;
+        }
+        if typ == b"moov" {
+            return parse_mp4_moov(&data[pos + hdr..pos + sz], data.len(), "MP4 (ISO-BMFF)");
+        }
+        pos += sz;
+    }
+    Err("MP4 has no moov atom")
 }
 
 /// Split a raw Annex-B H.264 stream into access units `(offset, len)` and collect IDR keyframe indices.
@@ -984,6 +1090,89 @@ fn parse_video(data: &[u8]) -> Result<ParsedVideo, &'static str> {
         });
     }
 
+/// Split a raw Annex-B H.265/HEVC stream into access units `(offset, len)` and collect IRAP keyframe indices.
+fn split_hevc_annex_b_aus(data: &[u8]) -> (Vec<(usize, usize)>, Vec<usize>) {
+    let mut nal_starts: Vec<(usize, u8)> = Vec::new();
+    let mut i = 0usize;
+    while i + 4 <= data.len() {
+        if data[i] == 0 && data[i + 1] == 0 {
+            if data[i + 2] == 1 && i + 3 < data.len() {
+                nal_starts.push((i, (data[i + 3] >> 1) & 0x3F));
+                i += 3;
+                continue;
+            } else if data[i + 2] == 0 && data[i + 3] == 1 && i + 4 < data.len() {
+                nal_starts.push((i, (data[i + 4] >> 1) & 0x3F));
+                i += 4;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    let mut aus = Vec::new();
+    let mut keys = Vec::new();
+    let mut au_start: Option<usize> = None;
+    let mut has_vcl = false;
+    let mut is_irap = false;
+    for &(off, ntype) in &nal_starts {
+        let is_vcl = ntype <= 31;
+        let is_key = matches!(ntype, 16..=21); // BLA/IDR/CRA
+        if has_vcl && (matches!(ntype, 32 | 33 | 34 | 35) || is_vcl) {
+            if let Some(st) = au_start {
+                if is_irap {
+                    keys.push(aus.len());
+                }
+                aus.push((st, off - st));
+            }
+            au_start = Some(off);
+            has_vcl = is_vcl;
+            is_irap = is_key;
+        } else {
+            if au_start.is_none() {
+                au_start = Some(off);
+            }
+            if is_vcl {
+                has_vcl = true;
+            }
+            if is_key {
+                is_irap = true;
+            }
+        }
+    }
+    if has_vcl {
+        if let Some(st) = au_start {
+            if is_irap {
+                keys.push(aus.len());
+            }
+            aus.push((st, data.len() - st));
+        }
+    }
+    (aus, keys)
+}
+
+    // Raw Annex-B H.265/HEVC elementary stream (.h265 / .hevc / .265): VPS (32) or SPS (33) or AUD (35)
+    if data.len() >= 12
+        && data[..data.len().min(64)]
+            .windows(5)
+            .any(|w| w[0] == 0 && w[1] == 0 && w[2] == 0 && w[3] == 1 && matches!((w[4] >> 1) & 0x3F, 32 | 33 | 35))
+    {
+        let (aus, keys) = split_hevc_annex_b_aus(data);
+        if !aus.is_empty() {
+            return Ok(ParsedVideo {
+                container: "Raw H.265",
+                codec: VideoCodec::H265,
+                frames: aus,
+                h264_extradata: Vec::new(),
+                h264_nal_len_size: 0,
+                h264_keyframes: keys,
+                width: 0,
+                height: 0,
+                fps_num: 24,
+                fps_den: 1,
+                audio: None,
+            });
+        }
+    }
+
     // Raw Annex-B H.264 elementary stream (.h264 / .264): look for SPS (NAL type 7) or AUD (9)
     if data.len() >= 12
         && data[..data.len().min(64)]
@@ -1200,26 +1389,46 @@ fn build_wav_bytes(sr: u32, ch: u16, pcm: &[i16]) -> Vec<u8> {
     wav
 }
 
-fn build_aac_wav_from_chunk(raw: &[u8], aud: &AudioTrack, start_chunk: usize) -> Option<Vec<u8>> {
+fn build_aac_wav_from_chunk_stream(
+    stream_file: Option<&str>,
+    raw: &[u8],
+    aud: &AudioTrack,
+    start_chunk: usize,
+) -> Option<Vec<u8>> {
     if start_chunk >= aud.chunks.len() || aud.aac_config.is_empty() {
         return None;
     }
     let mut dec = rusty_aac::AacDecoder::with_config_bytes(&aud.aac_config).ok()?;
     let (_, free, _) = crate::allocator::stats();
-    // Reserve 8 MiB headroom; cap decoded PCM to a safe fraction of free heap
-    let max_samples = (free.saturating_sub(8 * 1024 * 1024) / 6).min(12 * 1024 * 1024);
+    let max_samples = (free.saturating_sub(8 * 1024 * 1024) / 6).min(6 * 1024 * 1024);
     let mut pcm: Vec<i16> = Vec::new();
     let mut out_sr = aud.sample_rate;
     let mut out_ch = aud.channels.clamp(1, 2);
 
-    // Prime 2 packets before start_chunk for clean MDCT overlap-add after seek
+    let mut cache_off = 0usize;
+    let mut cache: Vec<u8> = Vec::new();
+
     let prime_start = start_chunk.saturating_sub(2);
     for ci in prime_start..aud.chunks.len() {
         let (off, len) = aud.chunks[ci];
-        if off + len > raw.len() {
-            break;
-        }
-        if let Ok(decoded) = dec.decode(&raw[off..off + len], None) {
+        let pkt: &[u8] = if let Some(fname) = stream_file {
+            if off < cache_off || off + len > cache_off + cache.len() {
+                let want = (1024 * 1024).max(len);
+                cache = ramfs::read_slice(fname, off, want)?;
+                cache_off = off;
+            }
+            let rel = off - cache_off;
+            if rel + len > cache.len() {
+                break;
+            }
+            &cache[rel..rel + len]
+        } else {
+            if off + len > raw.len() {
+                break;
+            }
+            &raw[off..off + len]
+        };
+        if let Ok(decoded) = dec.decode(pkt, None) {
             if decoded.sample_rate > 0 {
                 out_sr = decoded.sample_rate;
             }
@@ -1362,7 +1571,7 @@ fn sync_audio_to_frame(st: &VideoState, frame_idx: usize) {
     if aud.is_aac {
         let total_f = st.frames.len().max(1) as u64;
         let start_chunk = ((aud.chunks.len() as u64) * (frame_idx as u64) / total_f) as usize;
-        if let Some(wav) = build_aac_wav_from_chunk(&st.raw, aud, start_chunk) {
+        if let Some(wav) = build_aac_wav_from_chunk_stream(st.stream_file.as_deref(), &st.raw, aud, start_chunk) {
             let _ = ac97::start_wav_bg_quiet(&st.filename, &wav);
         }
     } else if aud.is_mp3 {
@@ -1609,6 +1818,43 @@ fn annex_b_is_disposable_nonref(au: &[u8]) -> bool {
 /// If `*skip_budget > 0` and the AU is a disposable non-reference B-frame (`nal_ref_idc == 0`),
 /// skip decoding it completely (0 ms cost, zero artifacts) and decrement `*skip_budget` so we
 /// catch up cleanly without ever overshooting the timeline!
+fn fetch_sample_into_au(st: &mut VideoState, off: usize, len: usize, prime: bool) -> bool {
+    if let Some(ref fname) = st.stream_file {
+        if off < st.stream_cache_off || off + len > st.stream_cache_off + st.stream_cache.len() {
+            let want = (2 * 1024 * 1024).max(len);
+            let Some(buf) = ramfs::read_slice(fname, off, want) else {
+                return false;
+            };
+            st.stream_cache = buf;
+            st.stream_cache_off = off;
+        }
+        let rel = off - st.stream_cache_off;
+        if rel + len > st.stream_cache.len() {
+            return false;
+        }
+        avcc_sample_to_annex_b_into(
+            &st.stream_cache[rel..rel + len],
+            st.h264_nal_len_size,
+            &st.h264_extradata,
+            prime,
+            &mut st.h264_au_buf,
+        );
+        true
+    } else {
+        if off + len > st.raw.len() {
+            return false;
+        }
+        avcc_sample_to_annex_b_into(
+            &st.raw[off..off + len],
+            st.h264_nal_len_size,
+            &st.h264_extradata,
+            prime,
+            &mut st.h264_au_buf,
+        );
+        true
+    }
+}
+
 fn push_next_h264_au(st: &mut VideoState, skip_budget: &mut usize) -> bool {
     if st.h264_decode_idx >= st.frames.len() {
         return false;
@@ -1616,13 +1862,9 @@ fn push_next_h264_au(st: &mut VideoState, skip_budget: &mut usize) -> bool {
     let (off, len) = st.frames[st.h264_decode_idx];
     st.h264_decode_idx += 1;
     let prime = !st.h264_primed;
-    avcc_sample_to_annex_b_into(
-        &st.raw[off..off + len],
-        st.h264_nal_len_size,
-        &st.h264_extradata,
-        prime,
-        &mut st.h264_au_buf,
-    );
+    if !fetch_sample_into_au(st, off, len, prime) {
+        return false;
+    }
     st.h264_primed = true;
     if *skip_budget > 0 && annex_b_is_disposable_nonref(&st.h264_au_buf) {
         *skip_budget -= 1;
@@ -1719,6 +1961,132 @@ fn seek_h264_to_frame(st: &mut VideoState, target: usize) {
     st.last_decoded = Some(target);
 }
 
+fn hevc_frame_to_rgb(frame: &rusty_h265::Frame, out: &mut Vec<u8>) {
+    let p = &frame.picture;
+    let (cx, cy, w, h) = p.crop;
+    if w == 0 || h == 0 {
+        return;
+    }
+    let needed = w * h * 3;
+    if out.len() != needed {
+        out.resize(needed, 0);
+    }
+    let y_shift = p.bit_depth_luma.saturating_sub(8);
+    let c_shift = p.bit_depth_chroma.saturating_sub(8);
+    let (sw, sh) = match p.chroma_format_idc {
+        1 => (2usize, 2usize),
+        2 => (2usize, 1usize),
+        _ => (1usize, 1usize),
+    };
+    let yp = &p.planes[0];
+    let up = &p.planes[1];
+    let vp = &p.planes[2];
+    let mono = p.chroma_format_idc == 0 || up.data.is_empty() || vp.data.is_empty();
+    for y in 0..h {
+        let y_row = (cy + y) * yp.stride + cx;
+        let c_row_y = (cy + y) / sh;
+        let dst_row = y * w * 3;
+        for x in 0..w {
+            let yv = ((yp.data[y_row + x] >> y_shift) as i32) - 16;
+            let (cb, cr) = if mono {
+                (0i32, 0i32)
+            } else {
+                let c_off = c_row_y * up.stride + (cx + x) / sw;
+                (
+                    ((up.data[c_off] >> c_shift) as i32) - 128,
+                    ((vp.data[c_off] >> c_shift) as i32) - 128,
+                )
+            };
+            let c298 = 298 * yv + 128;
+            let r = ((c298 + 409 * cr) >> 8).clamp(0, 255) as u8;
+            let g = ((c298 - 100 * cb - 208 * cr) >> 8).clamp(0, 255) as u8;
+            let b = ((c298 + 516 * cb) >> 8).clamp(0, 255) as u8;
+            let q = dst_row + x * 3;
+            out[q] = r;
+            out[q + 1] = g;
+            out[q + 2] = b;
+        }
+    }
+}
+
+fn pop_next_h265_frame(st: &mut VideoState) -> Option<rusty_h265::Frame> {
+    for _ in 0..16 {
+        let next_res = st.h265_dec.as_mut()?.next_frame();
+        match next_res {
+            Ok(frame) => {
+                if st.width == 0 || st.height == 0 {
+                    st.width = frame.width;
+                    st.height = frame.height;
+                }
+                return Some(frame);
+            }
+            Err(rusty_h265::Error::Again) => {
+                if st.h264_decode_idx < st.frames.len() {
+                    let (off, len) = st.frames[st.h264_decode_idx];
+                    st.h264_decode_idx += 1;
+                    let prime = !st.h264_primed;
+                    if !fetch_sample_into_au(st, off, len, prime) {
+                        return None;
+                    }
+                    st.h264_primed = true;
+                    let _ = st.h265_dec.as_mut()?.push_annexb(&st.h264_au_buf, None);
+                } else {
+                    let dec = st.h265_dec.as_mut()?;
+                    dec.flush();
+                    return dec.next_frame().ok();
+                }
+            }
+            Err(_) => return None,
+        }
+    }
+    None
+}
+
+fn decode_next_h265_display_frame(st: &mut VideoState) -> bool {
+    if let Some(frame) = pop_next_h265_frame(st) {
+        st.last_w = frame.width;
+        st.last_h = frame.height;
+        st.last_hevc = Some(frame);
+        true
+    } else {
+        false
+    }
+}
+
+fn seek_h265_to_frame(st: &mut VideoState, target: usize) {
+    st.h265_dec = Some(rusty_h265::Decoder::new());
+    st.h264_primed = false;
+    let key_idx = if !st.h264_keyframes.is_empty() {
+        let mut k = 0usize;
+        for &kf in &st.h264_keyframes {
+            if kf <= target {
+                k = kf;
+            } else {
+                break;
+            }
+        }
+        k
+    } else {
+        0
+    };
+    st.h264_decode_idx = key_idx;
+    let steps = target.saturating_sub(key_idx).min(90);
+    let mut final_frame = None;
+    for _ in 0..=steps {
+        if let Some(f) = pop_next_h265_frame(st) {
+            final_frame = Some(f);
+        } else {
+            break;
+        }
+    }
+    if let Some(f) = final_frame {
+        st.last_w = f.width;
+        st.last_h = f.height;
+        st.last_hevc = Some(f);
+    }
+    st.last_decoded = Some(target);
+}
+
 /// Public helper for ArnsMPEG: decode a single frame from MP4 / H.264 / AVI / MPEG-1 into RGB24.
 pub fn decode_video_frame_rgb(data: &[u8], frame_idx: usize) -> Result<(usize, usize, Vec<u8>), &'static str> {
     let parsed = parse_video(data)?;
@@ -1753,6 +2121,39 @@ pub fn decode_video_frame_rgb(data: &[u8], frame_idx: usize) -> Result<(usize, u
             let f = last.ok_or("Failed to decode H.264 frame")?;
             let mut rgb = Vec::new();
             h264_yuv_to_rgb(&f, &mut rgb);
+            Ok((f.width, f.height, rgb))
+        }
+        VideoCodec::H265 => {
+            let mut dec = rusty_h265::Decoder::new();
+            let key_idx = parsed
+                .h264_keyframes
+                .iter()
+                .copied()
+                .take_while(|&k| k <= target)
+                .last()
+                .unwrap_or(0);
+            let mut last: Option<rusty_h265::Frame> = None;
+            let end = (key_idx + target.saturating_sub(key_idx).min(90)).min(parsed.frames.len() - 1);
+            for i in key_idx..=end {
+                let (off, len) = parsed.frames[i];
+                let au = avcc_sample_to_annex_b(
+                    &data[off..off + len],
+                    parsed.h264_nal_len_size,
+                    &parsed.h264_extradata,
+                    i == key_idx,
+                );
+                let _ = dec.push_annexb(&au, None);
+                while let Ok(f) = dec.next_frame() {
+                    last = Some(f);
+                }
+            }
+            dec.flush();
+            while let Ok(f) = dec.next_frame() {
+                last = Some(f);
+            }
+            let f = last.ok_or("Failed to decode H.265/HEVC frame")?;
+            let mut rgb = Vec::new();
+            hevc_frame_to_rgb(&f, &mut rgb);
             Ok((f.width, f.height, rgb))
         }
         VideoCodec::Mjpeg => {
@@ -1890,43 +2291,74 @@ fn start_internal(display_name: &str, fat_path: Option<&str>, from_gui: bool) {
         crate::vga_buffer::clear_color();
     }
 
-    let data_opt = if let Some(fp) = fat_path {
-        fat32::read_file(fp).ok()
-    } else {
-        ramfs::read(display_name)
-    };
-    let Some(raw) = data_opt else {
-        if !from_gui {
-            let (_, free, _) = crate::allocator::stats();
-            crate::println!(
-                "ArnsVideo: Cannot load '{}' (not found or not enough free RAM — {} MiB free).",
-                display_name,
-                free / (1024 * 1024)
-            );
+    // Fast zero-RAM Disk-Streaming path for large ArnsFS MP4 files (> 32 MiB)!
+    let (raw, parsed, stream_file, stream_file_len) = if fat_path.is_none() {
+        if let Some((p, flen)) = try_open_streaming_mp4(display_name) {
+            let sz_str = crate::shell::fmt_size(flen as u64);
+            if from_gui {
+                draw_loading_overlay(
+                    display_name,
+                    &alloc::format!("[2/3] Streaming {} directly from AHCI disk (0 MiB RAM)...", sz_str),
+                    75,
+                    "Instant MP4 moov index loaded — zero full-file buffering!",
+                );
+            } else {
+                crate::println!("ArnsVideo: Streaming {} directly from disk (zero full-file RAM buffer)...", sz_str);
+            }
+            (Vec::new(), p, Some(display_name.to_string()), flen)
+        } else {
+            let Some(r) = ramfs::read(display_name) else {
+                if !from_gui {
+                    let (_, free, _) = crate::allocator::stats();
+                    crate::println!(
+                        "ArnsVideo: Cannot load '{}' (not found or not enough free RAM — {} MiB free).",
+                        display_name,
+                        free / (1024 * 1024)
+                    );
+                }
+                return;
+            };
+            let sz_str = crate::shell::fmt_size(r.len() as u64);
+            if from_gui {
+                draw_loading_overlay(
+                    display_name,
+                    &alloc::format!("[2/3] Parsing container & indexing frames ({})...", sz_str),
+                    68,
+                    "Demuxing MP4/AVI/MPG video & audio tracks...",
+                );
+            } else {
+                crate::println!("ArnsVideo: Buffered {} — parsing container & indexing tracks...", sz_str);
+            }
+            let p = match parse_video(&r) {
+                Ok(p) => p,
+                Err(e) => {
+                    if !from_gui {
+                        crate::println!("ArnsVideo error: {}", e);
+                    }
+                    return;
+                }
+            };
+            let flen = r.len();
+            (r, p, None, flen)
         }
-        return;
-    };
-
-    let sz_str = crate::shell::fmt_size(raw.len() as u64);
-    if from_gui {
-        draw_loading_overlay(
-            display_name,
-            &alloc::format!("[2/3] Parsing container & indexing frames ({})...", sz_str),
-            68,
-            "Demuxing MP4/AVI/MPG video & audio tracks...",
-        );
     } else {
-        crate::println!("ArnsVideo: Buffered {} — parsing container & indexing tracks...", sz_str);
-    }
-
-    let parsed = match parse_video(&raw) {
-        Ok(p) => p,
-        Err(e) => {
+        let Some(r) = fat_path.and_then(|fp| fat32::read_file(fp).ok()) else {
             if !from_gui {
-                crate::println!("ArnsVideo error: {}", e);
+                crate::println!("ArnsVideo: Cannot load '{}' from FAT32.", display_name);
             }
             return;
-        }
+        };
+        let p = match parse_video(&r) {
+            Ok(p) => p,
+            Err(e) => {
+                if !from_gui {
+                    crate::println!("ArnsVideo error: {}", e);
+                }
+                return;
+            }
+        };
+        let flen = r.len();
+        (r, p, None, flen)
     };
 
     if from_gui {
@@ -1945,6 +2377,7 @@ fn start_internal(display_name: &str, fat_path: Option<&str>, from_gui: bool) {
 
     let is_mpeg1 = parsed.codec == VideoCodec::Mpeg1;
     let is_h264 = parsed.codec == VideoCodec::H264;
+    let is_h265 = parsed.codec == VideoCodec::H265;
     let seq_hdr = if is_mpeg1 && !parsed.frames.is_empty() {
         let (o0, l0) = parsed.frames[0];
         extract_mpeg1_seq_hdr(&raw[o0..o0 + l0])
@@ -1957,11 +2390,16 @@ fn start_internal(display_name: &str, fat_path: Option<&str>, from_gui: bool) {
         container: parsed.container,
         codec: parsed.codec,
         raw,
+        stream_file,
+        stream_file_len,
+        stream_cache_off: 0,
+        stream_cache: Vec::new(),
         frames: parsed.frames,
         mpeg_dec: if is_mpeg1 { Some(plmpeg::Decoder::new()) } else { None },
         mpeg_push_idx: 0,
         mpeg_seq_hdr: seq_hdr,
         h264_dec: if is_h264 { Some(SendH264Decoder(rusty_h264::Decoder::new())) } else { None },
+        h265_dec: if is_h265 { Some(rusty_h265::Decoder::new()) } else { None },
         h264_extradata: parsed.h264_extradata,
         h264_nal_len_size: parsed.h264_nal_len_size,
         h264_keyframes: parsed.h264_keyframes,
@@ -1971,6 +2409,7 @@ fn start_internal(display_name: &str, fat_path: Option<&str>, from_gui: bool) {
         h264_reorder: Vec::with_capacity(8),
         h264_au_buf: Vec::with_capacity(64 * 1024),
         last_yuv: None,
+        last_hevc: None,
         width: parsed.width,
         height: parsed.height,
         fps_num: parsed.fps_num,
@@ -2007,6 +2446,10 @@ fn start_internal(display_name: &str, fat_path: Option<&str>, from_gui: bool) {
         if decode_next_h264_display_frame(&mut st) {
             st.last_decoded = Some(0);
         }
+    } else if st.codec == VideoCodec::H265 {
+        if decode_next_h265_display_frame(&mut st) {
+            st.last_decoded = Some(0);
+        }
     } else if let Some(&(off, len)) = st.frames.first() {
         if let Some((w, h, rgb)) = decode_jpeg_frame(&st.raw[off..off + len]) {
             st.width = w;
@@ -2037,6 +2480,8 @@ fn seek_to_frame(st: &mut VideoState, target: usize) {
         seek_mpeg1_to_frame(st, next);
     } else if st.codec == VideoCodec::H264 {
         seek_h264_to_frame(st, next);
+    } else if st.codec == VideoCodec::H265 {
+        seek_h265_to_frame(st, next);
     }
     sync_audio_to_frame(st, next);
     st.dirty = true;
@@ -2166,6 +2611,8 @@ pub fn update() {
                         seek_mpeg1_to_frame(st, 0);
                     } else if st.codec == VideoCodec::H264 {
                         seek_h264_to_frame(st, 0);
+                    } else if st.codec == VideoCodec::H265 {
+                        seek_h265_to_frame(st, 0);
                     }
                     sync_audio_to_frame(st, 0);
                 } else {
@@ -2243,6 +2690,31 @@ pub fn update() {
                         st.last_w = f.width;
                         st.last_h = f.height;
                         st.last_yuv = Some(f);
+                        decoded_ok = true;
+                    }
+                }
+            } else if st.codec == VideoCodec::H265 {
+                let prev = st.last_decoded.unwrap_or(0);
+                if st.cur_frame < prev || st.cur_frame.saturating_sub(prev) > 120 {
+                    seek_h265_to_frame(st, st.cur_frame);
+                    decoded_ok = st.last_hevc.is_some();
+                    decoded_in_step = 1;
+                } else {
+                    let steps = st.cur_frame.saturating_sub(prev).clamp(1, 2);
+                    let mut final_f = None;
+                    for _ in 0..steps {
+                        if let Some(f) = pop_next_h265_frame(st) {
+                            final_f = Some(f);
+                            decoded_in_step += 1;
+                        } else {
+                            break;
+                        }
+                        ac97::poll();
+                    }
+                    if let Some(f) = final_f {
+                        st.last_w = f.width;
+                        st.last_h = f.height;
+                        st.last_hevc = Some(f);
                         decoded_ok = true;
                     }
                 }
@@ -2337,17 +2809,30 @@ fn render() {
                 if is_u32 {
                     if let Some(buf) = f.backbuffer_u32_mut() {
                         let buf_ptr = buf.as_mut_ptr() as usize;
+                        let downscale = iw > draw_w && ih > draw_h;
                         crate::smp::parallel_for(draw_h, |y0, y1| {
                             let base_ptr = buf_ptr as *mut u32;
                             for dy in y0..y1 {
                                 let sy = ((dy * ih) / draw_h).min(ih - 1);
+                                let sy1 = (sy + 1).min(ih - 1);
                                 let y_row = sy * iw;
+                                let y_row1 = sy1 * iw;
                                 let c_row = (sy >> 1) * cw;
                                 let row_dst = (oy + dy) * stride + ox;
                                 let dst = unsafe { core::slice::from_raw_parts_mut(base_ptr.add(row_dst), draw_w) };
                                 for dx in 0..draw_w {
                                     let sx = x_lut[dx];
-                                    let yv = y_data[y_row + sx] as i32 - 16;
+                                    let y_raw = if downscale {
+                                        let sx1 = (sx + 1).min(iw - 1);
+                                        (y_data[y_row + sx] as i32
+                                            + y_data[y_row + sx1] as i32
+                                            + y_data[y_row1 + sx] as i32
+                                            + y_data[y_row1 + sx1] as i32
+                                            + 2) >> 2
+                                    } else {
+                                        y_data[y_row + sx] as i32
+                                    };
+                                    let yv = y_raw - 16;
                                     let cx = sx >> 1;
                                     let cb = u_data[c_row + cx] as i32 - 128;
                                     let cr = v_data[c_row + cx] as i32 - 128;
@@ -2382,6 +2867,107 @@ fn render() {
                             let b = ((c298 + 516 * cb) >> 8).clamp(0, 255) as u8;
                             f.put_pixel(ox + dx, py, r, g, b);
                         }
+                    }
+                }
+            }
+        } else if let Some(ref hf) = st.last_hevc {
+            // Fast path for H.265/HEVC (8-bit, 10-bit & 12-bit): SMP-parallel YUV -> u32 scaled framebuffer blit!
+            let p = &hf.picture;
+            let (cx0, cy0, iw, ih) = p.crop;
+            let yp = &p.planes[0];
+            let up = &p.planes[1];
+            let vp = &p.planes[2];
+            if iw > 0 && ih > 0 && !yp.data.is_empty() {
+                let (draw_w, draw_h) = if iw * view_h >= ih * fb_w {
+                    (fb_w, (fb_w * ih / iw.max(1)).max(1))
+                } else {
+                    ((view_h * iw / ih.max(1)).max(1), view_h)
+                };
+                let ox = (fb_w - draw_w) / 2;
+                let oy = top_h + (view_h - draw_h) / 2;
+                if oy > top_h {
+                    f.fill_rect(0, top_h, fb_w, oy - top_h, 10, 12, 18);
+                }
+                let vid_bot = oy + draw_h;
+                let view_end = top_h + view_h;
+                if vid_bot < view_end {
+                    f.fill_rect(0, vid_bot, fb_w, view_end - vid_bot, 10, 12, 18);
+                }
+                if ox > 0 {
+                    f.fill_rect(0, oy, ox, draw_h, 10, 12, 18);
+                    f.fill_rect(ox + draw_w, oy, fb_w.saturating_sub(ox + draw_w), draw_h, 10, 12, 18);
+                }
+
+                let is_u32 = f.is_u32_fb();
+                let stride = f.stride();
+                let is_rgb_order = f.pack_rgb(1, 0, 0) == 1;
+                let y_shift = p.bit_depth_luma.saturating_sub(8);
+                let c_shift = p.bit_depth_chroma.saturating_sub(8);
+                let (sw, sh) = match p.chroma_format_idc {
+                    1 => (2usize, 2usize),
+                    2 => (2usize, 1usize),
+                    _ => (1usize, 1usize),
+                };
+                let mono = p.chroma_format_idc == 0 || up.data.is_empty() || vp.data.is_empty();
+
+                let mut x_lut = Vec::with_capacity(draw_w);
+                for dx in 0..draw_w {
+                    x_lut.push(((dx * iw) / draw_w).min(iw - 1));
+                }
+
+                if is_u32 {
+                    if let Some(buf) = f.backbuffer_u32_mut() {
+                        let buf_ptr = buf.as_mut_ptr() as usize;
+                        let y_data = &yp.data;
+                        let u_data = &up.data;
+                        let v_data = &vp.data;
+                        let y_stride = yp.stride;
+                        let c_stride = up.stride;
+                        let downscale = iw > draw_w && ih > draw_h;
+                        crate::smp::parallel_for(draw_h, |y0, y1| {
+                            let base_ptr = buf_ptr as *mut u32;
+                            for dy in y0..y1 {
+                                let sy = ((dy * ih) / draw_h).min(ih - 1);
+                                let sy1 = (sy + 1).min(ih - 1);
+                                let y_row = (cy0 + sy) * y_stride + cx0;
+                                let y_row1 = (cy0 + sy1) * y_stride + cx0;
+                                let c_row = ((cy0 + sy) / sh) * c_stride;
+                                let row_dst = (oy + dy) * stride + ox;
+                                let dst = unsafe { core::slice::from_raw_parts_mut(base_ptr.add(row_dst), draw_w) };
+                                for dx in 0..draw_w {
+                                    let sx = x_lut[dx];
+                                    let y_raw = if downscale {
+                                        let sx1 = (sx + 1).min(iw - 1);
+                                        (((y_data[y_row + sx] >> y_shift) as i32
+                                            + (y_data[y_row + sx1] >> y_shift) as i32
+                                            + (y_data[y_row1 + sx] >> y_shift) as i32
+                                            + (y_data[y_row1 + sx1] >> y_shift) as i32
+                                            + 2) >> 2)
+                                    } else {
+                                        (y_data[y_row + sx] >> y_shift) as i32
+                                    };
+                                    let yv = y_raw - 16;
+                                    let (cb, cr) = if mono {
+                                        (0i32, 0i32)
+                                    } else {
+                                        let co = c_row + (cx0 + sx) / sw;
+                                        (
+                                            ((u_data[co] >> c_shift) as i32) - 128,
+                                            ((v_data[co] >> c_shift) as i32) - 128,
+                                        )
+                                    };
+                                    let c298 = 298 * yv + 128;
+                                    let r = ((c298 + 409 * cr) >> 8).clamp(0, 255) as u32;
+                                    let g = ((c298 - 100 * cb - 208 * cr) >> 8).clamp(0, 255) as u32;
+                                    let b = ((c298 + 516 * cb) >> 8).clamp(0, 255) as u32;
+                                    dst[dx] = if is_rgb_order {
+                                        r | (g << 8) | (b << 16)
+                                    } else {
+                                        b | (g << 8) | (r << 16)
+                                    };
+                                }
+                            }
+                        });
                     }
                 }
             }
@@ -2461,6 +3047,7 @@ fn render() {
                 VideoCodec::Mjpeg => "MJPEG",
                 VideoCodec::Mpeg1 => "MPEG-1",
                 VideoCodec::H264 => "H.264",
+                VideoCodec::H265 => "H.265/HEVC",
             };
             let status = if st.paused { "PAUSED" } else { "PLAYING" };
             let loop_s = if st.looping { "LOOP" } else { "ONCE" };
@@ -2523,9 +3110,9 @@ fn render() {
             f.draw_str_8x8(cx + 10, cy + 7, "ArnsVideo Extensive Info (I to hide)", 125, 207, 255, 1);
 
             let total_secs = ((st.frames.len() as u64) / st.fps_num.max(1)).max(1);
-            let file_kib = st.raw.len() / 1024;
+            let file_kib = st.stream_file_len / 1024;
             let file_mib = file_kib / 1024;
-            let total_kbps = ((st.raw.len() as u64) * 8) / (total_secs * 1000).max(1);
+            let total_kbps = ((st.stream_file_len as u64) * 8) / (total_secs * 1000).max(1);
             let (aud_desc, aud_bytes, aud_kbps) = if let Some(ref a) = st.audio {
                 let kind = if a.is_aac { "AAC" } else if a.is_mp3 { "MP3" } else { "PCM" };
                 let kbps = ((a.total_bytes as u64) * 8) / (total_secs * 1000).max(1);
@@ -2537,7 +3124,7 @@ fn render() {
             } else {
                 (String::from("None"), 0usize, 0u64)
             };
-            let vid_bytes = st.raw.len().saturating_sub(aud_bytes);
+            let vid_bytes = st.stream_file_len.saturating_sub(aud_bytes);
             let vid_kbps = ((vid_bytes as u64) * 8) / (total_secs * 1000).max(1);
             let avg_dec_us = if st.frames_decoded > 0 {
                 let avg_cyc = st.total_decode_cycles / st.frames_decoded;
@@ -2549,6 +3136,7 @@ fn render() {
                 VideoCodec::Mjpeg => "MJPEG (zune-jpeg)",
                 VideoCodec::Mpeg1 => "MPEG-1 (plmpeg YUV420)",
                 VideoCodec::H264 => "H.264/AVC (rusty_h264 YUV420)",
+                VideoCodec::H265 => "H.265/HEVC (rusty_h265 SIMD)",
             };
             let lines = [
                 format!("File      : {}", st.filename),

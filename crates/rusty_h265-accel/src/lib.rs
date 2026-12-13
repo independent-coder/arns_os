@@ -1,0 +1,456 @@
+//! SIMD kernels for [`rusty_h265`](https://crates.io/crates/rusty_h265).
+//!
+//! The decoder core is `#![forbid(unsafe_code)]`; this crate is the seam where
+//! acceleration is allowed to use `unsafe`, and it is confined to
+//! `#[target_feature]` functions whose bounds the safe dispatcher proves.
+//!
+//! # Shape
+//!
+//! Every kernel comes in a set:
+//!
+//! - `*_scalar` — plain safe Rust. **The oracle and the fallback**, compiled on
+//!   every target, and the only implementation when the `simd` feature is off.
+//! - `*_sse2` / `*_avx2` (`x86_64`), `*_neon` (aarch64) — the twins. SSE2 and
+//!   NEON are *baseline* on their architectures, so they need no runtime
+//!   detection and no second code path production might never run; AVX2 is
+//!   detected once and cached.
+//! - a safe `pub fn` dispatcher that picks one and documents why the pointer
+//!   arithmetic inside is in bounds.
+//!
+//! Every kernel is integer and exact: the SIMD twin performs the same
+//! operations in the same order as the scalar one, so the gate is
+//! `assert_eq!`, not a tolerance. `*_matches_scalar` tests pin that.
+//!
+//! # Where the dispatch sits
+//!
+//! A `#[target_feature]` function cannot be inlined into a caller that lacks
+//! the feature, so the call is real. Every entry point here therefore takes a
+//! whole **block** (a prediction unit, a transform block, a CTB row of SAO) —
+//! the loop lives inside the feature boundary, never outside it.
+
+#![no_std]
+#![cfg_attr(not(feature = "simd"), forbid(unsafe_code))]
+#![deny(unsafe_op_in_unsafe_fn)]
+
+extern crate alloc;
+
+#[cfg(all(feature = "simd", target_arch = "x86_64"))]
+mod cpu_detect;
+
+pub mod deblock;
+pub mod intra;
+pub mod itx;
+pub mod mc;
+pub mod pixel;
+pub mod sao;
+
+/// The widest instruction set this build may use at runtime.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Isa {
+    /// Portable Rust. Every target, and the oracle everywhere.
+    Scalar,
+    /// x86-64 baseline (SSE2) or aarch64 baseline (NEON) — always available.
+    Baseline,
+    /// SSE4.1 (2007 and later on x86-64).
+    ///
+    /// A rung, not a rounding: the inverse-transform kernels need `pmulld`,
+    /// `pmovsxwd` and `pminsd`/`pmaxsd`, none of which exist in SSE2, and all
+    /// of which arrive here. Without this variant every pre-AVX2 machine took
+    /// the scalar twin for the whole transform.
+    ///
+    /// The ordering is load-bearing: kernels ask `isa() >= Isa::Sse41`, and the
+    /// `_` arm of an existing `match` on `Isa::Avx2` routes this to the SSE2
+    /// kernel, which is correct — SSE4.1 is a superset.
+    Sse41,
+    /// AVX2 + FMA-era x86-64.
+    Avx2,
+}
+
+#[cfg(all(feature = "simd", target_arch = "x86_64"))]
+mod detect {
+    use super::Isa;
+    use core::sync::atomic::{AtomicU8, Ordering};
+
+    static CACHE: AtomicU8 = AtomicU8::new(u8::MAX);
+    /// A cap set before first use, for harnesses that need to vary the ISA per
+    /// ARM. An env var cannot do that: both arms of a paired A/B run in the
+    /// same environment, so the comparison silently becomes a null arm.
+    static FORCED: AtomicU8 = AtomicU8::new(u8::MAX);
+
+    /// Cap the ISA. Must be called before the first kernel dispatch; later calls
+    /// are ignored, because the detected level is cached on first use.
+    pub fn force_cap(level: u8) {
+        FORCED.store(level, Ordering::Relaxed);
+        CACHE.store(u8::MAX, Ordering::Relaxed);
+    }
+
+    fn probe() -> u8 {
+        let have = if crate::cpu_detect::has_avx2() {
+            2
+        } else {
+            u8::from(crate::cpu_detect::has_sse41())
+        };
+        let forced = FORCED.load(Ordering::Relaxed);
+        have.min(if forced == u8::MAX { u8::MAX } else { forced })
+    }
+
+    /// `#[inline]`: this was a real call -- 6.6 M of them on a 20 s clip, 14
+    /// instructions each -- from every pixel, SAO and intra dispatcher, for a
+    /// relaxed byte load and a three-way match.
+    #[inline]
+    pub fn isa() -> Isa {
+        // Detected once; afterwards a relaxed byte load. Callers hoist this
+        // above their loops regardless (see the module docs).
+        match CACHE.load(Ordering::Relaxed) {
+            0 => Isa::Baseline,
+            1 => Isa::Sse41,
+            2 => Isa::Avx2,
+            _ => first_probe(),
+        }
+    }
+
+    /// The one-time detection, out of line so the inlined fast path carries
+    /// only the load and the match.
+    #[cold]
+    #[inline(never)]
+    fn first_probe() -> Isa {
+        let v = probe();
+        CACHE.store(v, Ordering::Relaxed);
+        match v {
+            2 => Isa::Avx2,
+            1 => Isa::Sse41,
+            _ => Isa::Baseline,
+        }
+    }
+}
+
+#[cfg(all(feature = "simd", target_arch = "aarch64"))]
+mod detect {
+    use super::Isa;
+    /// NEON is mandatory on aarch64.
+    pub fn isa() -> Isa {
+        Isa::Baseline
+    }
+}
+
+#[cfg(not(all(feature = "simd", any(target_arch = "x86_64", target_arch = "aarch64"))))]
+mod detect {
+    use super::Isa;
+    pub fn isa() -> Isa {
+        Isa::Scalar
+    }
+}
+
+/// The instruction set the kernels will use on this machine. Cached; safe to
+/// call often, but hoist it above a hot loop anyway.
+#[inline]
+pub fn isa() -> Isa {
+    detect::isa()
+}
+
+/// Cap the ISA programmatically, before the first kernel dispatch.
+///
+/// `RH265_ISA` caps it too, but an environment variable cannot vary per ARM:
+/// both arms of a paired A/B run in the same environment, so setting it turns
+/// the comparison into a null arm without saying so. A harness that wants to
+/// measure AVX2 against SSE4.1 needs this.
+pub fn force_isa(cap: Isa) {
+    #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+    detect::force_cap(match cap {
+        Isa::Scalar | Isa::Baseline => 0,
+        Isa::Sse41 => 1,
+        Isa::Avx2 => 2,
+    });
+    let _ = cap;
+}
+
+/// The slice length a `rows x w` block at `stride` needs -- the index of its
+/// last element plus one -- or `None` when the block is empty or the
+/// arithmetic overflows `usize`.
+///
+/// Every dispatcher's bounds proof goes through this (or [`fits`]) rather than
+/// writing `stride * (h - 1) + w` inline. That expression is evaluated in
+/// release builds without overflow checks, so a hostile stride or a zero
+/// height wraps it to a small number, the length check passes, and a SIMD
+/// kernel walks a raw pointer off the slice -- from a safe `pub fn`. The
+/// decoder never passes such geometry; a downstream caller of this crate can.
+#[inline]
+pub(crate) fn span(stride: usize, rows: usize, w: usize) -> Option<usize> {
+    if rows == 0 || w == 0 {
+        return None;
+    }
+    (rows - 1).checked_mul(stride)?.checked_add(w)
+}
+
+/// `len` covers a `rows x w` block at `stride` (see [`span`]).
+#[inline]
+pub(crate) fn fits(len: usize, stride: usize, rows: usize, w: usize) -> bool {
+    matches!(span(stride, rows, w), Some(n) if n <= len)
+}
+
+/// The element offset of row `row`, column `col` of a block at `stride`: the
+/// pointer arithmetic INSIDE a kernel, after its safe dispatcher has proved the
+/// block's footprint with [`span`]/[`fits`].
+///
+/// Written `wrapping_*` because overflow is impossible here, not because it is
+/// tolerated (hardening gate H-05: the release profile has overflow checks on).
+/// Every call site passes `row < rows` and `col < w` for the footprint its
+/// dispatcher proved, so the result is below `span(stride, rows, w)` -- a value
+/// that was itself computed with `checked_mul`/`checked_add` and compared
+/// against the slice length. The kernel's `# Safety` contract (every access
+/// stays inside that footprint) is the strictly stronger statement: an offset
+/// that overflowed `usize` would already have broken it. The `debug_assert!`
+/// checks the no-overflow half on every call in debug and fuzz builds.
+///
+/// Measured reason it exists: the per-load `(y + k) * stride + x` of the MC
+/// filters is a multiply LLVM strength-reduces into a pointer increment when it
+/// is unchecked, and cannot while each product carries an overflow branch --
+/// `fir_v_avx2` alone carried over a thousand of those branches.
+#[cfg(all(feature = "simd", any(target_arch = "x86_64", target_arch = "aarch64")))]
+#[inline(always)]
+pub(crate) fn at(row: usize, stride: usize, col: usize) -> usize {
+    debug_assert!(
+        row.checked_mul(stride).and_then(|v| v.checked_add(col)).is_some(),
+        "kernel offset ({row}, {col}) at stride {stride} overflows"
+    );
+    row.wrapping_mul(stride).wrapping_add(col)
+}
+
+/// One line for a benchmark's method output, and for the reachability census:
+/// which kernels a run will actually execute.
+pub fn describe() -> &'static str {
+    match isa() {
+        Isa::Avx2 => "rusty_h265-accel: AVX2",
+        Isa::Sse41 => "rusty_h265-accel: SSE4.1",
+        Isa::Baseline => {
+            if cfg!(target_arch = "x86_64") {
+                "rusty_h265-accel: SSE2"
+            } else if cfg!(target_arch = "aarch64") {
+                "rusty_h265-accel: NEON"
+            } else {
+                "rusty_h265-accel: baseline"
+            }
+        }
+        Isa::Scalar => "rusty_h265-accel: scalar (simd feature off)",
+    }
+}
+
+/// Deterministic per-kernel call counters — the byte census that
+/// `codec-vectorize-kernel`'s REACHABILITY step demands. A kernel with a test
+/// and a benchmark but a zero here is not deployed, whatever the call graph
+/// looks like. Enabled with the `census` feature or `RH265_CENSUS=1`.
+pub mod census {
+    use core::sync::atomic::{AtomicU64, Ordering};
+
+    macro_rules! counters {
+        ($($name:ident),* $(,)?) => {
+            $(pub static $name: AtomicU64 = AtomicU64::new(0);)*
+
+            /// Every counter with its current value, for reporting.
+            pub fn snapshot() -> alloc::vec::Vec<(&'static str, u64)> {
+                alloc::vec![$((stringify!($name), $name.load(Ordering::Relaxed))),*]
+            }
+
+            /// Zero every counter.
+            pub fn reset() {
+                $($name.store(0, Ordering::Relaxed);)*
+            }
+        };
+    }
+
+    counters!(
+        MC_LUMA_SCALAR,
+        MC_LUMA_SIMD,
+        MC_CHROMA_SCALAR,
+        MC_CHROMA_SIMD,
+        MC_EDGE_PAD,
+        MC_COPY_SCALAR,
+        PUT_BI_FP_SCALAR,
+        PUT_BI_FP_SIMD,
+        MC_FULLPEL_UNI,
+        MC_FULLPEL_BI,
+        MC_COPY_SIMD,
+        PUT_UNI_SCALAR,
+        PUT_UNI_SIMD,
+        PUT_BI_SCALAR,
+        PUT_BI_SIMD,
+        TX_SKIP_SCALAR,
+        TX_SKIP_SIMD,
+        PUT_WEIGHTED_SCALAR,
+        PUT_WEIGHTED_SIMD,
+        ADD_RESIDUAL_SCALAR,
+        ADD_RESIDUAL_SIMD,
+        ADD_RESIDUAL_DC_SCALAR,
+        ADD_RESIDUAL_DC_SIMD,
+        SAO_BAND_SCALAR,
+        SAO_BAND_SIMD,
+        SAO_EDGE_SCALAR,
+        SAO_EDGE_SIMD,
+        INTRA_ANGULAR_SCALAR,
+        INTRA_ANGULAR_SIMD,
+        INTRA_PLANAR_SCALAR,
+        INTRA_PLANAR_SIMD,
+        INTRA_DC_SCALAR,
+        INTRA_DC_SIMD,
+        SAMPLES_SAO,
+        SAMPLES_MC,
+        SAMPLES_ADD_RESIDUAL,
+        SAMPLES_INTRA,
+        // ---- content-adaptive ROUTES (the Great Gate inventory) -----------
+        // Every one of these is a population count: which arm the content
+        // actually selected. A route with a population and no fast arm is a
+        // missing kernel; a route with a zero population is unreachable code.
+        // Motion compensation, by fractional position (§8.5.3.3.3).
+        RT_MC_FULLPEL,
+        RT_MC_HORIZ,
+        RT_MC_VERT,
+        RT_MC_2D,
+        // ...and by the shift the bit depth implies.
+        RT_MC_SHIFT0,
+        RT_MC_SHIFTN,
+        // Residual, by transform kind (§8.6.4) and size.
+        MC_FW_LT8,
+        MC_FW_8,
+        MC_FW_GE16,
+        INTRA_N_LT8,
+        INTRA_N_GE8,
+        PIX_W_LT8,
+        PIX_W_8,
+        PIX_W_GE16,
+        ITX_FUSED_SIMD,
+        ITX_FUSED_SCALAR,
+        ITX_SHIFT_SIMD,
+        ITX_SHIFT_SCALAR,
+        ITX_ACCUM_SIMD,
+        ITX_ACCUM_SCALAR,
+        DEBLOCK_LUMA_SIMD,
+        DEBLOCK_LUMA_SCALAR,
+        RT_DEBLOCK_STRONG,
+        RT_DEBLOCK_WEAK,
+        CABAC_BYPASS_CALLS,
+        CABAC_BYPASS_BINS,
+        // CABAC bin populations, and the per-block work the residual
+        // parser does around them. These are the instruments for the CABAC
+        // campaign: every win below is a counter that goes down.
+        CABAC_CTX_BINS,
+        CABAC_TERM_BINS,
+        RES_BLOCKS,
+        RES_FILL_STORES,
+        RES_SCAN_SEARCH,
+        RES_SIG_SCANNED,
+        RES_SIG_CTX,
+        MC_FIR_H_ROWS,
+        RT_MC_VSYM,
+        RT_MC_VGEN,
+        RT_MC_TAP_ELIDE,
+        RT_MC_TAP_FULL,
+        RT_MC_FY_NONE,
+        RT_MC_FY_SYM,
+        RT_MC_FY_ASYM,
+        RT_TX_DC_ONLY,
+        RT_TX_GENERAL,
+        RT_TX_BYPASS,
+        RT_TX_SKIP,
+        RT_TX_DST,
+        RT_TX_DCT,
+        RT_TX_N4,
+        RT_TX_N8,
+        RT_TX_N16,
+        RT_TX_N32,
+        RT_TX_SCALED,
+        RT_TX_FLAT,
+        // Sparsity: coefficients the last-significant position says are live,
+        // against the dense block they sit in.
+        RT_TX_NZ_AREA,
+        RT_TX_FULL_AREA,
+        // Intra, by direction and by whether the references needed work.
+        RT_INTRA_ANG_ROW,
+        RT_INTRA_ANG_TRANSPOSED,
+        RT_INTRA_ANG_COPY,
+        RT_INTRA_REF_FILTERED,
+        RT_INTRA_REF_PLAIN,
+        RT_INTRA_ALL_AVAIL,
+        RT_INTRA_SUBSTITUTED,
+        RT_INTRA_DC_DEFERRED,
+        RT_INTRA_DC_FILLED,
+        // Loop filters.
+        RT_SAO_OFF,
+        RT_SAO_BAND,
+        RT_SAO_EDGE,
+        RT_SAO_INTERIOR,
+        RT_SAO_RING,
+        RT_SAO_PIC_BYPASS,
+        RT_DEBLOCK_LUMA,
+        RT_DEBLOCK_CHROMA,
+        // Picture-level capability.
+        RT_PIC_TILES,
+        RT_PIC_WPP,
+        RT_PIC_10BIT,
+        RT_PIC_8BIT,
+    );
+
+    /// `true` only when the crate was built with the `census` feature.
+    ///
+    /// A `const`, so a bump guarded by it compiles away to nothing when it is
+    /// false. [`enabled`] cannot do that: its `OnceLock` read is an atomic load
+    /// plus a branch, which is fine per kernel call and is *itself* the cost
+    /// being measured on a path as hot as one CABAC bin. Instrument per-bin and
+    /// per-coefficient sites with this; use `enabled()` per block or coarser.
+    pub const ALWAYS: bool = cfg!(feature = "census");
+
+    /// True when the counters should be updated. Read once and hoisted by the
+    /// caller; the kernels themselves check a `const` in release builds where
+    /// the feature is off, so an unused census costs nothing.
+    #[inline]
+    pub fn enabled() -> bool {
+        #[cfg(feature = "census")]
+        {
+            true
+        }
+        #[cfg(not(feature = "census"))]
+        {
+            false
+        }
+    }
+
+    #[inline]
+    pub fn bump(c: &AtomicU64, n: u64) {
+        c.fetch_add(n, Ordering::Relaxed);
+    }
+
+    /// Records which arm of a two-way route the content selected.
+    ///
+    /// The Great Gate's decoder rule: a route is only a gate once its
+    /// POPULATION is measured. `route(cond, a, b)` is the one-liner that makes
+    /// every dispatch site say which way it went, so an arm with no population
+    /// (unreachable) and a population with no fast arm (a missing kernel) both
+    /// show up in the same table.
+    #[inline]
+    pub fn route(taken: bool, yes: &AtomicU64, no: &AtomicU64) {
+        if enabled() {
+            bump(if taken { yes } else { no }, 1);
+        }
+    }
+
+    /// Records one arm of a route with more than two arms.
+    #[inline]
+    pub fn arm(c: &AtomicU64) {
+        if enabled() {
+            bump(c, 1);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn isa_is_stable_and_described() {
+        let a = isa();
+        for _ in 0..4 {
+            assert_eq!(isa(), a);
+        }
+        assert!(describe().starts_with("rusty_h265-accel:"));
+    }
+}

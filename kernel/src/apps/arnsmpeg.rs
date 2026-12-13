@@ -66,6 +66,7 @@ fn print_codecs() {
         alloc::vec![String::from("AAC (.aac/.m4a)"),   String::from("AUD"), String::from("D-"), String::from("Lossy | rusty_aac LC/Main/LTP/HE-AAC v1+v2 (+MP4)")],
         alloc::vec![String::from("MP3 (.mp3)"),        String::from("AUD"), String::from("D-"), String::from("Lossy | nanomp3 MPEG-1 Layer III (+AVI stream copy)")],
         // Video
+        alloc::vec![String::from("H.265/HEVC (.mp4/.h265)"), String::from("VID"), String::from("D-"), String::from("Lossy | rusty_h265 Main/Main10/RExt 8/10/12-bit SIMD")],
         alloc::vec![String::from("H.264/AVC (.mp4/.h264)"), String::from("VID"), String::from("DE"), String::from("Lossy | rusty_h264 Baseline/Main/High dec + Baseline enc")],
         alloc::vec![String::from("MPEG-1 (.avi/.mpg)"),String::from("VID"), String::from("D*"), String::from("Lossy | plmpeg YUV420 (~3ms/720p) + AVI remux/trim")],
         alloc::vec![String::from("MJPEG (.avi/.mjpg)"),String::from("VID"), String::from("D*"), String::from("Lossy | zune-jpeg intra-frame + AVI remux/trim")],
@@ -238,7 +239,7 @@ fn is_avi(data: &[u8]) -> bool {
 
 fn is_mp4_or_h264(data: &[u8], ext: &str) -> bool {
     (data.len() >= 12 && &data[4..8] == b"ftyp")
-        || matches!(ext, "mp4" | "m4v" | "mov" | "h264" | "264")
+        || matches!(ext, "mp4" | "m4v" | "mov" | "h264" | "264" | "h265" | "hevc" | "265")
 }
 
 fn rgb_to_h264_yuv(w: usize, h: usize, rgb: &[u8]) -> rusty_h264::YuvFrame {
@@ -2982,7 +2983,7 @@ pub fn run(args: &[String], in_fat: bool, cwd: &str) {
             let (w, h, rgb) = crate::video::decode_video_frame_rgb(&data, frame_idx)?;
             let (fw, fh, frgb) = apply_image_filters(w, h, rgb, &opt);
             let enc = encode_image_by_ext(&out_ext, fw, fh, &frgb, opt.quality)?;
-            Ok((enc, format!("H.264/MP4 frame #{} -> {} ({}x{})", frame_idx, out_ext.to_ascii_uppercase(), fw, fh)))
+            Ok((enc, format!("MP4/H.264/HEVC frame #{} -> {} ({}x{})", frame_idx, out_ext.to_ascii_uppercase(), fw, fh)))
         } else if out_ext == "h264" || out_ext == "264" {
             let (w, h, src_fmt, rgb) = viewer::decode_to_rgb(&data)?;
             let (fw, fh, frgb) = apply_image_filters(w, h, rgb, &opt);

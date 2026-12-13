@@ -272,7 +272,7 @@ cargo run --release -- --uefi --xhci-hid</code></pre>
                 <tr data-cat="net"><td><code>nslookup</code></td><td><span class="cat-badge cat-net">Network</span></td><td><code>nslookup &lt;domain&gt;</code></td><td>Resolve a domain name to IPv4 via UDP DNS.</td></tr>
                 <tr data-cat="net"><td><code>curl</code></td><td><span class="cat-badge cat-net">Network</span></td><td><code>curl &lt;url&gt; [-o &lt;file&gt;]</code> / <code>httpget</code></td><td>Perform HTTP/1.1 or HTTPS (TLS 1.3) GET requests and download files.</td></tr>
                 <tr data-cat="net"><td><code>speedtest</code></td><td><span class="cat-badge cat-net">Network</span></td><td><code>speedtest [url]</code></td><td>Measure live TCP/TLS network download throughput.</td></tr>
-                <tr data-cat="net"><td><code>browse</code></td><td><span class="cat-badge cat-net">Network</span></td><td><code>browse [url]</code> / <code>web</code></td><td>Launch ArnsWeb — native HD graphical HTTP/HTTPS web browser.</td></tr>
+                <tr data-cat="net"><td><code>browse</code></td><td><span class="cat-badge cat-net">Network</span></td><td><code>browse [url]</code> / <code>web</code></td><td>Launch <strong>ArnsWeb 2.0</strong> — multi-tab HD HTTPS browser with experimental <code>#![no_std]</code> CSS-Lite engine, horizontal image grids, HTML forms, Speed-Dial, bookmarks, Find (<code>Ctrl+F</code>) &amp; dark/light theme.</td></tr>
                 <tr data-cat="net"><td><code>torrent</code></td><td><span class="cat-badge cat-net">Network</span></td><td><code>torrent &lt;file.torrent&gt; [-p host:port]</code></td><td>ArnsTorrent BitTorrent client (HTTP/HTTPS/UDP trackers, SOCKS5 proxy, SHA-1 verified, 16-peer mux).</td></tr>
                 <tr data-cat="net"><td><code>httpd</code></td><td><span class="cat-badge cat-net">Network</span></td><td><code>httpd</code></td><td>Start the built-in HTTP web server (<code>:80</code> / QEMU <code>localhost:8080</code>) with browser file upload.</td></tr>
                 <tr data-cat="net"><td><code>ftpd</code></td><td><span class="cat-badge cat-net">Network</span></td><td><code>ftpd</code></td><td>Run RFC 959 FTP server (<code>:21</code> / QEMU <code>:2121</code>, PASV/EPSV, zero-copy multi-GB uploads).</td></tr>
@@ -407,7 +407,7 @@ ss mode raw            # Set default F12 / PrintScreen hotkey format to BMP</cod
         <section id="media">
           <h2>ArnsVideo, ArnsMPEG &amp; Audio Subsystem</h2>
           <ul>
-            <li><strong>ArnsVideo (<code>video</code>):</strong> Plays 1080p30 and 4K UHD (<code>3840×2160</code>) H.264/AVC streams in MP4/MOV/M4V/AVI/MPG using <code>rusty_h264</code> + a vendored <code>#![no_std]</code> SSE2/SSE4.1/AVX2 SIMD port of <code>rusty_h264-accel</code>, B-frame POC reordering, SMP-parallel YUV420→RGB blit, and synchronized AAC-LC/HE-AAC/MP3/PCM stereo audio.</li>
+            <li><strong>ArnsVideo (<code>video</code>):</strong> Plays <strong>H.265/HEVC</strong> (8/10/12-bit Main/Main10/RExt via vendored <code>#![no_std]</code> <code>rusty_h265</code> + SSE4.1/AVX2 SIMD <code>rusty_h265-accel</code>) and <strong>1080p30 / 4K UHD H.264/AVC</strong> (<code>rusty_h264</code> + SIMD) in MP4/MOV/M4V/H.265/AVI/MPG with <strong>Zero-RAM Disk-Streaming MP4</strong> (&gt;32 MiB files stream directly from AHCI via a 2 MiB sliding cache), SMP-parallel bilinear 2×2 YUV→RGB blit, and synchronized AAC-LC/HE-AAC/MP3/PCM stereo audio.</li>
             <li><strong>ArnsMPEG (<code>arnsmpeg</code> / <code>ffmpeg</code>):</strong> Universal transcoder — 13 image decode → 10 image encode formats (with <code>-s WxH</code>, <code>-rot</code>, <code>-flip</code>, <code>-gray</code>, <code>-inv</code>), 8 audio decode → 6 encode formats, H.264 video encoding, audio extraction (<code>-vn</code>), thumbnails (<code>-ss</code>), and 12 archive formats (ZIP, RAR4/RAR5, Zstd, XZ, Bzip2, Brotli, LZ4, Snappy, GZIP, TAR).</li>
             <li><strong>Audio Drivers (<code>hda.rs</code>, <code>ac97.rs</code>, <code>sound.rs</code>):</strong> Intel HD Audio (HDA) + Intel AC'97 16-bit 48 kHz stereo DMA + legacy PC speaker, with an 8-voice polyphonic synth.</li>
           </ul>
@@ -541,7 +541,7 @@ end</code></pre>
 
           <footer>
             <strong>ArnsOS v1.4.0</strong> — Licensed under <a href="https://github.com/independent-coder/arns_os/blob/master/LICENSE" target="_blank" rel="noopener">Apache-2.0</a>.
-            Built in 100% pure Rust (<code>#![no_std]</code>) with vendored ports of <code>rusty_aac</code> (Apache-2.0) and <code>rusty_h264-accel</code> (BSD-2-Clause).
+            Built in 100% pure Rust (<code>#![no_std]</code>) with vendored ports of <code>rusty_h265</code> &amp; <code>rusty_h265-accel</code> (Apache-2.0), <code>rusty_aac</code> (Apache-2.0), and <code>rusty_h264-accel</code> (BSD-2-Clause).
           </footer>
         </section>
       </article>

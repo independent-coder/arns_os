@@ -23,6 +23,7 @@ ai-image-webp = { version = "0.2", default-features = false }
 no_std_io = { version = "0.6", default-features = false, features = ["alloc"] }
 rusty_flac = { version = "0.5", default-features = false, features = ["libm"] }
 rusty_h264 = { version = "0.16", default-features = false, features = ["libm", "asm"] }
+rusty_h265 = { path = "../crates/rusty_h265", default-features = false, features = ["simd"] }
 rusty_aac = { path = "../crates/rusty_aac", default-features = false }
 miniz_oxide = { version = "0.8", default-features = false, features = ["with-alloc"] }
 compcol = { version = "0.8", default-features = false, features = ["alloc", "factory", "bzip2", "zstd", "xz", "lzma", "brotli", "lz4", "snappy", "rar3", "rar5"] }
@@ -44,6 +45,12 @@ opt-level = 3
 opt-level = 3
 
 [profile.dev.package.rusty_h264-common]
+opt-level = 3
+
+[profile.dev.package.rusty_h265]
+opt-level = 3
+
+[profile.dev.package.rusty_h265-accel]
 opt-level = 3
 
 [profile.dev.package.rusty_aac]

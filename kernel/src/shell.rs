@@ -1571,7 +1571,8 @@ fn execute_single(line: &str) {
         }
         "video" | "playvid" => {
             if arg.is_empty() {
-                println!("Usage: video <file.mp4 | .mov | .m4v | .avi | .mpg>  (H.264/AVC 4K & 1080p30, MPEG-1, MJPEG + AAC/MP3/PCM audio)");
+                println!("Usage: video <file.mp4 | .mov | .m4v | .h265 | .hevc | .avi | .mpg>");
+                println!("Codecs: H.265/HEVC (8/10-bit SIMD), H.264/AVC (4K & 1080p30), MPEG-1, MJPEG + AAC/MP3/PCM");
             } else {
                 let (in_fat, cwd) = cwd_is_fat32();
                 if in_fat {

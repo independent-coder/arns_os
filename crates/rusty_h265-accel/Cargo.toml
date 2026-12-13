@@ -1,0 +1,10 @@
+[package]
+name = "rusty_h265-accel"
+version = "1.0.0"
+edition = "2021"
+license = "Apache-2.0"
+
+[features]
+default = ["simd"]
+simd = []
+census = []
