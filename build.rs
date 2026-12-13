@@ -61,7 +61,11 @@ fn main() {
 
     // Patch MBR entry 0 CHS start/end (00 02 00 / FE FF FF) so strict legacy BIOSes
     // (e.g. HP InsydeH2O) recognize the USB stick as bootable.
+    // Also patch bootloader-x86_64-bios-stage-2's hardcoded 1280x720 VESA cap to
+    // 1366x768 so bare-metal laptops (1366x768 / 1024x768) use their native/HD panel
+    // instead of falling back to 800x600 (without picking external-only 1400x1050+ modes).
     if let Ok(mut img) = fs::read(&bios_path) {
+        let mut modified = false;
         if img.len() >= 512 && img[446] == 0x80 && img[447..450] == [0, 0, 0] {
             img[447] = 0x00; // Start Head 0
             img[448] = 0x02; // Start Sector 2 (LBA 1)
@@ -69,6 +73,36 @@ fn main() {
             img[451] = 0xFE; // End Head 254
             img[452] = 0xFF; // End Sector 63 / Cyl high
             img[453] = 0xFF; // End Cylinder low
+            modified = true;
+        }
+        // Locate BIOS stage-2 partition (type 0x20) and raise its hardcoded VESA cap:
+        //   cmp word ptr [esp+0x10], 1281 (0x0501) ; setb bl
+        //   cmp word ptr [esp+0x20],  721 (0x02D1) ; setb bh
+        // -> 1367 (0x0557) x 769 (0x0301) (allows up to 1366x768, incl. 1280x768 & 1024x768)
+        if img.len() >= 512 && img[446 + 4] == 0x20 {
+            let lba = u32::from_le_bytes([img[454], img[455], img[456], img[457]]) as usize;
+            let secs = u32::from_le_bytes([img[458], img[459], img[460], img[461]]) as usize;
+            let start = lba.saturating_mul(512);
+            let end = start.saturating_add(secs.saturating_mul(512)).min(img.len());
+            const VESA_CAP_SIG: [u8; 20] = [
+                0x67, 0x81, 0x7C, 0x24, 0x10, 0x01, 0x05, 0x0F, 0x92, 0xC3,
+                0x67, 0x81, 0x7C, 0x24, 0x20, 0xD1, 0x02, 0x0F, 0x92, 0xC7,
+            ];
+            if start < end {
+                if let Some(rel) = img[start..end]
+                    .windows(VESA_CAP_SIG.len())
+                    .position(|w| w == VESA_CAP_SIG)
+                {
+                    let pos = start + rel;
+                    let max_w: u16 = 1367; // width <= 1366
+                    let max_h: u16 = 769;  // height <= 768
+                    img[pos + 5..pos + 7].copy_from_slice(&max_w.to_le_bytes());
+                    img[pos + 15..pos + 17].copy_from_slice(&max_h.to_le_bytes());
+                    modified = true;
+                }
+            }
+        }
+        if modified {
             let _ = fs::write(&bios_path, &img);
         }
     }
