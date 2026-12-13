@@ -570,8 +570,23 @@ impl LineEditor {
                         return false;
                     }
                     'v' => {
-                        let paste = clipboard_get();
+                        let mut paste = if shift {
+                            // Ctrl+Shift+V: pull from QEMU host clipboard bridge (10.0.2.2:19847)
+                            crate::http::fetch_range_with_total("http://10.0.2.2:19847/clip", 0, 4096)
+                                .ok()
+                                .map(|(b, _)| String::from_utf8_lossy(&b).into_owned())
+                                .unwrap_or_default()
+                        } else {
+                            clipboard_get()
+                        };
+                        if paste.is_empty() && !shift {
+                            // Fallback: try host clipboard bridge if guest clipboard is empty
+                            if let Ok((b, _)) = crate::http::fetch_range_with_total("http://10.0.2.2:19847/clip", 0, 4096) {
+                                paste = String::from_utf8_lossy(&b).into_owned();
+                            }
+                        }
                         if !paste.is_empty() {
+                            clipboard_set(&paste);
                             self.push_undo();
                             self.delete_selection_no_undo();
                             for b in paste.bytes() {

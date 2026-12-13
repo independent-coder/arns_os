@@ -886,3 +886,185 @@ pub fn fetch_url_full(url_str: &str) -> Result<(String, String, Vec<u8>), String
     }
     Err("Too many redirects".to_string())
 }
+
+fn fetch_range_once(url: &ParsedUrl, start: usize, end_inclusive: usize) -> Option<(String, Vec<u8>)> {
+    let dst_ip = dns_resolve(&url.host)?;
+    let mut stream = TcpStream::connect(dst_ip, url.port)?;
+
+    let host_hdr = if (url.https && url.port == 443) || (!url.https && url.port == 80) {
+        url.host.clone()
+    } else {
+        format!("{}:{}", url.host, url.port)
+    };
+    let req = format!(
+        concat!(
+            "GET {} HTTP/1.1\r\n",
+            "Host: {}\r\n",
+            "User-Agent: ArnsOS/", env!("CARGO_PKG_VERSION"), "\r\n",
+            "Accept: */*\r\n",
+            "Range: bytes={}-{}\r\n",
+            "Connection: close\r\n\r\n"
+        ),
+        url.path, host_hdr, start, end_inclusive
+    );
+
+    let want_max = end_inclusive.saturating_sub(start).saturating_add(1).min(32 * 1024 * 1024);
+    let max_resp = want_max.saturating_add(16 * 1024);
+    let mut response = Vec::with_capacity(want_max.min(256 * 1024) + 1024);
+    let mut chunk = [0u8; 4096];
+    let mut hdr_end: Option<usize> = None;
+    let mut expected_body: Option<usize> = None;
+
+    let check_done = |resp: &[u8], hdr_end: &mut Option<usize>, expected_body: &mut Option<usize>| -> bool {
+        if hdr_end.is_none() {
+            if let Some(p) = resp.windows(4).position(|w| w == b"\r\n\r\n") {
+                let end = p + 4;
+                *hdr_end = Some(end);
+                if let Ok(hs) = core::str::from_utf8(&resp[..end]) {
+                    *expected_body = hs.lines().find_map(|l| {
+                        let (k, v) = l.split_once(':')?;
+                        if k.eq_ignore_ascii_case("content-length") {
+                            v.trim().parse::<usize>().ok()
+                        } else {
+                            None
+                        }
+                    });
+                }
+            }
+        }
+        if let (Some(he), Some(eb)) = (*hdr_end, *expected_body) {
+            if resp.len() >= he + eb {
+                return true;
+            }
+        }
+        false
+    };
+
+    if url.https {
+        let mut rx_record = vec![0u8; 16640];
+        let mut tx_record = vec![0u8; 16640];
+        let config: TlsConfig<Aes128GcmSha256> = TlsConfig::new()
+            .with_server_name(&url.host)
+            .enable_rsa_signatures();
+        let mut rng = TlsRng::new();
+        let mut tls = TlsConnection::new(stream, &mut rx_record, &mut tx_record);
+        if tls.open::<_, NoVerify>(TlsContext::new(&config, &mut rng)).is_err() {
+            return None;
+        }
+        if tls.write_all(req.as_bytes()).is_err() {
+            return None;
+        }
+        let _ = tls.flush();
+        while response.len() < max_resp {
+            crate::ac97::poll();
+            match tls.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(n) => {
+                    response.extend_from_slice(&chunk[..n]);
+                    if check_done(&response, &mut hdr_end, &mut expected_body) {
+                        break;
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+    } else {
+        if stream.write_all(req.as_bytes()).is_err() {
+            return None;
+        }
+        while response.len() < max_resp {
+            crate::ac97::poll();
+            match stream.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(n) => {
+                    response.extend_from_slice(&chunk[..n]);
+                    if check_done(&response, &mut hdr_end, &mut expected_body) {
+                        break;
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+    }
+
+    let he = hdr_end?;
+    let hdr_str = String::from_utf8_lossy(&response[..he]).into_owned();
+    let body_end = if let Some(eb) = expected_body {
+        (he + eb).min(response.len())
+    } else {
+        response.len()
+    };
+    Some((hdr_str, response[he..body_end].to_vec()))
+}
+
+/// Fetch a byte range `[start, start + len)` from an HTTP/HTTPS server using `Range: bytes=...`.
+/// Returns `(bytes, total_file_size_if_known)` and follows redirects automatically.
+/// Polls AC'97 during network transfers so streaming audio never stutters.
+pub fn fetch_range_with_total(url_str: &str, start: usize, len: usize) -> Result<(Vec<u8>, Option<usize>), String> {
+    if !nic_is_present() {
+        return Err("No Ethernet NIC detected".to_string());
+    }
+    if len == 0 {
+        return Ok((Vec::new(), None));
+    }
+    let end_incl = start.saturating_add(len).saturating_sub(1);
+    let mut cur_url = parse_url(url_str, None).ok_or_else(|| format!("Invalid URL: {}", url_str))?;
+
+    for _hop in 0..4 {
+        let (hdr_str, body) = fetch_range_once(&cur_url, start, end_incl)
+            .ok_or_else(|| format!("HTTP Range connection failed to {}:{}", cur_url.host, cur_url.port))?;
+        let status_line = hdr_str.lines().next().unwrap_or("");
+        let is_redir = status_line.contains(" 301 ")
+            || status_line.contains(" 302 ")
+            || status_line.contains(" 307 ")
+            || status_line.contains(" 308 ");
+        if is_redir {
+            if let Some(loc) = hdr_str.lines().find_map(|l| {
+                let (k, v) = l.split_once(':')?;
+                if k.eq_ignore_ascii_case("location") { Some(v.trim()) } else { None }
+            }) {
+                if loc.starts_with("http://") || loc.starts_with("https://") {
+                    if let Some(next) = parse_url(loc, None) {
+                        cur_url = next;
+                        continue;
+                    }
+                } else if loc.starts_with('/') {
+                    cur_url.path = loc.to_string();
+                    continue;
+                }
+            }
+        }
+        if status_line.contains(" 401 ") || status_line.contains(" 403 ") {
+            return Err(format!("HTTP Auth Required ({}) — try adding ?apikey=... to the URL", status_line.trim()));
+        }
+        if status_line.contains(" 404 ") {
+            return Err("HTTP 404 Not Found".to_string());
+        }
+        // Parse `Content-Range: bytes A-B/TOTAL`
+        let total_from_range = hdr_str.lines().find_map(|l| {
+            let (k, v) = l.split_once(':')?;
+            if k.eq_ignore_ascii_case("content-range") {
+                let slash = v.rfind('/')?;
+                v[slash + 1..].trim().parse::<usize>().ok()
+            } else {
+                None
+            }
+        });
+        let total = total_from_range.or_else(|| {
+            if status_line.contains(" 200 ") {
+                hdr_str.lines().find_map(|l| {
+                    let (k, v) = l.split_once(':')?;
+                    if k.eq_ignore_ascii_case("content-length") {
+                        v.trim().parse::<usize>().ok()
+                    } else {
+                        None
+                    }
+                })
+            } else {
+                None
+            }
+        });
+        return Ok((body, total));
+    }
+    Err("Too many redirects".to_string())
+}

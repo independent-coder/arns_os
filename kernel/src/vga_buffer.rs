@@ -723,32 +723,42 @@ pub fn redraw_input_selected(
         let fg = w.fg;
         let bg = w.bg;
 
-        for (i, &b) in text.iter().enumerate() {
-            if start_col + i < cols {
-                let is_sel = sel.is_some() && i >= sel_a && i < sel_b;
-                let ch = ScreenChar {
-                    ascii_character: b,
-                    fg: if is_sel { Color::White } else { fg },
-                    bg: if is_sel { Color::Blue } else { bg },
-                };
-                w.cells[row][start_col + i] = ch;
-                render_cell(row, start_col + i, ch, false);
-            }
+        let avail = cols.saturating_sub(start_col + 1).max(1);
+        let view_start = if cursor >= avail {
+            cursor + 1 - avail
+        } else {
+            0
+        };
+        let visible_len = text.len().saturating_sub(view_start).min(avail);
+
+        for vi in 0..visible_len {
+            let i = view_start + vi;
+            let b = text[i];
+            let is_sel = sel.is_some() && i >= sel_a && i < sel_b;
+            let ch = ScreenChar {
+                ascii_character: b,
+                fg: if is_sel { Color::White } else { fg },
+                bg: if is_sel { Color::Blue } else { bg },
+            };
+            w.cells[row][start_col + vi] = ch;
+            render_cell(row, start_col + vi, ch, false);
         }
 
-        for i in text.len()..prev_len {
-            if start_col + i < cols {
+        let clear_to = prev_len.min(avail);
+        for vi in visible_len..clear_to {
+            if start_col + vi < cols {
                 let blank = ScreenChar {
                     ascii_character: b' ',
                     fg,
                     bg,
                 };
-                w.cells[row][start_col + i] = blank;
-                render_cell(row, start_col + i, blank, false);
+                w.cells[row][start_col + vi] = blank;
+                render_cell(row, start_col + vi, blank, false);
             }
         }
 
-        w.col = (start_col + cursor).min(cols - 1);
+        let cur_vis = cursor.saturating_sub(view_start).min(avail);
+        w.col = (start_col + cur_vis).min(cols - 1);
         w.update_cursor();
     });
 }

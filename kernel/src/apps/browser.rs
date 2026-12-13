@@ -2585,7 +2585,7 @@ pub fn start(initial_url: &str) {
         active_tab: 0,
         bookmarks: default_bookmarks(),
         focus: FocusMode::Page,
-        url_editor: LineEditor::new(220),
+        url_editor: LineEditor::new(1024),
         find_open: false,
         find_editor: LineEditor::new(80),
         find_matches: Vec::new(),
@@ -2624,6 +2624,7 @@ pub fn update() {
     let left = (buttons & 0x01) != 0;
 
     let mut full_img: Option<(String, Vec<u8>)> = None;
+    let mut launch_video: Option<String> = None;
 
     {
         let mut guard = STATE.lock();
@@ -2650,17 +2651,34 @@ pub fn update() {
         st.handle_mouse(mx, my, left, fb_w as i32, fb_h as i32);
 
         if let Some((nav_url, push)) = st.pending_nav.take() {
-            st.navigate(&nav_url, push);
+            let path_low = nav_url.split('?').next().unwrap_or("").to_ascii_lowercase();
+            let is_vid_stream = (nav_url.starts_with("http://") || nav_url.starts_with("https://"))
+                && (path_low.ends_with(".mp4")
+                    || path_low.ends_with(".m4v")
+                    || path_low.ends_with(".mov")
+                    || path_low.ends_with("/stream"));
+            if is_vid_stream {
+                launch_video = Some(nav_url);
+            } else {
+                st.navigate(&nav_url, push);
+            }
         }
 
         if let Some(img_pair) = st.pending_fullscreen_img.take() {
             full_img = Some(img_pair);
         }
 
-        if full_img.is_none() && is_active() && st.dirty {
+        if full_img.is_none() && launch_video.is_none() && is_active() && st.dirty {
             st.dirty = false;
             fb::with_fb(|f| st.render(f, fb_w, fb_h, mx, my));
         }
+    }
+
+    if let Some(vid_url) = launch_video {
+        *STATE.lock() = None;
+        ACTIVE.store(false, Ordering::Relaxed);
+        crate::video::start_from_gui(&vid_url);
+        return;
     }
 
     if !is_active() {

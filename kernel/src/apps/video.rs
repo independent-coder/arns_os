@@ -34,16 +34,32 @@ struct AudioTrack {
 struct SendH264Decoder(rusty_h264::Decoder);
 unsafe impl Send for SendH264Decoder {}
 
+enum StreamBackend {
+    ArnsFs(String),
+    Http(String),
+}
+
+impl StreamBackend {
+    fn read_slice(&self, offset: usize, len: usize) -> Option<Vec<u8>> {
+        match self {
+            StreamBackend::ArnsFs(name) => ramfs::read_slice(name, offset, len),
+            StreamBackend::Http(url) => crate::http::fetch_range_with_total(url, offset, len)
+                .ok()
+                .map(|(b, _)| b),
+        }
+    }
+}
+
 struct VideoState {
     filename: String,
     container: &'static str,
     codec: VideoCodec,
     raw: Vec<u8>,
-    stream_file: Option<String>,
+    stream_src: Option<StreamBackend>,
     stream_file_len: usize,
     stream_cache_off: usize,
     stream_cache: Vec<u8>,
-    frames: Vec<(usize, usize)>, // (offset, len) in `raw` or `stream_file`
+    frames: Vec<(usize, usize)>, // (offset, len) in `raw` or `stream_src`
     mpeg_dec: Option<plmpeg::Decoder>,
     mpeg_push_idx: usize,
     mpeg_seq_hdr: Vec<u8>,
@@ -653,6 +669,51 @@ fn parse_mp4_moov(moov_payload: &[u8], file_len: usize, container_name: &'static
         fps_den: 1,
         audio,
     })
+}
+
+fn try_open_http_mp4(url: &str) -> Result<(ParsedVideo, usize), String> {
+    let (head, total_opt) = crate::http::fetch_range_with_total(url, 0, 16)?;
+    if head.len() < 12 || &head[4..8] != b"ftyp" {
+        return Err("Remote stream is not an MP4/MOV container (missing ftyp)".to_string());
+    }
+    let file_len = total_opt.ok_or_else(|| "Server did not return Content-Range total size".to_string())?;
+    let mut pos = 0usize;
+    let mut steps = 0usize;
+    while pos + 8 <= file_len && steps < 64 {
+        steps += 1;
+        let (hdr_bytes, _) = if pos == 0 {
+            (head.clone(), Some(file_len))
+        } else {
+            crate::http::fetch_range_with_total(url, pos, 16)?
+        };
+        if hdr_bytes.len() < 8 {
+            break;
+        }
+        let mut sz = rd_u32_be(&hdr_bytes, 0) as usize;
+        let typ = [hdr_bytes[4], hdr_bytes[5], hdr_bytes[6], hdr_bytes[7]];
+        let mut hdr = 8usize;
+        if sz == 1 && hdr_bytes.len() >= 16 {
+            sz = rd_u64_be(&hdr_bytes, 8) as usize;
+            hdr = 16;
+        } else if sz == 0 {
+            sz = file_len - pos;
+        }
+        if sz < hdr || pos + sz > file_len {
+            break;
+        }
+        if &typ == b"moov" {
+            let moov_len = sz - hdr;
+            if moov_len > 32 * 1024 * 1024 {
+                return Err("Remote MP4 moov atom exceeds 32 MiB limit".to_string());
+            }
+            let (moov_bytes, _) = crate::http::fetch_range_with_total(url, pos + hdr, moov_len)?;
+            let parsed = parse_mp4_moov(&moov_bytes, file_len, "MP4 (HTTP Stream)")
+                .map_err(|e| e.to_string())?;
+            return Ok((parsed, file_len));
+        }
+        pos += sz;
+    }
+    Err("Remote MP4 has no moov atom".to_string())
 }
 
 fn try_open_streaming_mp4(name: &str) -> Option<(ParsedVideo, usize)> {
@@ -1390,7 +1451,7 @@ fn build_wav_bytes(sr: u32, ch: u16, pcm: &[i16]) -> Vec<u8> {
 }
 
 fn build_aac_wav_from_chunk_stream(
-    stream_file: Option<&str>,
+    stream_src: Option<&StreamBackend>,
     raw: &[u8],
     aud: &AudioTrack,
     start_chunk: usize,
@@ -1411,10 +1472,10 @@ fn build_aac_wav_from_chunk_stream(
     let prime_start = start_chunk.saturating_sub(2);
     for ci in prime_start..aud.chunks.len() {
         let (off, len) = aud.chunks[ci];
-        let pkt: &[u8] = if let Some(fname) = stream_file {
+        let pkt: &[u8] = if let Some(backend) = stream_src {
             if off < cache_off || off + len > cache_off + cache.len() {
                 let want = (1024 * 1024).max(len);
-                cache = ramfs::read_slice(fname, off, want)?;
+                cache = backend.read_slice(off, want)?;
                 cache_off = off;
             }
             let rel = off - cache_off;
@@ -1571,7 +1632,7 @@ fn sync_audio_to_frame(st: &VideoState, frame_idx: usize) {
     if aud.is_aac {
         let total_f = st.frames.len().max(1) as u64;
         let start_chunk = ((aud.chunks.len() as u64) * (frame_idx as u64) / total_f) as usize;
-        if let Some(wav) = build_aac_wav_from_chunk_stream(st.stream_file.as_deref(), &st.raw, aud, start_chunk) {
+        if let Some(wav) = build_aac_wav_from_chunk_stream(st.stream_src.as_ref(), &st.raw, aud, start_chunk) {
             let _ = ac97::start_wav_bg_quiet(&st.filename, &wav);
         }
     } else if aud.is_mp3 {
@@ -1819,10 +1880,10 @@ fn annex_b_is_disposable_nonref(au: &[u8]) -> bool {
 /// skip decoding it completely (0 ms cost, zero artifacts) and decrement `*skip_budget` so we
 /// catch up cleanly without ever overshooting the timeline!
 fn fetch_sample_into_au(st: &mut VideoState, off: usize, len: usize, prime: bool) -> bool {
-    if let Some(ref fname) = st.stream_file {
+    if let Some(ref backend) = st.stream_src {
         if off < st.stream_cache_off || off + len > st.stream_cache_off + st.stream_cache.len() {
             let want = (2 * 1024 * 1024).max(len);
-            let Some(buf) = ramfs::read_slice(fname, off, want) else {
+            let Some(buf) = backend.read_slice(off, want) else {
                 return false;
             };
             st.stream_cache = buf;
@@ -2291,8 +2352,42 @@ fn start_internal(display_name: &str, fat_path: Option<&str>, from_gui: bool) {
         crate::vga_buffer::clear_color();
     }
 
-    // Fast zero-RAM Disk-Streaming path for large ArnsFS MP4 files (> 32 MiB)!
-    let (raw, parsed, stream_file, stream_file_len) = if fat_path.is_none() {
+    // Fast zero-RAM Streaming path: HTTP/HTTPS Range stream OR large ArnsFS MP4 (> 32 MiB)!
+    let is_http = display_name.starts_with("http://") || display_name.starts_with("https://");
+    let (raw, parsed, stream_src, stream_file_len) = if is_http {
+        if from_gui {
+            draw_loading_overlay(
+                display_name,
+                "[1/3] Connecting to HTTP/HTTPS Range media server...",
+                35,
+                "Probing MP4 moov index over Ethernet (zero full-file download)...",
+            );
+        } else {
+            crate::println!("ArnsVideo: Connecting to '{}' via HTTP Range streaming...", display_name);
+        }
+        match try_open_http_mp4(display_name) {
+            Ok((p, flen)) => {
+                let sz_str = crate::shell::fmt_size(flen as u64);
+                if from_gui {
+                    draw_loading_overlay(
+                        display_name,
+                        &alloc::format!("[2/3] Streaming {} live over HTTP Range (0 MiB RAM)...", sz_str),
+                        78,
+                        "MP4 moov index ready — buffering initial 2 MiB window...",
+                    );
+                } else {
+                    crate::println!("ArnsVideo: Streaming {} live over HTTP Range ({} frames)!", sz_str, p.frames.len());
+                }
+                (Vec::new(), p, Some(StreamBackend::Http(display_name.to_string())), flen)
+            }
+            Err(e) => {
+                if !from_gui {
+                    crate::println!("ArnsVideo HTTP error: {}", e);
+                }
+                return;
+            }
+        }
+    } else if fat_path.is_none() {
         if let Some((p, flen)) = try_open_streaming_mp4(display_name) {
             let sz_str = crate::shell::fmt_size(flen as u64);
             if from_gui {
@@ -2305,7 +2400,7 @@ fn start_internal(display_name: &str, fat_path: Option<&str>, from_gui: bool) {
             } else {
                 crate::println!("ArnsVideo: Streaming {} directly from disk (zero full-file RAM buffer)...", sz_str);
             }
-            (Vec::new(), p, Some(display_name.to_string()), flen)
+            (Vec::new(), p, Some(StreamBackend::ArnsFs(display_name.to_string())), flen)
         } else {
             let Some(r) = ramfs::read(display_name) else {
                 if !from_gui {
@@ -2390,7 +2485,7 @@ fn start_internal(display_name: &str, fat_path: Option<&str>, from_gui: bool) {
         container: parsed.container,
         codec: parsed.codec,
         raw,
-        stream_file,
+        stream_src,
         stream_file_len,
         stream_cache_off: 0,
         stream_cache: Vec::new(),

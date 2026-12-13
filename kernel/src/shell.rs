@@ -10,7 +10,7 @@ use crate::vga_buffer::{self, Color};
 use crate::{print, println};
 
 const PROMPT_LEN: usize = 6;    // "arns> "
-const BUFFER_SIZE: usize = 150; // Fits HD console width comfortably
+const BUFFER_SIZE: usize = 1024; // Supports long URLs, JWT keys & shell pipelines
 
 /// Format a byte count automatically into human-readable units (`B`, `KiB`, `MiB`, `GiB`).
 pub fn fmt_size(bytes: u64) -> String {
@@ -1571,8 +1571,10 @@ fn execute_single(line: &str) {
         }
         "video" | "playvid" => {
             if arg.is_empty() {
-                println!("Usage: video <file.mp4 | .mov | .m4v | .h265 | .hevc | .avi | .mpg>");
+                println!("Usage: video <file.mp4 | .mov | .m4v | .h265 | .hevc | .avi | .mpg | http(s)://url>");
                 println!("Codecs: H.265/HEVC (8/10-bit SIMD), H.264/AVC (4K & 1080p30), MPEG-1, MJPEG + AAC/MP3/PCM");
+            } else if arg.starts_with("http://") || arg.starts_with("https://") {
+                crate::video::start(arg);
             } else {
                 let (in_fat, cwd) = cwd_is_fat32();
                 if in_fat {

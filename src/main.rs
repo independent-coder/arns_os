@@ -1,5 +1,6 @@
 use std::fs::OpenOptions;
-use std::io::{Seek, SeekFrom, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::net::TcpListener;
 use std::path::Path;
 use std::process::Command;
 
@@ -133,9 +134,52 @@ fn ensure_fat32_image() {
     f.write_all(&cluster3).unwrap();
 }
 
+fn read_host_clipboard() -> Vec<u8> {
+    #[cfg(target_os = "windows")]
+    let out = Command::new("powershell")
+        .args(["-NoProfile", "-Command", "Get-Clipboard -Raw"])
+        .output();
+    #[cfg(target_os = "macos")]
+    let out = Command::new("pbpaste").output();
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+    let out = Command::new("xclip").args(["-o", "-selection", "clipboard"]).output();
+
+    let Ok(o) = out else {
+        return Vec::new();
+    };
+    let s = String::from_utf8_lossy(&o.stdout);
+    let trimmed = s.trim_end_matches(|c| c == '\r' || c == '\n');
+    let bytes = trimmed.as_bytes();
+    bytes[..bytes.len().min(4096)].to_vec()
+}
+
+/// Spawns a local host-to-guest clipboard bridge on `127.0.0.1:19847`
+/// (reachable from QEMU guest via `http://10.0.2.2:19847/clip` on Ctrl+Shift+V).
+fn spawn_clipboard_bridge() {
+    let Ok(listener) = TcpListener::bind("127.0.0.1:19847") else {
+        return;
+    };
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut s = stream;
+            let mut req_buf = [0u8; 512];
+            let _ = s.read(&mut req_buf);
+            let data = read_host_clipboard();
+            let hdr = format!(
+                "HTTP/1.0 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                data.len()
+            );
+            let _ = s.write_all(hdr.as_bytes());
+            let _ = s.write_all(&data);
+            let _ = s.flush();
+        }
+    });
+}
+
 fn main() {
     ensure_disk_image();
     ensure_fat32_image();
+    spawn_clipboard_bridge();
 
     let uefi_mode = std::env::args().any(|a| a == "--uefi");
     let xhci_hid = std::env::args().any(|a| a == "--xhci-hid");
