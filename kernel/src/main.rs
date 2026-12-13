@@ -23,7 +23,7 @@ mod user;
 mod vga_buffer;
 
 pub use apps::{
-    ai, arnsmpeg, breakout, browser, crunch, editor, exif, fire, fonted, gfx_demo, grapher, hex, htop, mandel, matrix, paint, piano, raster, raycast, sand,
+    ai, arnsmpeg, breakout, browser, crunch, editor, exif, explorer, fire, fonted, gfx_demo, grapher, hex, htop, mandel, matrix, paint, piano, player, raster, raycast, sand,
     seigneurie, sheet, snake, sortviz, video, viewer, wm,
 };
 pub use drivers::{ac97, ahci, ata, e1000, fb, hda, mouse, nvme, pci, rtc, rtl8125, rtl8168, sound, usb, xhci};
@@ -336,10 +336,16 @@ pub fn hlt_loop() -> ! {
             let sort_on = sortviz::is_active();
             let video_on = video::is_active();
             let seig_on = seigneurie::is_active();
+            let exp_on = explorer::is_active();
+            let player_on = player::is_active();
 
-            if matrix_on || fire_on || snake_on || piano_on || gfx_on || raycast_on || grapher_on || editor_on || sand_on || wm_on || mandel_on || breakout_on || paint_on || viewer_on || browser_on || raster_on || sheet_on || hex_on || htop_on || sort_on || video_on || seig_on {
+            if matrix_on || fire_on || snake_on || piano_on || gfx_on || raycast_on || grapher_on || editor_on || sand_on || wm_on || mandel_on || breakout_on || paint_on || viewer_on || browser_on || raster_on || sheet_on || hex_on || htop_on || sort_on || video_on || seig_on || exp_on || player_on {
                 was_active = true;
-                if matrix_on {
+                if player_on {
+                    player::update();
+                } else if exp_on {
+                    explorer::update();
+                } else if matrix_on {
                     matrix::update();
                 } else if fire_on {
                     fire::update();
@@ -388,6 +394,9 @@ pub fn hlt_loop() -> ! {
                 was_active = false;
                 if wm::take_return_to_wm() {
                     wm::resume();
+                    was_active = true;
+                } else if explorer::take_return_to_explorer() {
+                    explorer::resume();
                     was_active = true;
                 } else {
                     vga_buffer::redraw_all();
@@ -443,29 +452,44 @@ fn panic(info: &PanicInfo) -> ! {
     let pct = (used * 100) / total.max(1);
     let dt = rtc::read_datetime();
 
-    // Capture live x86_64 CPU control & stack registers at panic time
-    let (rsp, rbp, rflags): (u64, u64, u64);
+    // Capture live x86_64 CPU control, segment & stack registers at panic time
+    let (rsp, rbp, rflags, rip): (u64, u64, u64, u64);
+    let (cs, ss): (u16, u16);
     unsafe {
         core::arch::asm!(
             "mov {}, rsp",
             "mov {}, rbp",
             "pushfq; pop {}",
+            "lea {}, [rip]",
+            "mov {:x}, cs",
+            "mov {:x}, ss",
             out(reg) rsp,
             out(reg) rbp,
             out(reg) rflags,
+            out(reg) rip,
+            out(reg) cs,
+            out(reg) ss,
             options(nomem, preserves_flags)
         );
     }
+    let cr0 = x86_64::registers::control::Cr0::read_raw();
     let cr2 = x86_64::registers::control::Cr2::read_raw();
     let (cr3_frame, _) = x86_64::registers::control::Cr3::read();
     let cr3 = cr3_frame.start_address().as_u64();
+    let cr4 = x86_64::registers::control::Cr4::read_raw();
 
     let active_app = if wm::is_active() {
         "ArnsWM 2.0"
+    } else if explorer::is_active() {
+        "ArnsExplorer HD"
+    } else if player::is_active() {
+        "ArnsPlayer HD"
+    } else if video::is_active() {
+        "ArnsVideo"
     } else if browser::is_active() {
         "ArnsWeb Browser"
     } else if viewer::is_active() {
-        "ArnsView HD"
+        "ArnsView 3.0"
     } else if paint::is_active() {
         "ArnsPaint HD"
     } else if editor::is_active() {
@@ -477,26 +501,74 @@ fn panic(info: &PanicInfo) -> ! {
     };
 
     let stats1 = alloc::format!(
-        "Uptime : {}s  |  RTC: {:04}-{:02}-{:02} {:02}:{:02}:{:02} UTC  |  Context: {}",
-        secs, dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second, active_app
+        "ArnsOS v{} | Uptime: {}s | RTC: {:04}-{:02}-{:02} {:02}:{:02}:{:02} UTC | Ctx: {}",
+        env!("CARGO_PKG_VERSION"), secs, dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second, active_app
     );
     let stats2 = alloc::format!(
-        "Heap   : {} / {} KiB ({}% used, {} KiB free)  |  Display: {}x{} 32bpp",
-        used / 1024,
-        total / 1024,
-        pct,
-        free / 1024,
-        fb_w,
-        fb_h
+        "Heap   : {} / {} KiB ({}% used, {} KiB free) | Cores: {} | SIMD: {} | {}x{}",
+        used / 1024, total / 1024, pct, free / 1024,
+        smp::online_cpus(), ai::detect_simd_tier().name(), fb_w, fb_h
+    );
+    let stats3 = alloc::format!(
+        "IRQ/IO : kbd={} mouse={} ticks={} | Audio: {} | FS: {}",
+        interrupts::kbd_irqs(), interrupts::mouse_irqs(), interrupts::ticks(),
+        ac97::backend_name(), ramfs::backend_name()
     );
     let regs1 = alloc::format!(
-        "CPU    : RSP=0x{:016X}  RBP=0x{:016X}",
-        rsp, rbp
+        "CPU    : RIP=0x{:016X}  RSP=0x{:016X}  RBP=0x{:016X}",
+        rip, rsp, rbp
     );
     let regs2 = alloc::format!(
-        "CTRL   : CR2=0x{:016X}  CR3=0x{:016X}  RFLAGS=0x{:08X}",
-        cr2, cr3, rflags
+        "CTRL   : CR0=0x{:08X}  CR2=0x{:016X}  CR3=0x{:016X}  CR4=0x{:08X}",
+        cr0, cr2, cr3, cr4
     );
+    let regs3 = alloc::format!(
+        "FLAGS  : RFLAGS=0x{:016X}  CS=0x{:04X}  SS=0x{:04X}",
+        rflags, cs, ss
+    );
+
+    // Safe stack hex dump (3 rows of 16 bytes from RSP)
+    let mut stack_lines: [alloc::string::String; 3] = [
+        alloc::string::String::new(),
+        alloc::string::String::new(),
+        alloc::string::String::new(),
+    ];
+    for r in 0..3usize {
+        let addr = rsp.wrapping_add((r * 16) as u64);
+        let mut s = alloc::format!("STACK  0x{:016X}: ", addr);
+        for k in 0..16usize {
+            let b = unsafe { *((addr + k as u64) as *const u8) };
+            s.push_str(&alloc::format!("{:02X} ", b));
+        }
+        stack_lines[r] = s;
+    }
+
+    // Best-effort RBP frame-pointer backtrace (up to 4 return addresses)
+    let mut bt_line = alloc::string::String::from("TRACE  : ");
+    let mut cur_rbp = rbp;
+    let mut frames_found = 0usize;
+    for depth in 0..4usize {
+        if cur_rbp == 0 || (cur_rbp & 7) != 0 || cur_rbp < 0x1000 || cur_rbp.abs_diff(rsp) > 0x20000 {
+            break;
+        }
+        let next_rbp = unsafe { *(cur_rbp as *const u64) };
+        let ret_rip = unsafe { *((cur_rbp + 8) as *const u64) };
+        if ret_rip < 0x1000 {
+            break;
+        }
+        if depth > 0 {
+            bt_line.push_str(" -> ");
+        }
+        bt_line.push_str(&alloc::format!("#{}:0x{:X}", depth, ret_rip));
+        frames_found += 1;
+        if next_rbp <= cur_rbp {
+            break;
+        }
+        cur_rbp = next_rbp;
+    }
+    if frames_found == 0 {
+        bt_line.push_str("(frame pointers omitted in release LTO)");
+    }
 
     let mut t: u32 = 0;
     let mut rng: u64 = 0xDEAD_BEEF_CAFE_BABE;
@@ -576,10 +648,19 @@ fn panic(info: &PanicInfo) -> ! {
                 row += 1;
             }
 
-            f.draw_str_8x8(box_x, box_y + box_h + 20, &stats1, 160, 240, 255, 1);
-            f.draw_str_8x8(box_x, box_y + box_h + 40, &stats2, 130, 255, 180, 1);
-            f.draw_str_8x8(box_x, box_y + box_h + 68, &regs1, 255, 195, 110, 1);
-            f.draw_str_8x8(box_x, box_y + box_h + 88, &regs2, 255, 195, 110, 1);
+            f.draw_str_8x8(box_x, box_y + box_h + 16, &stats1, 160, 240, 255, 1);
+            f.draw_str_8x8(box_x, box_y + box_h + 34, &stats2, 130, 255, 180, 1);
+            f.draw_str_8x8(box_x, box_y + box_h + 52, &stats3, 185, 200, 245, 1);
+            f.draw_str_8x8(box_x, box_y + box_h + 76, &regs1, 255, 195, 110, 1);
+            f.draw_str_8x8(box_x, box_y + box_h + 94, &regs2, 255, 195, 110, 1);
+            f.draw_str_8x8(box_x, box_y + box_h + 112, &regs3, 255, 195, 110, 1);
+            f.draw_str_8x8(box_x, box_y + box_h + 136, &bt_line, 240, 150, 255, 1);
+            for r in 0..3usize {
+                let sy = box_y + box_h + 158 + r * 16;
+                if sy + 18 < oy + ch.saturating_sub(36) {
+                    f.draw_str_8x8(box_x, sy, &stack_lines[r], 150, 175, 210, 1);
+                }
+            }
             f.draw_str_8x8(
                 box_x,
                 oy + ch.saturating_sub(32),

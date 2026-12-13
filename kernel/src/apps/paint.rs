@@ -517,6 +517,12 @@ pub fn handle_key(key: DecodedKey) {
     let mut s = STATE.lock();
     match key {
         DecodedKey::Unicode('\x1b' | 'q' | 'Q') | DecodedKey::RawKey(KeyCode::Escape) => {
+            s.pixels.clear();
+            s.pixels.shrink_to_fit();
+            s.undo_stack.clear();
+            s.undo_stack.shrink_to_fit();
+            s.redo_stack.clear();
+            s.redo_stack.shrink_to_fit();
             ACTIVE.store(false, Ordering::Relaxed);
         }
         DecodedKey::Unicode('b' | 'B') => { s.tool = Tool::Brush; s.dirty = true; }

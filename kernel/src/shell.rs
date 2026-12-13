@@ -36,7 +36,7 @@ pub fn fmt_size(bytes: u64) -> String {
 
 const COMMANDS: &[&str] = &[
     "aaz", "about", "ai", "append", "arnsmpeg", "audio", "beep", "bench", "bg", "breakout", "browse", "calc", "cat", "cd", "clear", "color", "cpuid", "crunch", "curl",
-    "date", "df", "dhcp", "echo", "edit", "env", "excel", "fat32", "fetch", "ffmpeg", "fire", "font", "fps", "ftpd", "getexif", "gfx", "graph", "grep", "help", "hex", "hexdump", "history", "htop", "httpd", "httpget", "keymap", "kill", "locale", "ls", "lsblk", "lspci", "lsusb", "mandel",
+    "date", "df", "dhcp", "echo", "edit", "env", "excel", "explorer", "fat32", "fetch", "ffmpeg", "files", "fire", "fm", "font", "fps", "ftpd", "getexif", "gfx", "graph", "grep", "head", "help", "hex", "hexdump", "history", "htop", "httpd", "httpget", "keymap", "kill", "locale", "ls", "lsblk", "lspci", "lsusb", "mandel",
     "matrix", "mem", "mkdir", "mkfile", "mute", "mv", "net", "nslookup", "ntfs", "paint", "panic", "piano", "ping", "play", "ps", "pwd", "raster", "raycast", "reboot", "ren", "rename", "res", "rm", "rmdir", "run", "sand", "scale", "seigneurie", "service", "set", "snake", "sort", "sortviz", "sound", "spawn",
     "speedtest", "splash", "ss", "sshd", "sync", "table", "time", "top", "torrent", "touch", "unset", "unzip", "uptime", "video", "view", "wm", "write", "zip",
     "screenshot", "sheet",
@@ -327,6 +327,8 @@ pub fn handle_key(key: DecodedKey) {
                 && !crate::sortviz::is_active()
                 && !crate::video::is_active()
                 && !crate::seigneurie::is_active()
+                && !crate::explorer::is_active()
+                && !crate::player::is_active()
             {
                 print_prompt();
             }
@@ -698,7 +700,301 @@ fn parse_quoted_args(s: &str) -> Vec<String> {
     out
 }
 
+/// Split a shell line on unquoted `;` or `&&`, returning `(segment, require_prev_ok)`.
+fn split_chained_commands(line: &str) -> Vec<(String, bool)> {
+    let mut out = Vec::new();
+    let b = line.as_bytes();
+    let mut i = 0usize;
+    let mut start = 0usize;
+    let mut in_sq = false;
+    let mut in_dq = false;
+    let mut next_req_ok = false;
+
+    while i < b.len() {
+        let ch = b[i];
+        if ch == b'\'' && !in_dq {
+            in_sq = !in_sq;
+            i += 1;
+        } else if ch == b'"' && !in_sq {
+            in_dq = !in_dq;
+            i += 1;
+        } else if !in_sq && !in_dq && ch == b';' {
+            let seg = line[start..i].trim();
+            if !seg.is_empty() {
+                out.push((seg.to_string(), next_req_ok));
+            }
+            next_req_ok = false;
+            i += 1;
+            start = i;
+        } else if !in_sq && !in_dq && ch == b'&' && i + 1 < b.len() && b[i + 1] == b'&' {
+            let seg = line[start..i].trim();
+            if !seg.is_empty() {
+                out.push((seg.to_string(), next_req_ok));
+            }
+            next_req_ok = true;
+            i += 2;
+            start = i;
+        } else {
+            i += 1;
+        }
+    }
+    let tail = line[start..].trim();
+    if !tail.is_empty() {
+        out.push((tail.to_string(), next_req_ok));
+    }
+    out
+}
+
+/// Split a single chained segment on unquoted `|`, returning pipeline stages.
+fn split_pipeline(line: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let b = line.as_bytes();
+    let mut i = 0usize;
+    let mut start = 0usize;
+    let mut in_sq = false;
+    let mut in_dq = false;
+
+    while i < b.len() {
+        let ch = b[i];
+        if ch == b'\'' && !in_dq {
+            in_sq = !in_sq;
+        } else if ch == b'"' && !in_sq {
+            in_dq = !in_dq;
+        } else if !in_sq && !in_dq && ch == b'|' {
+            let seg = line[start..i].trim();
+            if !seg.is_empty() {
+                out.push(seg.to_string());
+            }
+            start = i + 1;
+        }
+        i += 1;
+    }
+    let tail = line[start..].trim();
+    if !tail.is_empty() {
+        out.push(tail.to_string());
+    }
+    out
+}
+
+/// Parse trailing unquoted `>` (overwrite) or `>>` (append) redirection from a command stage.
+/// Returns `(command_without_redirect, Option<(target_path, append)>)`.
+fn split_redirect(stage: &str) -> (&str, Option<(&str, bool)>) {
+    let b = stage.as_bytes();
+    let mut in_sq = false;
+    let mut in_dq = false;
+    let mut i = 0usize;
+    while i < b.len() {
+        let ch = b[i];
+        if ch == b'\'' && !in_dq {
+            in_sq = !in_sq;
+        } else if ch == b'"' && !in_sq {
+            in_dq = !in_dq;
+        } else if !in_sq && !in_dq && ch == b'>' {
+            let append = i + 1 < b.len() && b[i + 1] == b'>';
+            let target_start = if append { i + 2 } else { i + 1 };
+            let target = stage[target_start..].trim().trim_matches('"');
+            let left = stage[..i].trim();
+            if !left.is_empty() && !target.is_empty() {
+                return (left, Some((target, append)));
+            }
+            break;
+        }
+        i += 1;
+    }
+    (stage, None)
+}
+
+fn write_redirect_output(target: &str, data: &str, append: bool) {
+    let (in_fat, fat_cwd) = cwd_is_fat32();
+    if let Some(sub) = target.strip_prefix("/fat/") {
+        let p = resolve_fat_path("/", sub);
+        let mut final_bytes = if append {
+            crate::fat32::read_file(&p).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        final_bytes.extend_from_slice(data.as_bytes());
+        if let Err(e) = crate::fat32::write_file(&p, &final_bytes) {
+            println!("redirect error: {}", e);
+        }
+    } else if in_fat {
+        let p = resolve_fat_path(&fat_cwd, target);
+        let mut final_bytes = if append {
+            crate::fat32::read_file(&p).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        final_bytes.extend_from_slice(data.as_bytes());
+        if let Err(e) = crate::fat32::write_file(&p, &final_bytes) {
+            println!("redirect error: {}", e);
+        }
+    } else {
+        let path = resolve_arns_path(target);
+        if append {
+            let mut existing = crate::ramfs::read(&path).unwrap_or_default();
+            existing.extend_from_slice(data.as_bytes());
+            crate::ramfs::write(&path, &existing);
+        } else {
+            crate::ramfs::write(&path, data.as_bytes());
+        }
+    }
+}
+
+fn run_pipe_filter(cmd: &str, arg: &str, stdin: &str) -> bool {
+    match cmd {
+        "grep" => {
+            let pat = arg.trim().trim_matches('"');
+            if pat.is_empty() {
+                println!("Usage: <cmd> | grep <pattern>");
+                return true;
+            }
+            let pat_low = pat.to_ascii_lowercase();
+            let is_re = pat.len() >= 2 && pat.starts_with('/') && pat.ends_with('/');
+            for line in stdin.lines() {
+                let matched = if is_re {
+                    match_pattern(pat, line)
+                } else {
+                    line.to_ascii_lowercase().contains(&pat_low)
+                };
+                if matched {
+                    println!("{}", line);
+                }
+            }
+            true
+        }
+        "head" => {
+            let n = arg.trim().trim_start_matches("-n").trim().parse::<usize>().unwrap_or(10);
+            for line in stdin.lines().take(n) {
+                println!("{}", line);
+            }
+            true
+        }
+        "tail" => {
+            let n = arg.trim().trim_start_matches("-n").trim().parse::<usize>().unwrap_or(10);
+            let lines: Vec<&str> = stdin.lines().collect();
+            let start = lines.len().saturating_sub(n);
+            for line in &lines[start..] {
+                println!("{}", line);
+            }
+            true
+        }
+        "wc" => {
+            let lines = stdin.lines().count();
+            let words = stdin.split_whitespace().count();
+            let bytes = stdin.len();
+            if arg.trim() == "-l" {
+                println!("{}", lines);
+            } else {
+                println!("  {} lines  {} words  {} bytes", lines, words, bytes);
+            }
+            true
+        }
+        "sort" => {
+            let mut lines: Vec<&str> = stdin.lines().collect();
+            if arg.trim() == "-r" {
+                lines.sort_by(|a, b| b.cmp(a));
+            } else {
+                lines.sort();
+            }
+            for line in lines {
+                println!("{}", line);
+            }
+            true
+        }
+        "cat" => {
+            print!("{}", stdin);
+            true
+        }
+        "tee" => {
+            let target = arg.trim().trim_matches('"');
+            if !target.is_empty() {
+                write_redirect_output(target, stdin, false);
+            }
+            print!("{}", stdin);
+            true
+        }
+        _ => false,
+    }
+}
+
+fn execute_pipeline(segment: &str) -> bool {
+    let stages = split_pipeline(segment);
+    if stages.is_empty() {
+        return true;
+    }
+
+    let mut pipe_data: Option<String> = None;
+    let last_idx = stages.len() - 1;
+    let mut ok = true;
+
+    for (idx, raw_stage) in stages.iter().enumerate() {
+        let is_last = idx == last_idx;
+        let (stage_cmd, redir) = if is_last {
+            split_redirect(raw_stage)
+        } else {
+            (raw_stage.as_str(), None)
+        };
+
+        let need_capture = !is_last || redir.is_some();
+        if need_capture {
+            vga_buffer::start_capture();
+        }
+
+        let (cmd, arg) = match stage_cmd.split_once(' ') {
+            Some((c, a)) => (c, a.trim()),
+            None => (stage_cmd, ""),
+        };
+
+        if let Some(ref stdin_str) = pipe_data {
+            if !run_pipe_filter(cmd, arg, stdin_str) {
+                execute_single(stage_cmd);
+            }
+        } else {
+            execute_single(stage_cmd);
+        }
+
+        if need_capture {
+            let captured = vga_buffer::stop_capture();
+            if captured.starts_with("Unknown command:") || captured.starts_with("File not found:") {
+                ok = false;
+            }
+            if let Some((target, append)) = redir {
+                write_redirect_output(target, &captured, append);
+            } else {
+                pipe_data = Some(captured);
+            }
+        }
+    }
+    ok
+}
+
 fn execute(line: &str) {
+    let line = line.trim();
+    if line.is_empty() {
+        return;
+    }
+    // Check for chained commands (`;` / `&&`) or pipes/redirections (`|` / `>` / `>>`)
+    let chains = split_chained_commands(line);
+    if chains.len() > 1 {
+        let mut prev_ok = true;
+        for (seg, req_ok) in chains {
+            if req_ok && !prev_ok {
+                break;
+            }
+            prev_ok = execute_pipeline(&seg);
+        }
+        return;
+    }
+    let stages = split_pipeline(line);
+    let (_, has_redir) = split_redirect(line);
+    if stages.len() > 1 || has_redir.is_some() {
+        let _ = execute_pipeline(line);
+        return;
+    }
+    execute_single(line);
+}
+
+fn execute_single(line: &str) {
     let line = line.trim();
     // Background thread execution: `<cmd> &` or `bg <cmd>`
     let bg_cmd: Option<&str> = if let Some(rest) = line.strip_suffix(" &") {
@@ -840,8 +1136,11 @@ fn execute(line: &str) {
                         ("wm", "ArnsWM 2.0 native HD desktop environment"),
                         ("sheet / excel", "ArnsSheet HD spreadsheet (formulas + CSV)"),
                         ("sort [image]", "ArnsSortViz HD numbers & image sorting visualizer"),
-                        ("video <file.avi>", "ArnsVideo HD MJPEG + 16-bit stereo audio player"),
-                        ("view [-f] <file>", "ArnsView 2.0 HD image viewer (drag/zoom/rot)"),
+                        ("video <file>", "ArnsVideo HD (4K/1080p30 H.264, MPEG-1, MJPEG + AAC/MP3/PCM)"),
+                        ("view [file|dir]", "ArnsView 3.0 HD photo studio, gallery, filters & histogram"),
+                        ("explorer / fm", "ArnsExplorer HD dual-pane file manager (ArnsFS/FAT32/NTFS)"),
+                        ("play [file|stop]", "ArnsPlayer HD 2.0 audio player & real-time visualizer"),
+                        ("ss / screenshot", "Super-HD PNG/BMP/IAZ screenshot (F12 / PrintScreen)"),
                         ("paint [file]", "ArnsPaint HD pixel-art (.iaz & .bmp)"),
                         ("browse [url]", "ArnsWeb HD HTML/HTTPS browser"),
                         ("raster", "ArnsRasterPlayground GDI BitBlt/PatBlt 60 FPS"),
@@ -1210,6 +1509,10 @@ fn execute(line: &str) {
         "wm" => {
             crate::wm::start();
         }
+        "explorer" | "files" | "fm" => {
+            let cwd = SHELL.lock().arns_cwd.clone();
+            crate::explorer::start(&cwd);
+        }
         "view" => {
             let mut no_limit = false;
             let mut target = arg.trim();
@@ -1268,7 +1571,7 @@ fn execute(line: &str) {
         }
         "video" | "playvid" => {
             if arg.is_empty() {
-                println!("Usage: video <file.avi | file.mjpg>  (MJPEG video + PCM 16-bit stereo audio)");
+                println!("Usage: video <file.mp4 | .mov | .m4v | .avi | .mpg>  (H.264/AVC 4K & 1080p30, MPEG-1, MJPEG + AAC/MP3/PCM audio)");
             } else {
                 let (in_fat, cwd) = cwd_is_fat32();
                 if in_fat {
@@ -2417,50 +2720,39 @@ fn execute(line: &str) {
             }
         }
         "play" => {
-            if arg.is_empty() {
-                println!("Usage: play <file.wav | file.mp3 | stop>");
-            } else if arg == "stop" {
+            let trimmed = arg.trim();
+            if trimmed == "stop" {
                 crate::ac97::stop();
+                crate::player::close_silent();
                 println!("Audio playback stopped.");
-            } else {
+            } else if trimmed.is_empty() && crate::player::has_bg_session() && crate::ac97::now_playing().is_some() {
+                let _ = crate::player::resume_bg();
+            } else if let Some(bg_file) = trimmed.strip_prefix("-bg ").map(|s| s.trim()) {
                 let (in_fat, cwd) = cwd_is_fat32();
                 let data_opt = if in_fat {
-                    crate::fat32::read_file(&resolve_fat_path(&cwd, arg)).ok()
+                    crate::fat32::read_file(&resolve_fat_path(&cwd, bg_file)).ok()
                 } else {
-                    crate::ramfs::read(&resolve_arns_path(arg))
+                    crate::ramfs::read(&resolve_arns_path(bg_file))
                 };
                 if let Some(data) = data_opt {
-                    let res = if data.len() >= 14 && &data[0..4] == b"AAZ1" {
-                        crate::ac97::start_aaz_bg(arg, &data)
-                    } else if data.len() >= 4 && &data[0..4] == b"fLaC" {
-                        crate::ac97::start_flac_bg(arg, &data)
-                    } else if data.len() >= 16 && &data[0..4] == b"qoaf" {
-                        crate::ac97::start_qoa_bg(arg, &data)
-                    } else if data.len() >= 12 && &data[0..4] == b"FORM" && &data[8..12] == b"AIFF" {
-                        crate::ac97::start_aiff_bg(arg, &data)
-                    } else if data.len() >= 24 && &data[0..4] == b".snd" {
-                        crate::ac97::start_au_bg(arg, &data)
-                    } else if arg.to_ascii_lowercase().ends_with(".aac")
-                        || arg.to_ascii_lowercase().ends_with(".m4a")
-                        || rusty_aac::is_adts(&data)
-                        || (data.len() >= 12 && &data[4..8] == b"ftyp")
-                    {
-                        crate::video::start_aac_bg(arg, &data)
-                    } else if arg.to_ascii_lowercase().ends_with(".mp3")
-                        || (data.len() >= 3 && &data[0..3] == b"ID3")
-                        || (data.len() >= 2 && data[0] == 0xFF && (data[1] & 0xE0) == 0xE0)
-                    {
-                        crate::ac97::start_mp3_bg(arg, data)
-                    } else {
-                        crate::ac97::start_wav_bg(arg, &data)
-                    };
-                    if let Err(e) = res {
-                        vga_buffer::set_color(Color::LightRed, Color::Black);
-                        println!("Audio error: {}", e);
-                        vga_buffer::clear_color();
+                    match crate::player::play_audio_bytes_bg(bg_file, data) {
+                        Ok(codec) => println!("Playing '{}' ({}) in background (type 'play stop' to stop).", bg_file, codec),
+                        Err(e) => println!("Audio error: {}", e),
                     }
                 } else {
-                    println!("File not found: '{}'", arg);
+                    println!("File not found: '{}'", bg_file);
+                }
+            } else {
+                let (in_fat, cwd) = cwd_is_fat32();
+                if in_fat {
+                    let target = if trimmed.is_empty() { None } else { Some(trimmed) };
+                    crate::player::start_fat32(&cwd, target);
+                } else if trimmed.is_empty() {
+                    let acwd = SHELL.lock().arns_cwd.clone();
+                    crate::player::start_arns(&acwd);
+                } else {
+                    let p = resolve_arns_path(trimmed);
+                    crate::player::start_arns(&p);
                 }
             }
         }

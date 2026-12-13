@@ -661,6 +661,8 @@ pub fn handle_key(key: DecodedKey) {
                 state.render();
                 return;
             }
+            state.lines.clear();
+            state.lines.shrink_to_fit();
             drop(state);
             vga_buffer::clear_screen();
             ACTIVE.store(false, Ordering::Relaxed);

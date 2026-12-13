@@ -127,23 +127,23 @@ static AC97: Mutex<Option<AudioBackend>> = Mutex::new(None);
 impl Ac97Device {
     unsafe fn mixer_write(&self, reg: u16, val: u16) {
         let mut p = Port::<u16>::new(self.nambar + reg);
-        p.write(val);
+        unsafe { p.write(val); }
     }
 
     unsafe fn bm_read_u8(&self, reg: u16) -> u8 {
-        Port::<u8>::new(self.nabmbar + reg).read()
+        unsafe { Port::<u8>::new(self.nabmbar + reg).read() }
     }
 
     unsafe fn bm_write_u8(&self, reg: u16, val: u8) {
-        Port::<u8>::new(self.nabmbar + reg).write(val);
+        unsafe { Port::<u8>::new(self.nabmbar + reg).write(val); }
     }
 
     unsafe fn bm_write_u16(&self, reg: u16, val: u16) {
-        Port::<u16>::new(self.nabmbar + reg).write(val);
+        unsafe { Port::<u16>::new(self.nabmbar + reg).write(val); }
     }
 
     unsafe fn bm_write_u32(&self, reg: u16, val: u32) {
-        Port::<u32>::new(self.nabmbar + reg).write(val);
+        unsafe { Port::<u32>::new(self.nabmbar + reg).write(val); }
     }
 
     fn apply_volume(&mut self, pct: u8) {
@@ -296,7 +296,6 @@ pub fn play_stereo_48k(stereo_samples: &[i16]) {
     let mut offset = 0usize;
     let total = stereo_samples.len();
     let mut next_idx = 0usize;
-    let mut started = false;
 
     // Pre-fill initial ring buffers
     let prefill = BDL_ENTRIES.min((total + BUF_SAMPLES - 1) / BUF_SAMPLES).min(BDL_ENTRIES - 1);
@@ -314,7 +313,7 @@ pub fn play_stereo_48k(stereo_samples: &[i16]) {
 
     // Start DMA playback
     ac97.start_dma();
-    started = true;
+    let started = true;
 
     let mut aborted = false;
     while offset < total && !aborted {
@@ -681,13 +680,93 @@ struct BgPlayer {
 }
 
 static BG_PLAYER: Mutex<Option<BgPlayer>> = Mutex::new(None);
+static BG_PAUSED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+static VIS_SAMPLES: Mutex<[i16; 128]> = Mutex::new([0i16; 128]);
 
 pub fn now_playing() -> Option<String> {
     BG_PLAYER.lock().as_ref().map(|p| p.name.clone())
 }
 
+pub fn is_paused() -> bool {
+    BG_PAUSED.load(core::sync::atomic::Ordering::Relaxed)
+}
+
+pub fn toggle_pause() -> bool {
+    let next = !BG_PAUSED.load(core::sync::atomic::Ordering::Relaxed);
+    BG_PAUSED.store(next, core::sync::atomic::Ordering::Relaxed);
+    if let Some(ac97) = AC97.lock().as_mut() {
+        if next {
+            ac97.stop_dma();
+        } else if BG_PLAYER.lock().is_some() {
+            ac97.start_dma();
+        }
+    }
+    next
+}
+
+/// Returns `(current, total)` playback progress + `is_pcm_48k` (true = stereo 48kHz samples, false = MP3 bytes).
+pub fn playback_progress() -> Option<(usize, usize, bool)> {
+    let guard = BG_PLAYER.lock();
+    let p = guard.as_ref()?;
+    match &p.track {
+        BgTrack::Pcm { samples, offset } => Some((*offset, samples.len().max(1), true)),
+        BgTrack::Mp3 { data, pos, .. } => Some((*pos, data.len().max(1), false)),
+        BgTrack::Synth { .. } => None,
+    }
+}
+
+pub fn seek_ratio(num: usize, den: usize) {
+    if den == 0 {
+        return;
+    }
+    let mut guard = BG_PLAYER.lock();
+    let Some(p) = guard.as_mut() else { return; };
+    match &mut p.track {
+        BgTrack::Pcm { samples, offset } => {
+            let target = ((samples.len() as u64 * num as u64) / den as u64) as usize;
+            *offset = (target & !1).min(samples.len());
+        }
+        BgTrack::Mp3 { data, pos, pending, .. } => {
+            let target = ((data.len() as u64 * num as u64) / den as u64) as usize;
+            *pos = target.min(data.len());
+            pending.clear();
+        }
+        BgTrack::Synth { .. } => {}
+    }
+}
+
+pub fn copy_visualizer_samples(out: &mut [i16; 128]) {
+    if is_paused() || BG_PLAYER.lock().is_none() {
+        out.fill(0);
+        return;
+    }
+    if let Some(v) = VIS_SAMPLES.try_lock() {
+        *out = *v;
+    }
+}
+
+fn tap_vis_from_stereo(buf: &[i16]) {
+    if let Some(mut v) = VIS_SAMPLES.try_lock() {
+        let frames = buf.len() / 2;
+        if frames == 0 {
+            return;
+        }
+        let step = (frames / 128).max(1);
+        for i in 0..128 {
+            let f = (i * step).min(frames - 1);
+            let l = buf[f * 2] as i32;
+            let r = buf[f * 2 + 1] as i32;
+            v[i] = ((l + r) >> 1) as i16;
+        }
+    }
+}
+
 pub fn stop() {
+    BG_PAUSED.store(false, core::sync::atomic::Ordering::Relaxed);
     *BG_PLAYER.lock() = None;
+    if let Some(mut v) = VIS_SAMPLES.try_lock() {
+        v.fill(0);
+    }
     if let Some(ac97) = AC97.lock().as_mut() {
         for i in 0..BDL_ENTRIES {
             ac97.buf_slice_mut(i).fill(0);
@@ -1308,6 +1387,9 @@ pub fn start_synth_note(freq: u32, waveform: u8) {
 
 /// Non-blocking 60 Hz background feeder called from `hlt_loop()`.
 pub fn poll() {
+    if BG_PAUSED.load(core::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
     let Some(mut p_guard) = BG_PLAYER.try_lock() else {
         return;
     };
@@ -1347,6 +1429,7 @@ pub fn poll() {
                 if count < BUF_SAMPLES {
                     dst[count..].fill(0);
                 }
+                tap_vis_from_stereo(dst);
                 ac97.commit_buffer(player.next_idx);
                 *offset += count;
                 player.next_idx = (player.next_idx + 1) % BDL_ENTRIES;
@@ -1417,6 +1500,7 @@ pub fn poll() {
                 if count < BUF_SAMPLES {
                     dst[count..].fill(0);
                 }
+                tap_vis_from_stereo(dst);
                 ac97.commit_buffer(player.next_idx);
                 pending.drain(..count);
                 player.next_idx = (player.next_idx + 1) % BDL_ENTRIES;

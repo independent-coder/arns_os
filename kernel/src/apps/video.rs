@@ -1821,31 +1821,127 @@ fn decode_jpeg_frame(slice: &[u8]) -> Option<(usize, usize, Vec<u8>)> {
 }
 
 pub fn start(path: &str) {
-    start_internal(path, None);
+    start_internal(path, None, false);
+}
+
+pub fn start_from_gui(path: &str) {
+    start_internal(path, None, true);
 }
 
 pub fn start_in_fat32(display_name: &str, fat_path: &str) {
-    start_internal(display_name, Some(fat_path));
+    start_internal(display_name, Some(fat_path), false);
 }
 
-fn start_internal(display_name: &str, fat_path: Option<&str>) {
+fn draw_loading_overlay(filename: &str, stage: &str, pct: usize, detail: &str) {
+    fb::with_fb(|f| {
+        let fw = f.width();
+        let fh = f.height();
+        let cw = 500usize.min(fw.saturating_sub(32));
+        let ch = 148usize;
+        let cx = (fw.saturating_sub(cw)) / 2;
+        let cy = (fh.saturating_sub(ch)) / 2;
+
+        f.fill_rect(cx + 6, cy + 6, cw, ch, 6, 8, 12);
+        f.fill_rect(cx, cy, cw, ch, 18, 22, 34);
+        f.draw_rect_outline(cx, cy, cw, ch, 88, 166, 255);
+        f.fill_rect(cx + 1, cy + 1, cw.saturating_sub(2), 28, 26, 33, 48);
+        f.draw_str_8x8(cx + 14, cy + 11, "ArnsVideo | Loading Media (not frozen!)", 125, 207, 255, 1);
+
+        let max_c = cw.saturating_sub(28) / 8;
+        let f_line = alloc::format!("File  : {}", filename);
+        let f_trim = if f_line.len() > max_c { &f_line[..max_c] } else { f_line.as_str() };
+        f.draw_str_8x8(cx + 14, cy + 44, f_trim, 230, 236, 250, 1);
+
+        let s_trim = if stage.len() > max_c { &stage[..max_c] } else { stage };
+        f.draw_str_8x8(cx + 14, cy + 64, s_trim, 158, 206, 106, 1);
+
+        let bx = cx + 14;
+        let by = cy + 88;
+        let bw = cw.saturating_sub(28);
+        let bh = 16usize;
+        f.fill_rect(bx, by, bw, bh, 12, 15, 24);
+        f.draw_rect_outline(bx, by, bw, bh, 56, 68, 96);
+        let fill_w = (bw.saturating_sub(4) * pct.min(100)) / 100;
+        if fill_w > 0 {
+            f.fill_rect(bx + 2, by + 2, fill_w, bh - 4, 88, 166, 255);
+        }
+
+        let d_trim = if detail.len() > max_c { &detail[..max_c] } else { detail };
+        f.draw_str_8x8(cx + 14, cy + 116, d_trim, 148, 160, 188, 1);
+    });
+}
+
+fn start_internal(display_name: &str, fat_path: Option<&str>, from_gui: bool) {
+    // Always release any previous video & audio buffers BEFORE allocating a new one!
+    ac97::stop();
+    ACTIVE.store(false, Ordering::Relaxed);
+    *STATE.lock() = None;
+
+    if from_gui {
+        draw_loading_overlay(
+            display_name,
+            "[1/3] Reading video stream from storage (AHCI DMA)...",
+            22,
+            "Large 1080p/4K files may take a few seconds to buffer into RAM.",
+        );
+    } else {
+        crate::vga_buffer::set_color(crate::vga_buffer::Color::LightCyan, crate::vga_buffer::Color::Black);
+        crate::println!("ArnsVideo: Loading '{}' — reading disk & indexing tracks, please wait...", display_name);
+        crate::vga_buffer::clear_color();
+    }
+
     let data_opt = if let Some(fp) = fat_path {
         fat32::read_file(fp).ok()
     } else {
         ramfs::read(display_name)
     };
     let Some(raw) = data_opt else {
-        crate::println!("File not found: '{}'", display_name);
+        if !from_gui {
+            let (_, free, _) = crate::allocator::stats();
+            crate::println!(
+                "ArnsVideo: Cannot load '{}' (not found or not enough free RAM — {} MiB free).",
+                display_name,
+                free / (1024 * 1024)
+            );
+        }
         return;
     };
+
+    let sz_str = crate::shell::fmt_size(raw.len() as u64);
+    if from_gui {
+        draw_loading_overlay(
+            display_name,
+            &alloc::format!("[2/3] Parsing container & indexing frames ({})...", sz_str),
+            68,
+            "Demuxing MP4/AVI/MPG video & audio tracks...",
+        );
+    } else {
+        crate::println!("ArnsVideo: Buffered {} — parsing container & indexing tracks...", sz_str);
+    }
 
     let parsed = match parse_video(&raw) {
         Ok(p) => p,
         Err(e) => {
-            crate::println!("ArnsVideo error: {}", e);
+            if !from_gui {
+                crate::println!("ArnsVideo error: {}", e);
+            }
             return;
         }
     };
+
+    if from_gui {
+        draw_loading_overlay(
+            display_name,
+            &alloc::format!(
+                "[3/3] Ready: {}x{} ({} frames) — initializing decoder...",
+                parsed.width,
+                parsed.height,
+                parsed.frames.len()
+            ),
+            95,
+            "Launching hardware-accelerated playback...",
+        );
+    }
 
     let is_mpeg1 = parsed.codec == VideoCodec::Mpeg1;
     let is_h264 = parsed.codec == VideoCodec::H264;

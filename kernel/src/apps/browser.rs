@@ -1033,7 +1033,13 @@ pub fn update() {
         }
     }
 
+    if !is_active() {
+        *STATE.lock() = None;
+        return;
+    }
+
     if let Some((lbl, raw)) = full_img {
+        *STATE.lock() = None;
         ACTIVE.store(false, Ordering::Relaxed);
         crate::viewer::start_from_bytes(&lbl, &raw);
     }
@@ -1083,7 +1089,10 @@ pub fn handle_key(key: DecodedKey) {
         | DecodedKey::Unicode('\x1b')
         | DecodedKey::Unicode('q')
         | DecodedKey::Unicode('Q') => {
+            drop(guard);
+            *STATE.lock() = None;
             ACTIVE.store(false, Ordering::Relaxed);
+            return;
         }
         DecodedKey::Unicode('l') | DecodedKey::Unicode('L') | DecodedKey::Unicode('/') => {
             st.editing_url = true;

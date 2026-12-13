@@ -808,7 +808,11 @@ pub fn read(name: &str) -> Option<Vec<u8>> {
     };
     let (offset, len) = disk_loc?;
     let backend = *BACKEND.lock();
-    let mut buf = vec![0u8; len];
+    let mut buf: Vec<u8> = Vec::new();
+    if buf.try_reserve_exact(len).is_err() {
+        return None;
+    }
+    buf.resize(len, 0);
     if read_range(backend, offset, &mut buf) {
         Some(buf)
     } else {

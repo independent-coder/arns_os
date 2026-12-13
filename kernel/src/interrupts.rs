@@ -919,6 +919,10 @@ pub fn process_keyboard_events() {
                     crate::video::handle_key(key);
                 } else if crate::seigneurie::is_active() {
                     crate::seigneurie::handle_key(key);
+                } else if crate::explorer::is_active() {
+                    crate::explorer::handle_key(key);
+                } else if crate::player::is_active() {
+                    crate::player::handle_key(key);
                 } else {
                     crate::shell::handle_key(key);
                 }
