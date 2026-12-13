@@ -8,7 +8,7 @@
 /_/  |_/_/  /_/ /_/____/\____//____/
 ```
 
-# ArnsOS `v1.3.0`
+# ArnsOS `v1.4.0`
 
 **A freestanding 64-bit (`x86_64`) operating system written 100% in pure Rust (`#![no_std]`, 0% C)**  
 Booting natively on **QEMU (BIOS & UEFI OVMF)** and **real bare-metal PCs** — from a 2010 4 GB laptop to a 12-core UEFI desktop — in a **~7 MiB** image.
@@ -52,11 +52,11 @@ Booting natively on **QEMU (BIOS & UEFI OVMF)** and **real bare-metal PCs** — 
 | :--- | :--- |
 | **Core Kernel** | Higher-Half `x86_64` (`0xFFFFFFFF80000000`), hardware SSE2 target (`x86_64-arns_os.json`) + runtime **AVX / AVX2 / FMA3 / bare-metal AVX-512F** (`CR4.OSXSAVE`/`XCR0`), **True Multi-Core SMP** (ACPI MADT + LAPIC, **3.9× speedup** on 4 cores, **12-core bare-metal verified**), preemptive multi-threading, **Ring 3 Userspace + `syscall`/`sysret` + ELF64 loader** with fault isolation |
 | **Local AI (`ArnsAI`)** | **100% Pure-Rust `#![no_std]` GGUF v2/v3 LLM Inference Engine** (`ai <model.gguf>`): LLaMA / Qwen2 / Qwen2.5 / SmolLM2 / Mistral, **`Q4_0`, `Q8_0`, `Q4_K`, `Q5_K`, `Q6_K`, `F16`, `F32`**, 3-tier SIMD (**AVX-512F → AVX2+FMA3 → SSE2**) + SMP multi-core MatMul, auto **ChatML / Llama-3 / Zephyr** templates & multi-turn KV-Cache memory |
-| **Graphics & UI** | Native 32-bit HD linear framebuffer with **PAT Write-Combining**, live runtime resolution switching up to **4K (`res 720p\|1080p\|1440p\|4k`)**, **ArnsView 3.0** photo studio & gallery, **Super-HD PNG/BMP Screenshots (`F12` / `ss`)**, **ArnsWM 2.0** desktop, **ArnsFont Studio**, **ArnsTop (`htop`)** |
+| **Graphics & UI** | Native 32-bit HD linear framebuffer with **PAT Write-Combining**, live runtime resolution switching up to **4K (`res 720p\|1080p\|1440p\|4k`)**, **ArnsExplorer HD** dual-pane file manager, **ArnsPlayer HD 2.0** studio audio player, **ArnsView 3.0** photo studio & gallery, **Super-HD PNG/BMP Screenshots (`F12` / `ss`)**, **ArnsWM 2.0** desktop, **ArnsFont Studio**, **ArnsTop (`htop`)** |
 | **Storage & FS** | **5 GiB 64-bit Lazy ArnsFS 2.0** (0 MiB RAM at boot, zero-copy multi-GB transfers), **AHCI SATA 448 KiB DMA**, **PCIe NVMe** (read-only protected), **NTFS** (`/ntfs`, read-only protected + `-allow-write-access` toggle), **FAT32 R/W** (`/fat`, `/usb`), **USB 2.0 EHCI** & **USB 3.x xHCI + HID Keyboard/Mouse** |
 | **Networking** | Intel **e1000**, Realtek **RTL8125/8126 2.5GbE/5GbE**, Realtek **RTL8168/8111**, full custom TCP/UDP/IPv4/ARP/ICMP/DHCP/DNS stack, **TLS 1.3 (`AES-128-GCM-SHA256`)**, **HTTP/FTP/SSH-2 servers**, **ArnsWeb** browser, **ArnsTorrent** BitTorrent client (`2.4+ MiB/s`, SHA-1 verified) |
 | **Media & Codecs** | **4K UHD / 1080p30 H.264/AVC** (`rusty_h264` + `#![no_std]` SSE2/SSE4.1/AVX2 SIMD), **AAC-LC/HE-AAC** (`rusty_aac` `#![no_std]`), **MP3**, **FLAC**, **QOA**, **WebP**, **PNG/JPEG/GIF/QOI**, **ArnsMPEG** universal transcoder, **Intel HDA + AC'97** 16-bit 48 kHz stereo DMA |
-| **Shell & Input** | Unified **LineEditor** (arrows, `Ctrl+←/→` word jump, blue selection `Shift+←/→` / `Ctrl+A`, OS clipboard `Ctrl+C/X/V`, 64-step Undo/Redo `Ctrl+Z/Y`), live **Keyboard Locales (`keymap us\|ca\|fr`)**, **ArnsScript 2.0**, **ArnsEdit 2.0**, **ArnsHex**, **ArnsSheet**, **`arns_std`** Ring 3 Rust SDK |
+| **Shell & Input** | Unified **LineEditor** (arrows, `Ctrl+←/→` word jump, blue selection `Shift+←/→` / `Ctrl+A`, OS clipboard `Ctrl+C/X/V`, 64-step Undo/Redo `Ctrl+Z/Y`), **UNIX Pipelines & Redirections** (`\|`, `;`, `&&`, `>`, `>>`, `grep`, `head`, `tail`, `wc`, `tee`), live **Keyboard Locales (`keymap us\|ca\|fr`)**, **ArnsScript 2.0**, **ArnsEdit 2.0**, **ArnsHex**, **ArnsSheet**, **`arns_std`** Ring 3 Rust SDK |
 
 ---
 
@@ -97,7 +97,7 @@ Booting natively on **QEMU (BIOS & UEFI OVMF)** and **real bare-metal PCs** — 
   - **PCIe NVMe** (`nvme.rs`): native 512B & 4KiB LBA support with **hardware Read-Only protection by default** (`-allow-write-access` toggle).
   - **USB 3.x xHCI + Native USB HID** (`xhci.rs`): `USBLEGSUP` handoff, 32/64B contexts, Scratchpad Buffer Array, USB Hub (`class 0x09`) downstream enumeration, and **Boot Protocol USB Keyboard (with software typematic repeat) & Mouse**.
   - **USB 2.0 EHCI Mass Storage** (`usb.rs`): BOT + SCSI 4 KiB bursts, hot-rescan (`lsusb rescan`), bare-metal flash drive verified.
-- **Psychedelic Animated Kernel Panic BSOD** with glitch/plasma visuals, 5-note synth alarm, CPU/heap diagnostics, and `R` to reboot.
+- **Psychedelic Animated Kernel Panic BSOD** with glitch/plasma visuals, 5-note synth alarm, full CPU register dump (`RIP`, `RSP`, `RBP`, `CR0–CR4`, `RFLAGS`, `CS`/`SS`), SMP/SIMD/IRQ/Audio/FS stats, `RBP` stack backtrace, live stack hex dump, and `R` to reboot.
 
 ### Networking & Protocols (100% Custom Pure-Rust Stack)
 - **Drivers**: Intel **e1000** (`8086:100e`), Realtek **RTL8125/8126 2.5GbE/5GbE** (`10ec:8125`), Realtek **RTL8168/8111** (`10ec:8168`).
@@ -115,9 +115,12 @@ Booting natively on **QEMU (BIOS & UEFI OVMF)** and **real bare-metal PCs** — 
   - *Video*: **H.264/AVC encoding**, audio extraction (`-vn`), frame thumbnails (`-ss`), AVI trim/remux.
   - *Archives*: **ZIP, RAR4 & RAR5 extract, Bzip2, Zstd, XZ/LZMA, Brotli, LZ4, Snappy, GZIP, TAR, ArnsZip**.
 - **ArnsScript 2.0** (`run`, `arns` REPL): interpreted language with lists, functions, 40+ OS/file/shell builtins, and a **60 FPS HD 2D Game API** (`bounce.as`) — see [ARNSSCRIPT.md](ARNSSCRIPT.md).
+- **UNIX Shell Pipelines, Chaining & Redirections** (`shell.rs`): quote-aware command chaining (`;`, `&&`), multi-stage pipelines (`|`), file redirections (`>`, `>>`), and built-in pipe filters (`grep`, `head`, `tail`, `wc`, `sort`, `cat`, `tee`).
 - **ArnsEdit 2.0 (`edit`)**, **ArnsHex (`hex`)**, **ArnsSheet (`sheet`)**, **ArnsExif (`getexif`)** (streaming anti-OOM metadata inspector for MP4/H.264/AAC/EXIF/PNG/WebP/FLAC/archives), and **HD Console** (`scale 1|1.5|2`, 512-line scrollback, `fetch`, `help`).
 
 ### Desktop, Multimedia & Games (All Native HD 32-bit)
+- **`explorer` / `files` / `fm` (`ArnsExplorer HD`)**: dual-pane HD file manager across **ArnsFS, FAT32 & NTFS** with live Preview Bar (cached image thumbnails, text snippets, **MP3 ID3v1/ID3v2 + FLAC Vorbis/STREAMINFO + WAV/AAZ1** music metadata, binary hex), mouse drag-and-drop copy between panes, and seamless `Esc` return from `view`/`video`/`play`/`edit`/`hex`.
+- **`play` (`ArnsPlayer HD 2.0`)**: studio HD audio player (**FLAC, MP3, AAC, WAV, QOA, AIFF, AU, AAZ1**) with 4 live visualizers (*Studio Hybrid* w/ peak-hold caps, *Oscilloscope*, *Mirror Pulse*, *LED VU Meter*), spinning vinyl + ID3/Vorbis/WAV metadata card, Shuffle & 3-state Repeat, draggable Seek & Volume sliders, Mute (`M`), and **Background Minimize (`B`)** (type `play` in shell to resume the UI).
 - **`wm` (`ArnsWM 2.0`)**: native HD desktop with 6 resizable/minimizable/maximizable windows, bottom Dock, and live status bar.
 - **`video` (`ArnsVideo`)**: **1080p30 & 4K UHD (`3840×2160 @ 30fps`)** H.264/AVC player (`rusty_h264` + `#![no_std]` SSE2/SSE4.1/AVX2 SIMD `rusty_h264-accel`, ~7.1 ms/frame @ 1080p30, 0 dropped, B-frame POC reordering, SMP-parallel YUV420→`u32` blit) inside MP4/MOV/M4V/AVI/MPG with synchronized **AAC / MP3 / PCM** stereo audio, mouse seek, fullscreen (`F`), and live info overlay (`I`).
 - **`font` / `fonted` (`ArnsFont Studio`)**: lock-free global OS bitmap font engine, 5 presets (`default`, `bold`, `cyber`, `retro`, `thin`), `.afnt` + Linux **PSF1/PSF2** loader, and interactive HD mouse/keyboard 8×8 pixel font editor.
@@ -179,9 +182,9 @@ Flash to a USB drive using **Rufus** (*DD Image* mode) or **balenaEtcher**, then
 | :--- | :--- |
 | **System & Net** | `about`, `fetch`, `cpuid`, `lspci`, `lsblk`, `lsusb`, `service`, `keymap` / `locale`, `net`, `dhcp`, `ping`, `nslookup`, `curl`, `browse`, `torrent`, `httpd`, `ftpd`, `sshd`, `speedtest`, `bench`, `mem`, `uptime`, `date`, `time`, `audio`, `play`, `aaz`, `beep`, `mute`, `clear`, `panic`, `reboot` |
 | **AI & Local LLM** | `ai <model.gguf>`, `ai info <model.gguf>`, `llm` |
-| **Shell & Math** | `help [cat]`, `echo`, `table`, `set`, `unset`, `env`, `history`, `color`, `scale <1\|1.5\|2>`, `calc`, `crunch`, `graph` |
-| **Files & Scripts** | `cd`, `pwd`, `mkdir`, `ls`, `df`, `fat32`, `ntfs`, `grep`, `cat`, `touch`, `write`, `append`, `rm`, `mv`, `sync`, `arnsmpeg` / `ffmpeg`, `zip`, `unzip`, `getexif`, `hex`, `edit`, `run`, `arns`, `exec` / `./<app.elf>` |
-| **GFX & Desktop** | `wm`, `htop`, `video`, `sort`, `sheet`, `raster`, `paint`, `font` / `fonted`, `res`, `view`, `screenshot` / `ss` (`F12`), `mandel`, `matrix`, `fire`, `gfx`, `fps` |
+| **Shell & Math** | `help [cat]`, `echo`, `table`, `set`, `unset`, `env`, `history`, `color`, `scale <1\|1.5\|2>`, `head`, `tail`, `wc`, `tee`, `\|` / `;` / `&&` / `>` / `>>`, `calc`, `crunch`, `graph` |
+| **Files & Scripts** | `explorer` / `fm`, `cd`, `pwd`, `mkdir`, `ls`, `df`, `fat32`, `ntfs`, `grep`, `cat`, `touch`, `write`, `append`, `rm`, `mv`, `sync`, `arnsmpeg` / `ffmpeg`, `zip`, `unzip`, `getexif`, `hex`, `edit`, `run`, `arns`, `exec` / `./<app.elf>` |
+| **GFX & Desktop** | `wm`, `explorer` / `fm`, `play`, `htop`, `video`, `sort`, `sheet`, `raster`, `paint`, `font` / `fonted`, `res`, `view`, `screenshot` / `ss` (`F12`), `mandel`, `matrix`, `fire`, `gfx`, `fps` |
 | **Games** | `seigneurie`, `sand`, `breakout`, `raycast`, `snake`, `piano` |
 
 ---
