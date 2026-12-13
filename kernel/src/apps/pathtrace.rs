@@ -436,6 +436,26 @@ fn trace_path(scene: &Scene, mut ro: Vec3, mut rd: Vec3, rng: &mut Rng, godrays:
                 if n_dot_l > 0.0 && !scene.is_occluded(hit.p.add(hit.n.scale(0.002)), scene.sun_dir, 25.0) {
                     radiance = radiance.add(throughput.mul(albedo).mul(scene.sun_col).scale(n_dot_l * 0.32));
                 }
+                // Direct NEE sampling of emissive area-light boxes (huge noise reduction in Cornell Box!)
+                for b in &scene.boxes {
+                    if let Material::Emissive { emission } = b.mat {
+                        let lx = b.min.x + (b.max.x - b.min.x) * rng.f32();
+                        let ly = b.min.y - 0.01;
+                        let lz = b.min.z + (b.max.z - b.min.z) * rng.f32();
+                        let to_l = Vec3::new(lx, ly, lz).sub(hit.p);
+                        let dist2 = to_l.len_sq();
+                        let dist = sqrt_f32(dist2);
+                        if dist > 0.05 {
+                            let ldir = to_l.scale(1.0 / dist);
+                            let nl = hit.n.dot(ldir);
+                            if nl > 0.0 && !scene.is_occluded(hit.p.add(hit.n.scale(0.002)), ldir, dist - 0.02) {
+                                let area = ((b.max.x - b.min.x) * (b.max.z - b.min.z)).max(0.2);
+                                let atten = (nl * area / (dist2 * 3.14159 + 0.5)).min(0.8);
+                                radiance = radiance.add(throughput.mul(albedo).mul(emission).scale(atten * 0.45));
+                            }
+                        }
+                    }
+                }
                 throughput = throughput.mul(albedo);
                 ro = hit.p.add(hit.n.scale(0.002));
                 rd = hit.n.add(rng.unit_vec()).norm();
@@ -485,6 +505,7 @@ struct PathTraceState {
     pitch: f32,
     dist: f32,
     godrays: bool,
+    denoise: bool,
     paused: bool,
     show_hud: bool,
     accum_w: usize,
@@ -547,6 +568,7 @@ pub fn start() {
         pitch: 0.16,
         dist: 5.4,
         godrays: true,
+        denoise: true,
         paused: false,
         show_hud: true,
         accum_w: 0,
@@ -609,6 +631,11 @@ pub fn handle_key(key: DecodedKey) {
         DecodedKey::Unicode('g') | DecodedKey::Unicode('G') => {
             st.godrays = !st.godrays;
             st.reset_accum();
+        }
+        DecodedKey::Unicode('v') | DecodedKey::Unicode('V') => {
+            st.denoise = !st.denoise;
+            drop(guard);
+            present_only();
         }
         DecodedKey::Unicode(' ') => st.paused = !st.paused,
         DecodedKey::Unicode('h') | DecodedKey::Unicode('H') => {
@@ -739,6 +766,80 @@ fn step_and_present() {
     present_only();
 }
 
+/// Edge-preserving 3x3 Bilateral À-Trous filter (SMP-parallel): erases Monte Carlo grain
+/// while preserving crisp glass, mirror, pillar & caustic edges!
+fn bilateral_atrous_pass(
+    in_r: &[f32],
+    in_g: &[f32],
+    in_b: &[f32],
+    out_r: &mut [f32],
+    out_g: &mut [f32],
+    out_b: &mut [f32],
+    w: usize,
+    h: usize,
+    step: isize,
+    inv_sigma2: f32,
+) {
+    let or_ptr = out_r.as_mut_ptr() as usize;
+    let og_ptr = out_g.as_mut_ptr() as usize;
+    let ob_ptr = out_b.as_mut_ptr() as usize;
+    let wi = w as isize;
+    let hi = h as isize;
+
+    crate::smp::parallel_for(h, |y0, y1| {
+        let or = or_ptr as *mut f32;
+        let og = og_ptr as *mut f32;
+        let ob = ob_ptr as *mut f32;
+        for py in y0..y1 {
+            let yi = py as isize;
+            let row = py * w;
+            for px in 0..w {
+                let xi = px as isize;
+                let ci = row + px;
+                let cr0 = in_r[ci];
+                let cg0 = in_g[ci];
+                let cb0 = in_b[ci];
+
+                let mut sr = cr0 * 4.0;
+                let mut sg = cg0 * 4.0;
+                let mut sb = cb0 * 4.0;
+                let mut sw = 4.0f32;
+
+                // 8 neighbors with 3x3 Gaussian weights (corners=1, edges=2, center=4)
+                for dy in -1isize..=1 {
+                    let ny = (yi + dy * step).clamp(0, hi - 1) as usize;
+                    let nrow = ny * w;
+                    for dx in -1isize..=1 {
+                        if dx == 0 && dy == 0 {
+                            continue;
+                        }
+                        let nx = (xi + dx * step).clamp(0, wi - 1) as usize;
+                        let ni = nrow + nx;
+                        let dr = in_r[ni] - cr0;
+                        let dg = in_g[ni] - cg0;
+                        let db = in_b[ni] - cb0;
+                        let d2 = dr * dr + dg * dg + db * db;
+                        // Fast rational edge-stopping weight: 1 / (1 + d2 * inv_sigma2)^2
+                        let t = 1.0 + d2 * inv_sigma2;
+                        let gw = if dx == 0 || dy == 0 { 2.0f32 } else { 1.0f32 };
+                        let wt = gw / (t * t);
+                        sr += in_r[ni] * wt;
+                        sg += in_g[ni] * wt;
+                        sb += in_b[ni] * wt;
+                        sw += wt;
+                    }
+                }
+                let inv_w = 1.0 / sw;
+                unsafe {
+                    *or.add(ci) = sr * inv_w;
+                    *og.add(ci) = sg * inv_w;
+                    *ob.add(ci) = sb * inv_w;
+                }
+            }
+        }
+    });
+}
+
 fn present_only() {
     let guard = STATE.lock();
     let Some(st) = guard.as_ref() else {
@@ -750,9 +851,47 @@ fn present_only() {
     let inv_spp = 1.0 / (st.spp as f32);
     let w = st.accum_w;
     let h = st.accum_h;
-    let ar = &st.accum_r;
-    let ag = &st.accum_g;
-    let ab = &st.accum_b;
+    let n = w * h;
+
+    // Normalize into linear RGB; apply 2-pass À-Trous edge-preserving denoiser when enabled!
+    let mut lin_r = vec![0.0f32; n];
+    let mut lin_g = vec![0.0f32; n];
+    let mut lin_b = vec![0.0f32; n];
+    {
+        let ar = &st.accum_r;
+        let ag = &st.accum_g;
+        let ab = &st.accum_b;
+        let lr_ptr = lin_r.as_mut_ptr() as usize;
+        let lg_ptr = lin_g.as_mut_ptr() as usize;
+        let lb_ptr = lin_b.as_mut_ptr() as usize;
+        crate::smp::parallel_for(h, |y0, y1| {
+            let lr = lr_ptr as *mut f32;
+            let lg = lg_ptr as *mut f32;
+            let lb = lb_ptr as *mut f32;
+            for py in y0..y1 {
+                let row = py * w;
+                for px in 0..w {
+                    let i = row + px;
+                    unsafe {
+                        *lr.add(i) = ar[i] * inv_spp;
+                        *lg.add(i) = ag[i] * inv_spp;
+                        *lb.add(i) = ab[i] * inv_spp;
+                    }
+                }
+            }
+        });
+    }
+
+    if st.denoise && st.spp >= 2 {
+        let mut tmp_r = vec![0.0f32; n];
+        let mut tmp_g = vec![0.0f32; n];
+        let mut tmp_b = vec![0.0f32; n];
+        // Adaptive sigma: stronger at low SPP, gentler & sharper as SPP climbs!
+        let sigma = (0.38 / sqrt_f32((st.spp as f32) * 0.25)).clamp(0.08, 0.42);
+        let inv_s2 = 1.0 / (sigma * sigma);
+        bilateral_atrous_pass(&lin_r, &lin_g, &lin_b, &mut tmp_r, &mut tmp_g, &mut tmp_b, w, h, 1, inv_s2);
+        bilateral_atrous_pass(&tmp_r, &tmp_g, &tmp_b, &mut lin_r, &mut lin_g, &mut lin_b, w, h, 2, inv_s2 * 1.35);
+    }
 
     fb::with_fb(|f| {
         let fb_w = f.width().min(w);
@@ -764,6 +903,9 @@ fn present_only() {
         if is_u32 {
             if let Some(buf) = f.backbuffer_u32_mut() {
                 let buf_ptr = buf.as_mut_ptr() as usize;
+                let lr = &lin_r;
+                let lg = &lin_g;
+                let lb = &lin_b;
                 crate::smp::parallel_for(fb_h, |y0, y1| {
                     let base = buf_ptr as *mut u32;
                     for py in y0..y1 {
@@ -771,9 +913,9 @@ fn present_only() {
                         let dst = unsafe { core::slice::from_raw_parts_mut(base.add(py * stride), fb_w) };
                         for px in 0..fb_w {
                             let i = srow + px;
-                            let r = aces_u8(ar[i] * inv_spp) as u32;
-                            let g = aces_u8(ag[i] * inv_spp) as u32;
-                            let b = aces_u8(ab[i] * inv_spp) as u32;
+                            let r = aces_u8(lr[i]) as u32;
+                            let g = aces_u8(lg[i]) as u32;
+                            let b = aces_u8(lb[i]) as u32;
                             dst[px] = if is_rgb {
                                 r | (g << 8) | (b << 16)
                             } else {
@@ -788,7 +930,7 @@ fn present_only() {
                 let srow = py * w;
                 for px in 0..fb_w {
                     let i = srow + px;
-                    f.put_pixel(px, py, aces_u8(ar[i] * inv_spp), aces_u8(ag[i] * inv_spp), aces_u8(ab[i] * inv_spp));
+                    f.put_pixel(px, py, aces_u8(lin_r[i]), aces_u8(lin_g[i]), aces_u8(lin_b[i]));
                 }
             }
         }
@@ -796,8 +938,8 @@ fn present_only() {
         if st.show_hud {
             let cores = crate::smp::online_cpus();
             let top = format!(
-                "ArnsPathTrace (Monte Carlo + Volumetric Godrays)  |  {}  |  {} SPP  |  Godrays:{}  [{}ms/pass, {}C]",
-                st.scene.name, st.spp, if st.godrays { "ON" } else { "OFF" }, st.last_ms, cores
+                "ArnsPathTrace (Monte Carlo + Godrays + A-Trous Denoise)  |  {}  |  {} SPP  |  Denoise:{}  [{}ms, {}C]",
+                st.scene.name, st.spp, if st.denoise { "ON" } else { "OFF" }, st.last_ms, cores
             );
             f.fill_rect(0, 0, fb_w, 24, 10, 14, 24);
             f.fill_rect(0, 23, fb_w, 1, 122, 162, 247);
@@ -806,7 +948,7 @@ fn present_only() {
             f.draw_str_8x8(10, 8, clip, 224, 232, 250, 1);
 
             let bot = format!(
-                "Drag/WASD:Orbit  Scroll/+/-:Zoom  1-3:Scenes  G:Godrays  Space:{}  H:HUD  F12:PNG  Esc:Quit",
+                "Drag/WASD:Orbit  Scroll/+/-:Zoom  1-3:Scenes  G:Godrays  V:Denoise  Space:{}  H:HUD  F12:PNG  Esc:Quit",
                 if st.paused { "PAUSED" } else { "ACCUMULATING" }
             );
             f.fill_rect(0, fb_h - 24, fb_w, 24, 10, 14, 24);
