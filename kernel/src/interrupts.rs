@@ -916,6 +916,10 @@ pub fn process_keyboard_events() {
                     crate::wm::handle_key(key);
                 } else if crate::blackhole::is_active() {
                     crate::blackhole::handle_key(key);
+                } else if crate::mandelbulb::is_active() {
+                    crate::mandelbulb::handle_key(key);
+                } else if crate::fluid::is_active() {
+                    crate::fluid::handle_key(key);
                 } else if crate::mandel::is_active() {
                     crate::mandel::handle_key(key);
                 } else if crate::breakout::is_active() {

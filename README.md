@@ -39,10 +39,12 @@ Booting natively on **QEMU (BIOS & UEFI OVMF)** and **real bare-metal PCs** — 
 | ArnsBlackHole — 4K UHD General Relativity (Gargantua) | ArnsBlackHole — 4K UHD Horizon Grazing & Photon Ring |
 | :---: | :---: |
 | ![ArnsBlackHole Gargantua 4K](docs/screenshots/blackhole_gargantua_4k.jpg) | ![ArnsBlackHole Horizon 4K](docs/screenshots/blackhole_horizon_4k.jpg) |
-| **Bare-Metal Boot & Shell** | **ArnsAI — Qwen2.5-1.5B Local LLM** |
-| ![ArnsOS Boot](docs/screenshots/boot_banner.png) | ![ArnsAI Qwen2.5](docs/screenshots/arnsai_qwen25.png) |
-| **Shell Reference, ArnsMPEG & PCI Bus** | **128-bit Mandelbrot Deep Zoom (`2^16`)** |
-| ![Shell & PCI](docs/screenshots/shell_help_pci.png) | ![Mandelbrot 128-bit](docs/screenshots/mandelbrot_128bit.png) |
+| **ArnsMandelbulb — 3D SDF Fractal (4K Magma)** | **ArnsMandelbulb — 3D SDF Fractal (4K BioNeon)** |
+| ![ArnsMandelbulb Magma 4K](docs/screenshots/mandelbulb_magma_4k.jpg) | ![ArnsMandelbulb Neon 4K](docs/screenshots/mandelbulb_neon_4k.jpg) |
+| **ArnsFluid — SMP Navier-Stokes Aurora (`640×360` Ultra HD)** | **ArnsAI — Qwen2.5-1.5B Local LLM** |
+| ![ArnsFluid Aurora 4K](docs/screenshots/fluid_aurora_4k.jpg) | ![ArnsAI Qwen2.5](docs/screenshots/arnsai_qwen25.png) |
+| **Bare-Metal Boot & Shell** | **Shell Reference, ArnsMPEG & PCI Bus** |
+| ![ArnsOS Boot](docs/screenshots/boot_banner.png) | ![Shell & PCI](docs/screenshots/shell_help_pci.png) |
 | **HD Matrix Digital Rain** | **ArnsRasterPlayground (GDI-CHAOS)** |
 | ![Matrix](docs/screenshots/matrix.png) | ![Raster Chaos](docs/screenshots/raster_chaos.jpg) |
 
@@ -131,6 +133,8 @@ Booting natively on **QEMU (BIOS & UEFI OVMF)** and **real bare-metal PCs** — 
 - **`ai` / `llm` (`ArnsAI`)**: bare-metal pure-Rust GGUF v2/v3 Transformer LLM inference (`Q4_0`, `Q8_0`, `Q4_K`, `Q5_K`, `Q6_K`, `F16`, `F32`) with 3-tier SIMD (**AVX-512F / AVX2+FMA3 / SSE2**), multi-core SMP MatMul, auto **ChatML / Llama-3 / Zephyr** templates, and multi-turn conversation memory (`SmolLM2-360M` @ **26.5 tok/s**, `Qwen2.5-1.5B` @ **6.5 tok/s** on 4 QEMU cores).
 - **`browse` (`ArnsWeb 2.0`)**: multi-tab (up to 8) native HD HTTPS TLS 1.3 browser with an experimental **`#![no_std]` CSS-Lite engine** (inline `style`, `<style>`, external `<link rel="stylesheet">`, colors/backgrounds/borders/`display: none`, auto-contrast, horizontal `<nav>` bars, multi-column inline image grids), `LineEditor` smart Omnibox (DuckDuckGo Lite search), Speed-Dial + Bookmarks bar, interactive HTML `<form>`/`<input>`, Find-in-Page (`Ctrl+F`), Dark/Light theme (`D`), View Source (`U`), and Save to ArnsFS (`S`).
 - **`blackhole` / `bh` / `gargantua` (`ArnsBlackHole`)**: real General Relativity Schwarzschild geodesic raytracer (Velocity Verlet + hardware SSE2 `sqrtss`, multi-core SMP up to **4K UHD in ~2.4s**), relativistic accretion disk with Keplerian shear, Doppler beaming, gravitational redshift, photon ring, Einstein-ring lensed starfield, mouse orbit/zoom & 4 presets.
+- **`mandelbulb` / `bulb` (`ArnsMandelbulb`)**: 3D Mandelbulb SDF raymarcher (algebraic 0-trig power-8 accelerator + SSE2 `sqrtss`, multi-core SMP up to **4K UHD**), soft raymarched shadows, Ambient Occlusion, Fresnel rim lighting, 4 palettes (*CyberGold*, *BioNeon*, *Magma*, *Porcelain*), adjustable power (`[`/`]`) & mouse orbit/zoom.
+- **`fluid` / `smoke` (`ArnsFluid`)**: real-time SMP-parallel **Navier-Stokes** fluid simulator (semi-Lagrangian advection, vorticity confinement, Jacobi pressure projection, `320×180` HD & `640×360` Ultra HD `U`, Hermite smoothstep HDR upscale), interactive mouse plasma painting & 4 palettes (*NeonRainbow*, *CyberFire*, *OceanBiolum*, *Aurora*).
 - **`htop` (`ArnsTop`)**, **`paint` (`ArnsPaint Studio HD 2.0`)**, **`sort` (`ArnsSortViz` + SMP-MergeSort)**, **`mandel` (128-bit & 256-bit Extreme)**, **`raster` (GDI BitBlt/StretchBlt)**, **`crunch` (BigInt)**.
 - **Games**: **`seigneurie`** (*La Seigneurie, Nouvelle-France 1665* economy sim), **`sand`** (12-element physics sandbox), **`breakout`**, **`raycast`** (3D textured raycaster), **`snake`**, **`piano`** (8-voice polyphonic synth + oscilloscope), **`fire`**, **`matrix`**, **`graph`**.
 
@@ -188,7 +192,7 @@ Flash to a USB drive using **Rufus** (*DD Image* mode) or **balenaEtcher**, then
 | **AI & Local LLM** | `ai <model.gguf>`, `ai info <model.gguf>`, `llm` |
 | **Shell & Math** | `help [cat]`, `echo`, `table`, `set`, `unset`, `env`, `history`, `color`, `scale <1\|1.5\|2>`, `head`, `tail`, `wc`, `tee`, `\|` / `;` / `&&` / `>` / `>>`, `calc`, `crunch`, `graph` |
 | **Files & Scripts** | `explorer` / `fm`, `cd`, `pwd`, `mkdir`, `ls`, `df`, `fat32`, `ntfs`, `grep`, `cat`, `touch`, `write`, `append`, `rm`, `mv`, `sync`, `arnsmpeg` / `ffmpeg`, `zip`, `unzip`, `getexif`, `hex`, `edit`, `run`, `arns`, `exec` / `./<app.elf>` |
-| **GFX & Desktop** | `wm`, `explorer` / `fm`, `play`, `htop`, `video`, `blackhole` / `gargantua`, `sort`, `sheet`, `raster`, `paint`, `font` / `fonted`, `res`, `view`, `screenshot` / `ss` (`F12`), `mandel`, `matrix`, `fire`, `gfx`, `fps` |
+| **GFX & Desktop** | `wm`, `explorer` / `fm`, `play`, `htop`, `video`, `blackhole` / `gargantua`, `mandelbulb` / `bulb`, `fluid` / `smoke`, `sort`, `sheet`, `raster`, `paint`, `font` / `fonted`, `res`, `view`, `screenshot` / `ss` (`F12`), `mandel`, `matrix`, `fire`, `gfx`, `fps` |
 | **Games** | `seigneurie`, `sand`, `breakout`, `raycast`, `snake`, `piano` |
 
 ---
