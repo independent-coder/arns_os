@@ -34,10 +34,12 @@ Booting natively on **QEMU (BIOS & UEFI OVMF)** and **real bare-metal PCs** — 
 
 ## 📸 Screenshots
 
-*All screenshots below were captured natively inside ArnsOS `v1.3.0` (December 10, 2026) using the built-in pure-Rust lossless PNG screenshot engine (`F12` / `screenshot`). Visuals and UI are subject to change as development progresses.*
+*All screenshots below were captured natively inside ArnsOS (`v1.3.0`–`v1.4.0`, December 2026) using the built-in pure-Rust screenshot engine (`F12` / `screenshot`). Visuals and UI are subject to change as development progresses.*
 
-| Bare-Metal Boot & Shell | ArnsAI — Qwen2.5-1.5B Local LLM |
+| ArnsBlackHole — 4K UHD General Relativity (Gargantua) | ArnsBlackHole — 4K UHD Horizon Grazing & Photon Ring |
 | :---: | :---: |
+| ![ArnsBlackHole Gargantua 4K](docs/screenshots/blackhole_gargantua_4k.jpg) | ![ArnsBlackHole Horizon 4K](docs/screenshots/blackhole_horizon_4k.jpg) |
+| **Bare-Metal Boot & Shell** | **ArnsAI — Qwen2.5-1.5B Local LLM** |
 | ![ArnsOS Boot](docs/screenshots/boot_banner.png) | ![ArnsAI Qwen2.5](docs/screenshots/arnsai_qwen25.png) |
 | **Shell Reference, ArnsMPEG & PCI Bus** | **128-bit Mandelbrot Deep Zoom (`2^16`)** |
 | ![Shell & PCI](docs/screenshots/shell_help_pci.png) | ![Mandelbrot 128-bit](docs/screenshots/mandelbrot_128bit.png) |
