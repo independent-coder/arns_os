@@ -36,7 +36,7 @@ pub fn fmt_size(bytes: u64) -> String {
 
 const COMMANDS: &[&str] = &[
     "aaz", "about", "ai", "append", "arnsmpeg", "audio", "beep", "bench", "bg", "breakout", "browse", "calc", "cat", "cd", "clear", "color", "cpuid", "crunch", "curl",
-    "date", "df", "dhcp", "echo", "edit", "env", "excel", "explorer", "fat32", "fetch", "ffmpeg", "files", "fire", "fluid", "fm", "font", "fps", "ftpd", "gargantua", "getexif", "gfx", "graph", "grep", "head", "help", "hex", "hexdump", "history", "htop", "httpd", "httpget", "keymap", "kill", "locale", "ls", "lsblk", "lspci", "lsusb", "mandel", "mandelbulb", "bulb", "smoke", "bh", "blackhole",
+    "date", "df", "dhcp", "echo", "edit", "env", "excel", "explorer", "fat32", "fetch", "ffmpeg", "files", "fire", "fluid", "fm", "font", "fps", "ftpd", "gargantua", "getexif", "gfx", "graph", "grep", "head", "help", "hex", "hexdump", "history", "htop", "httpd", "httpget", "keymap", "kill", "locale", "ls", "lsblk", "lspci", "lsusb", "mandel", "mandelbulb", "bulb", "smoke", "bh", "blackhole", "pathtrace", "pt",
     "matrix", "mem", "mkdir", "mkfile", "mute", "mv", "net", "nslookup", "ntfs", "paint", "panic", "piano", "ping", "play", "ps", "pwd", "raster", "raycast", "reboot", "ren", "rename", "res", "rm", "rmdir", "run", "sand", "scale", "seigneurie", "service", "set", "snake", "sort", "sortviz", "sound", "spawn",
     "speedtest", "splash", "ss", "sshd", "sync", "table", "time", "top", "torrent", "touch", "unset", "unzip", "uptime", "video", "view", "wm", "write", "zip",
     "screenshot", "sheet",
@@ -321,6 +321,7 @@ pub fn handle_key(key: DecodedKey) {
                 && !crate::blackhole::is_active()
                 && !crate::mandelbulb::is_active()
                 && !crate::fluid::is_active()
+                && !crate::pathtrace::is_active()
                 && !crate::mandel::is_active()
                 && !crate::breakout::is_active()
                 && !crate::paint::is_active()
@@ -525,6 +526,8 @@ pub fn exec_remote(line: &str) -> String {
             | "bulb"
             | "fluid"
             | "smoke"
+            | "pathtrace"
+            | "pt"
             | "mandel"
             | "fire"
             | "matrix"
@@ -1157,6 +1160,7 @@ fn execute_single(line: &str) {
                         ("blackhole", "General Relativity Schwarzschild Black Hole (bh / gargantua)"),
                         ("mandelbulb", "3D Mandelbulb SDF Fractal Raymarcher (bulb)"),
                         ("fluid", "Real-Time Navier-Stokes Neon Fluid Simulator (smoke)"),
+                        ("pathtrace", "Progressive SMP Path Tracer w/ Volumetric Godrays (pt)"),
                         ("mandel", "HD Mandelbrot fractal (128-bit & 256-bit)"),
                         ("matrix / fire", "HD Matrix rain / DOOM fire effect"),
                         ("gfx / fps", "Graphics demo / FPS overlay toggle"),
@@ -1578,6 +1582,9 @@ fn execute_single(line: &str) {
         }
         "fluid" | "smoke" => {
             crate::fluid::start();
+        }
+        "pathtrace" | "pt" => {
+            crate::pathtrace::start();
         }
         "mandel" => {
             crate::mandel::start();

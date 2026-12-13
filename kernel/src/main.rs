@@ -24,7 +24,7 @@ mod user;
 mod vga_buffer;
 
 pub use apps::{
-    ai, arnsmpeg, blackhole, breakout, browser, crunch, editor, exif, explorer, fire, fluid, fonted, gfx_demo, grapher, hex, htop, mandel, mandelbulb, matrix, paint, piano, player, raster, raycast, sand,
+    ai, arnsmpeg, blackhole, breakout, browser, crunch, editor, exif, explorer, fire, fluid, fonted, gfx_demo, grapher, hex, htop, mandel, mandelbulb, matrix, paint, pathtrace, piano, player, raster, raycast, sand,
     seigneurie, sheet, snake, sortviz, video, viewer, wm,
 };
 pub use codecs::{archive, arnsaaz, arnszip};
@@ -343,8 +343,9 @@ pub fn hlt_loop() -> ! {
             let bh_on = blackhole::is_active();
             let bulb_on = mandelbulb::is_active();
             let fluid_on = fluid::is_active();
+            let pt_on = pathtrace::is_active();
 
-            if matrix_on || fire_on || snake_on || piano_on || gfx_on || raycast_on || grapher_on || editor_on || sand_on || wm_on || mandel_on || breakout_on || paint_on || viewer_on || browser_on || raster_on || sheet_on || hex_on || htop_on || sort_on || video_on || seig_on || exp_on || player_on || bh_on || bulb_on || fluid_on {
+            if matrix_on || fire_on || snake_on || piano_on || gfx_on || raycast_on || grapher_on || editor_on || sand_on || wm_on || mandel_on || breakout_on || paint_on || viewer_on || browser_on || raster_on || sheet_on || hex_on || htop_on || sort_on || video_on || seig_on || exp_on || player_on || bh_on || bulb_on || fluid_on || pt_on {
                 was_active = true;
                 if bh_on {
                     blackhole::update();
@@ -352,6 +353,8 @@ pub fn hlt_loop() -> ! {
                     mandelbulb::update();
                 } else if fluid_on {
                     fluid::update();
+                } else if pt_on {
+                    pathtrace::update();
                 } else if player_on {
                     player::update();
                 } else if exp_on {
@@ -511,6 +514,8 @@ fn panic(info: &PanicInfo) -> ! {
         "ArnsMandelbulb (3D SDF)"
     } else if fluid::is_active() {
         "ArnsFluid (Navier-Stokes)"
+    } else if pathtrace::is_active() {
+        "ArnsPathTrace (Monte Carlo)"
     } else if mandel::is_active() {
         "Mandelbrot"
     } else {

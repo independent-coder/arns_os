@@ -19,6 +19,7 @@ pub mod mandel;
 pub mod mandelbulb;
 pub mod matrix;
 pub mod paint;
+pub mod pathtrace;
 pub mod piano;
 pub mod player;
 pub mod raster;

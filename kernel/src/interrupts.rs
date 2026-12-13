@@ -920,6 +920,8 @@ pub fn process_keyboard_events() {
                     crate::mandelbulb::handle_key(key);
                 } else if crate::fluid::is_active() {
                     crate::fluid::handle_key(key);
+                } else if crate::pathtrace::is_active() {
+                    crate::pathtrace::handle_key(key);
                 } else if crate::mandel::is_active() {
                     crate::mandel::handle_key(key);
                 } else if crate::breakout::is_active() {
