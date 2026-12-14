@@ -186,7 +186,13 @@ impl HdaDevice {
                             let _ = self.send_verb(codec, nid, 0x3B000 | out_gain);
 
                             let in_caps = self.get_param(codec, nid, 0x0D).unwrap_or(0);
-                            let in_gain = ((in_caps >> 8) & 0x7F) as u32;
+                            // Prefer 0 dB unity offset (bits 6:0) when available, else max steps (bits 14:8)
+                            let in_offset = (in_caps & 0x7F) as u32;
+                            let in_gain = if in_offset > 0 {
+                                in_offset
+                            } else {
+                                ((in_caps >> 8) & 0x7F) as u32
+                            };
                             let conn_len = self.get_param(codec, nid, 0x0E).unwrap_or(1) & 0x7F;
                             for idx in 0..conn_len.min(16) {
                                 let _ = self.send_verb(codec, nid, 0x37000 | (idx << 8) | in_gain);
@@ -205,10 +211,11 @@ impl HdaDevice {
                                 let _ = self.send_verb(codec, nid, 0x70700 | pin_ctrl);
                                 // Enable EAPD (bit 1) — essential for internal laptop speakers!
                                 let _ = self.send_verb(codec, nid, 0x70C02);
-                                // Unmute pin output amp
+                                // Unmute pin output & input amps
                                 let out_caps = self.get_param(codec, nid, 0x12).unwrap_or(0);
                                 let out_gain = ((out_caps >> 8) & 0x7F) as u32;
                                 let _ = self.send_verb(codec, nid, 0x3B000 | out_gain);
+                                let _ = self.send_verb(codec, nid, 0x37000);
                             }
                         }
                         _ => {}
@@ -324,8 +331,16 @@ pub fn probe() -> Option<HdaDevice> {
         return None;
     }
 
-    // Prefer bus 0 (onboard Azalia / PCH HDA) over secondary bus GPU HDMI audio (e.g. 02:00.1)
-    candidates.sort_by_key(|d| (d.bus, d.device, d.function));
+    // Prefer onboard motherboard analog HDA (Intel 0x8086 / AMD chipset 0x1022) over
+    // GPU HDMI/DisplayPort audio (AMD/ATI GPU 0x1002, NVIDIA GPU 0x10DE — e.g. 01:00.1)!
+    candidates.sort_by_key(|d| {
+        let tier: u8 = match d.vendor_id {
+            0x8086 | 0x1022 => 0, // Onboard Intel PCH / AMD Ryzen Family 17h/19h Azalia (Realtek ALC)
+            0x1002 | 0x10DE => 2, // Discrete/iGPU HDMI/DP audio (fallback only)
+            _ => 1,
+        };
+        (tier, d.bus, d.device, d.function)
+    });
 
     for dev in candidates {
         if let Some(hda) = init_controller(dev) {
@@ -407,9 +422,20 @@ fn init_controller(dev: pci::PciDevice) -> Option<HdaDevice> {
             core::hint::spin_loop();
         }
 
-        // Wait for codecs to enumerate
-        for _ in 0..200_000 {
-            core::hint::spin_loop();
+        // Wait ~20 ms using PIT ticks for Realtek/AMD codecs to assert STATESTS
+        // (HDA spec requires >= 521 us; raw spin loops finish too fast on 5 GHz CPUs!).
+        let t_wait = crate::interrupts::ticks();
+        let wait_lim = ((20 * crate::interrupts::TIMER_HZ) / 1000).max(2);
+        while crate::interrupts::ticks().wrapping_sub(t_wait) < wait_lim {
+            if (hda.r16(0x0E) & 0x7FFF) != 0 {
+                break;
+            }
+            x86_64::instructions::hlt();
+        }
+        // Extra 5 ms settle after first STATESTS bit appears
+        let t_settle = crate::interrupts::ticks();
+        while crate::interrupts::ticks().wrapping_sub(t_settle) < 1 {
+            x86_64::instructions::hlt();
         }
 
         let statests = hda.r16(0x0E) & 0x7FFF;

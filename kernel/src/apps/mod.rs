@@ -3,7 +3,7 @@ pub mod arnsmpeg;
 pub mod blackhole;
 pub mod breakout;
 pub mod browser;
-pub mod css_lite;
+pub use arns_css as css_lite;
 pub mod crunch;
 pub mod editor;
 pub mod exif;

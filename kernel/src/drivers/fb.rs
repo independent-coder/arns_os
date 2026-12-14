@@ -35,6 +35,11 @@ impl Framebuffer {
     }
 
     #[inline]
+    pub(crate) fn vram_info(&self) -> (*mut u8, usize, usize, usize, usize, PixelFormat) {
+        (self.vram, self.width, self.height, self.stride, self.bpp, self.format)
+    }
+
+    #[inline]
     pub fn is_u32_fb(&self) -> bool {
         self.bpp == 4 && !matches!(self.format, PixelFormat::U8)
     }
@@ -185,6 +190,9 @@ impl Framebuffer {
 
     pub fn present(&self) {
         if self.buf_len > 0 {
+            if crate::perf_hud::present_composited(self, self.back.as_ptr() as *const u8) {
+                return;
+            }
             unsafe {
                 core::ptr::copy_nonoverlapping(
                     self.back.as_ptr() as *const u8,
@@ -195,7 +203,7 @@ impl Framebuffer {
         }
     }
 
-    pub fn present_rect(&self, x: usize, y: usize, w: usize, h: usize) {
+    pub(crate) fn present_rect_raw(&self, x: usize, y: usize, w: usize, h: usize) {
         let x1 = (x + w).min(self.width);
         let y1 = (y + h).min(self.height);
         let row_bytes = x1.saturating_sub(x) * self.bpp;
@@ -212,6 +220,11 @@ impl Framebuffer {
                 );
             }
         }
+    }
+
+    pub fn present_rect(&self, x: usize, y: usize, w: usize, h: usize) {
+        self.present_rect_raw(x, y, w, h);
+        crate::perf_hud::on_present_rect(self, x, y, w, h);
     }
 
     #[inline]

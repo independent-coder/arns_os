@@ -1065,6 +1065,14 @@ pub fn run(filename: &str) {
             }
         }
     };
+    run_inner(filename, file_size, streaming, &data);
+}
+
+pub fn run_bytes(filename: &str, data: &[u8]) {
+    run_inner(filename, data.len(), false, data);
+}
+
+fn run_inner(filename: &str, file_size: usize, streaming: bool, data: &[u8]) {
 
     let fmt = if data.len() >= 8 && &data[0..8] == b"\x89PNG\r\n\x1a\n" {
         "PNG (Portable Network Graphics)"

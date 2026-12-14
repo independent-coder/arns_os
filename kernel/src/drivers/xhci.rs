@@ -233,7 +233,9 @@ impl XhciController {
     fn send_cmd(&mut self, trb: Trb) -> Option<(u8, u8)> {
         self.cmd_ring.push(trb);
         self.ring_doorbell(0, 0);
-        for _ in 0..800_000 {
+        let start = interrupts::ticks();
+        let timeout = ((300 * interrupts::TIMER_HZ) / 1000).max(18);
+        while interrupts::ticks().wrapping_sub(start) < timeout {
             if let Some(ev) = self.pop_event() {
                 let etype = (ev.control >> 10) & 0x3F;
                 if etype == 33 {
@@ -287,7 +289,9 @@ impl XhciController {
 
         self.ring_doorbell(slot_id, 1); // Target DCI 1 = EP0
 
-        for _ in 0..800_000 {
+        let start = interrupts::ticks();
+        let timeout = ((300 * interrupts::TIMER_HZ) / 1000).max(18);
+        while interrupts::ticks().wrapping_sub(start) < timeout {
             if let Some(ev) = self.pop_event() {
                 let etype = (ev.control >> 10) & 0x3F;
                 if etype == 32 && ((ev.control >> 24) & 0xFF) as u8 == slot_id {
@@ -330,18 +334,22 @@ impl XhciController {
             unsafe {
                 w32(op, port_off, base);
             }
-            for _ in 0..400_000 {
+            // Wait up to 200 ms using PIT ticks (USB 2.0 port reset takes ~50 ms;
+            // raw spin loops time out too early on fast 4-5 GHz desktop CPUs!).
+            let start = interrupts::ticks();
+            let timeout = ((200 * interrupts::TIMER_HZ) / 1000).max(12);
+            while interrupts::ticks().wrapping_sub(start) < timeout {
                 portsc = unsafe { r32(op, port_off) };
                 if (portsc & (1 << 4)) == 0 && (portsc & 2) != 0 {
                     break;
                 }
-                core::hint::spin_loop();
+                x86_64::instructions::hlt();
             }
             let clear = (portsc & 0x0E01_C3E0) | (1 << 9) | (1 << 21) | (1 << 17);
             unsafe {
                 w32(op, port_off, clear);
             }
-            delay_ms(20);
+            delay_ms(30);
             portsc = unsafe { r32(op, port_off) };
         }
         if (portsc & 2) == 0 {
@@ -350,7 +358,7 @@ impl XhciController {
         }
 
         let speed = ((portsc >> 10) & 0xF) as u8;
-        self.enumerate_device(port_num, 0, 0, 0, speed);
+        self.enumerate_device(port_num, 0, 0, 0, speed, 0);
     }
 
     fn enumerate_device(
@@ -360,6 +368,7 @@ impl XhciController {
         parent_hub_slot: u8,
         parent_port: u8,
         speed: u8,
+        depth: u8,
     ) {
         let tag = if parent_hub_slot == 0 {
             format!("p{}", root_port)
@@ -443,7 +452,34 @@ impl XhciController {
             return;
         }
 
-        // 4. GET_DESCRIPTOR (Device, 18 bytes) to detect USB Hubs (class 0x09) & VID:PID
+        // 4. GET_DESCRIPTOR (Device): for Full-Speed devices, read 8 bytes first to learn
+        // bMaxPacketSize0 and update EP0 Context via Evaluate Context (needed by many gaming mice/hubs).
+        if speed == 1 {
+            let get_dev8 = [0x80, 0x06, 0x00, 0x01, 0x00, 0x00, 8, 0x00];
+            if self.control_transfer(slot_id, &mut ep0, get_dev8, Some((desc_p, 8))) {
+                let b_mps0 = unsafe { read_volatile((desc_v as *const u8).add(7)) } as u32;
+                if (b_mps0 == 16 || b_mps0 == 32 || b_mps0 == 64) && b_mps0 != ep0_mps {
+                    unsafe {
+                        core::ptr::write_bytes(in_v, 0, 4096);
+                        let icc = in_v as *mut u32;
+                        write_volatile(icc.add(1), 1 << 1); // Add EP0 Context
+                        let out_ep0 = (dev_v as usize + self.ctx_size) as *const u32;
+                        let in_ep0 = (in_v as usize + 2 * self.ctx_size) as *mut u32;
+                        for w in 0..8 {
+                            write_volatile(in_ep0.add(w), read_volatile(out_ep0.add(w)));
+                        }
+                        let dw1 = (read_volatile(in_ep0.add(1)) & 0x0000_FFFF) | (b_mps0 << 16);
+                        write_volatile(in_ep0.add(1), dw1);
+                    }
+                    fence(Ordering::SeqCst);
+                    let _ = self.send_cmd(Trb {
+                        param: in_p,
+                        status: 0,
+                        control: (13 << 10) | ((slot_id as u32) << 24), // Evaluate Context
+                    });
+                }
+            }
+        }
         let get_dev = [0x80, 0x06, 0x00, 0x01, 0x00, 0x00, 18, 0x00];
         let mut dev_class = 0u8;
         let mut vid = 0u16;
@@ -455,38 +491,73 @@ impl XhciController {
             pid = u16::from_le_bytes([d[10], d[11]]);
         }
 
-        // 5. GET_DESCRIPTOR (Configuration 0, 255 bytes)
-        let get_cfg = [0x80, 0x06, 0x00, 0x02, 0x00, 0x00, 0xFF, 0x00];
-        if !self.control_transfer(slot_id, &mut ep0, get_cfg, Some((desc_p, 255))) {
+        // 5. GET_DESCRIPTOR (Configuration 0): read 9-byte header first to get full wTotalLength
+        // (composite gaming dongles like Logitech LIGHTSPEED often exceed 255 bytes!).
+        let get_cfg9 = [0x80, 0x06, 0x00, 0x02, 0x00, 0x00, 9, 0x00];
+        if !self.control_transfer(slot_id, &mut ep0, get_cfg9, Some((desc_p, 9))) {
+            self.diag.push(format!("{}:{:04x}:{:04x}:cfg_err", tag, vid, pid));
+            return;
+        }
+        let hdr9 = unsafe { core::slice::from_raw_parts(desc_v as *const u8, 9) };
+        if hdr9[0] < 9 || hdr9[1] != 2 {
+            return;
+        }
+        let full_len = (u16::from_le_bytes([hdr9[2], hdr9[3]]) as usize).clamp(9, 1024);
+        let get_cfg = [
+            0x80,
+            0x06,
+            0x00,
+            0x02,
+            0x00,
+            0x00,
+            (full_len & 0xFF) as u8,
+            ((full_len >> 8) & 0xFF) as u8,
+        ];
+        if !self.control_transfer(slot_id, &mut ep0, get_cfg, Some((desc_p, full_len as u16))) {
             self.diag.push(format!("{}:{:04x}:{:04x}:cfg_err", tag, vid, pid));
             return;
         }
 
-        let desc = unsafe { core::slice::from_raw_parts(desc_v as *const u8, 255) };
+        let desc = unsafe { core::slice::from_raw_parts(desc_v as *const u8, full_len) };
         if desc[0] < 9 || desc[1] != 2 {
             return;
         }
-        let total_len = (u16::from_le_bytes([desc[2], desc[3]]) as usize).min(255);
+        let total_len = full_len;
         let cfg_val = desc[5];
 
-        // 5b. USB Hub support (class 0x09, 1 level deep — covers motherboard internal hubs & external 3.0 hubs!)
-        if dev_class == 0x09 && parent_hub_slot == 0 {
+        // 5b. USB Hub support (class 0x09, up to 3 levels deep — USB 2.0 & USB 3.0 SuperSpeed hubs!)
+        if dev_class == 0x09 && depth < 3 {
             self.hubs_found += 1;
             let set_cfg = [0x00, 0x09, cfg_val, 0x00, 0x00, 0x00, 0x00, 0x00];
             if !self.control_transfer(slot_id, &mut ep0, set_cfg, None) {
                 return;
             }
+            // USB 3.0 Spec §10.14.2.9: SuperSpeed hubs MUST receive SET_HUB_DEPTH before port ops!
+            if speed >= 4 {
+                let set_depth = [0x20, 0x0C, depth, 0x00, 0x00, 0x00, 0x00, 0x00];
+                let _ = self.control_transfer(slot_id, &mut ep0, set_depth, None);
+            }
             // Read USB 2.0 (0x29) or USB 3.0 (0x2A) Hub Descriptor
             let hub_desc_type = if speed >= 4 { 0x2A } else { 0x29 };
             let get_hub = [0xA0, 0x06, 0x00, hub_desc_type, 0x00, 0x00, 16, 0x00];
             let mut n_ports = 4u8;
+            let mut pwr_good_ms = 100u64;
+            let mut ttt = 0u32;
             if self.control_transfer(slot_id, &mut ep0, get_hub, Some((desc_p, 16))) {
                 let hd = unsafe { core::slice::from_raw_parts(desc_v as *const u8, 16) };
                 if hd[2] > 0 {
                     n_ports = hd[2].min(15);
                 }
+                if speed == 3 {
+                    // wHubCharacteristics bits 6:5 = TT Think Time (0..=3)
+                    ttt = ((hd[3] >> 5) & 0x3) as u32;
+                }
+                if hd[5] > 0 {
+                    pwr_good_ms = ((hd[5] as u64) * 2).clamp(100, 300);
+                }
             }
-            // Update Slot Context with Hub=1 (bit 26) & NumberOfPorts (DW1 bits 31:24)
+            // xHCI 1.1/1.2 §6.2.2.3: Hub=1 (bit 26), NumberOfPorts (DW1 bits 31:24) & TTT (DW2 bits 17:16)
+            // MUST be committed via Configure Endpoint (TRB Type 12), NOT Evaluate Context (Type 13)!
             unsafe {
                 core::ptr::write_bytes(in_v, 0, 4096);
                 let icc = in_v as *mut u32;
@@ -498,14 +569,16 @@ impl XhciController {
                 }
                 let dw0 = read_volatile(in_slot.add(0)) | (1 << 26); // Hub = 1
                 let dw1 = (read_volatile(in_slot.add(1)) & 0x00FF_FFFF) | ((n_ports as u32) << 24);
+                let dw2 = (read_volatile(in_slot.add(2)) & !(0x3 << 16)) | (ttt << 16);
                 write_volatile(in_slot.add(0), dw0);
                 write_volatile(in_slot.add(1), dw1);
+                write_volatile(in_slot.add(2), dw2);
             }
             fence(Ordering::SeqCst);
             let _ = self.send_cmd(Trb {
                 param: in_p,
                 status: 0,
-                control: (13 << 10) | ((slot_id as u32) << 24), // Evaluate Context
+                control: (12 << 10) | ((slot_id as u32) << 24), // Configure Endpoint
             });
 
             // Power ON all downstream hub ports (SET_FEATURE PORT_POWER = 8)
@@ -513,44 +586,51 @@ impl XhciController {
                 let pwr = [0x23, 0x03, 8, 0x00, hp, 0x00, 0x00, 0x00];
                 let _ = self.control_transfer(slot_id, &mut ep0, pwr, None);
             }
-            delay_ms(100);
+            // Wait bPwrOn2PwrGood + connect debounce for real keyboards/mice
+            delay_ms(pwr_good_ms + 100);
 
-            // Reset & enumerate connected downstream hub ports
-            let mut children: Vec<(u8, u8)> = Vec::new();
+            // CRITICAL USB 2.0 SPEC (§9.1.1.3): Reset and address ONE downstream port at a time!
+            // Resetting multiple ports before calling Address Device leaves multiple devices at
+            // USB address 0 simultaneously, causing electrical bus collisions (addr=4 Transaction Error)!
             for hp in 1..=n_ports {
                 let get_ps = [0xA3, 0x00, 0x00, 0x00, hp, 0x00, 4, 0x00];
                 if self.control_transfer(slot_id, &mut ep0, get_ps, Some((desc_p, 4))) {
                     let ps = unsafe { core::slice::from_raw_parts(desc_v as *const u8, 4) };
                     let st = u16::from_le_bytes([ps[0], ps[1]]);
                     if (st & 1) != 0 {
-                        // PORT_RESET = 4
-                        let rst = [0x23, 0x03, 4, 0x00, hp, 0x00, 0x00, 0x00];
-                        let _ = self.control_transfer(slot_id, &mut ep0, rst, None);
-                        delay_ms(60);
-                        // Clear C_PORT_RESET = 20
-                        let clr = [0x23, 0x01, 20, 0x00, hp, 0x00, 0x00, 0x00];
-                        let _ = self.control_transfer(slot_id, &mut ep0, clr, None);
-                        if self.control_transfer(slot_id, &mut ep0, get_ps, Some((desc_p, 4))) {
-                            let ps2 = unsafe { core::slice::from_raw_parts(desc_v as *const u8, 4) };
-                            let st2 = u16::from_le_bytes([ps2[0], ps2[1]]);
-                            if (st2 & 2) != 0 {
-                                let cspd = if speed >= 4 {
-                                    4
-                                } else if (st2 & (1 << 9)) != 0 {
-                                    2 // Low-Speed
-                                } else if (st2 & (1 << 10)) != 0 {
-                                    3 // High-Speed
-                                } else {
-                                    1 // Full-Speed
-                                };
-                                children.push((hp, cspd));
+                        // SuperSpeed (USB 3.0) ports auto-enable via link training; only reset if not enabled yet!
+                        let mut st2 = st;
+                        if speed < 4 || (st & 2) == 0 {
+                            // PORT_RESET = 4
+                            let rst = [0x23, 0x03, 4, 0x00, hp, 0x00, 0x00, 0x00];
+                            let _ = self.control_transfer(slot_id, &mut ep0, rst, None);
+                            delay_ms(70);
+                            // Clear C_PORT_RESET = 20
+                            let clr = [0x23, 0x01, 20, 0x00, hp, 0x00, 0x00, 0x00];
+                            let _ = self.control_transfer(slot_id, &mut ep0, clr, None);
+                            delay_ms(20);
+                            if self.control_transfer(slot_id, &mut ep0, get_ps, Some((desc_p, 4))) {
+                                let ps2 = unsafe { core::slice::from_raw_parts(desc_v as *const u8, 4) };
+                                st2 = u16::from_le_bytes([ps2[0], ps2[1]]);
+                            } else {
+                                st2 = 0;
                             }
+                        }
+                        if (st2 & 2) != 0 {
+                            let cspd = if speed >= 4 {
+                                4
+                            } else if (st2 & (1 << 9)) != 0 {
+                                2 // Low-Speed
+                            } else if (st2 & (1 << 10)) != 0 {
+                                3 // High-Speed
+                            } else {
+                                1 // Full-Speed
+                            };
+                            let child_route = route_string | (((hp as u32) & 0xF) << ((depth as u32) * 4));
+                            self.enumerate_device(root_port, child_route, slot_id, hp, cspd, depth + 1);
                         }
                     }
                 }
-            }
-            for (hp, cspd) in children {
-                self.enumerate_device(root_port, hp as u32, slot_id, hp, cspd);
             }
             return;
         }
@@ -890,7 +970,9 @@ pub fn init() {
                     let next = ((cap >> 8) & 0xFF) as usize;
                     if id == 1 {
                         w32(mmio, off, cap | (1 << 24));
-                        for _ in 0..500_000 {
+                        let t0 = interrupts::ticks();
+                        let lim = ((500 * interrupts::TIMER_HZ) / 1000).max(30);
+                        while interrupts::ticks().wrapping_sub(t0) < lim {
                             if (r32(mmio, off) & (1 << 16)) == 0 {
                                 break;
                             }
@@ -911,14 +993,18 @@ pub fn init() {
             // 2. Halt & Reset controller (HCRST)
             let cmd = r32(op, 0x00);
             w32(op, 0x00, cmd & !1);
-            for _ in 0..500_000 {
+            let t_halt = interrupts::ticks();
+            let lim_halt = ((300 * interrupts::TIMER_HZ) / 1000).max(18);
+            while interrupts::ticks().wrapping_sub(t_halt) < lim_halt {
                 if (r32(op, 0x04) & 1) != 0 {
                     break;
                 }
                 core::hint::spin_loop();
             }
             w32(op, 0x00, 1 << 1);
-            for _ in 0..1_000_000 {
+            let t_rst = interrupts::ticks();
+            let lim_rst = ((500 * interrupts::TIMER_HZ) / 1000).max(30);
+            while interrupts::ticks().wrapping_sub(t_rst) < lim_rst {
                 if (r32(op, 0x00) & (1 << 1)) == 0 && (r32(op, 0x04) & (1 << 11)) == 0 {
                     break;
                 }
@@ -969,7 +1055,9 @@ pub fn init() {
             // 4. Start controller (Run/Stop = 1)
             w32(op, 0x00, 1);
             let mut running = false;
-            for _ in 0..500_000 {
+            let t_run = interrupts::ticks();
+            let lim_run = ((300 * interrupts::TIMER_HZ) / 1000).max(18);
+            while interrupts::ticks().wrapping_sub(t_run) < lim_run {
                 if (r32(op, 0x04) & 1) == 0 {
                     running = true;
                     break;
@@ -1002,7 +1090,7 @@ pub fn init() {
                 diag: Vec::new(),
             };
 
-            // 5. Ensure Port Power (PP = bit 9) is ON on all root ports & wait 120 ms for real hardware!
+            // 5. Ensure Port Power (PP = bit 9) is ON on all root ports & wait 250 ms for real desktop hardware!
             if ctrl.running {
                 let op = ctrl.mmio + ctrl.cap_len;
                 for p in 0..ctrl.max_ports {
@@ -1012,7 +1100,7 @@ pub fn init() {
                         w32(op, off, (ps & 0x0E01_C3E0) | (1 << 9));
                     }
                 }
-                delay_ms(120);
+                delay_ms(250);
                 for p in 1..=ctrl.max_ports {
                     ctrl.enumerate_port(p);
                 }
@@ -1068,6 +1156,9 @@ pub fn poll_hid() {
                             mouse::inject_hid_event(dx, dy, buttons, wheel);
                         }
                     }
+                    c.queue_hid_trb(hidx);
+                } else if comp != 6 && comp != 22 {
+                    // Re-arm on transient wireless RF / transaction glitches (keep polling alive!)
                     c.queue_hid_trb(hidx);
                 }
             }

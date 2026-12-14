@@ -1,0 +1,10 @@
+[package]
+name = "arns_codecs"
+version = "1.4.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+miniz_oxide = { version = "0.8", default-features = false, features = ["with-alloc"] }
+compcol = { version = "0.8", default-features = false, features = ["alloc", "factory", "bzip2", "zstd", "xz", "lzma", "brotli", "lz4", "snappy", "rar3", "rar5"] }

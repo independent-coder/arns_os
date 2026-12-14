@@ -18,6 +18,8 @@ fn watch_dir(dir: &std::path::Path) {
 
 fn main() {
     watch_dir(std::path::Path::new("kernel/src"));
+    watch_dir(std::path::Path::new("crates/arns_codecs/src"));
+    watch_dir(std::path::Path::new("crates/arns_css/src"));
     watch_dir(std::path::Path::new("crates/rusty_h264-accel/src"));
     println!("cargo:rerun-if-changed=kernel/Cargo.toml");
     println!("cargo:rerun-if-changed=kernel/x86_64-arns_os.json");
@@ -107,9 +109,9 @@ fn main() {
         }
     }
 
-    let mut uefi_cfg = bootloader::BootConfig::default();
-    uefi_cfg.frame_buffer.minimum_framebuffer_width = Some(1920);
-    uefi_cfg.frame_buffer.minimum_framebuffer_height = Some(1080);
+    // Keep UEFI's active GOP display mode untouched (None/None) so real GPUs
+    // (NVIDIA/AMD over DisplayPort/HDMI) never drop monitor sync via gop.set_mode().
+    let uefi_cfg = bootloader::BootConfig::default();
 
     bootloader::UefiBoot::new(&kernel)
         .set_boot_config(&uefi_cfg)

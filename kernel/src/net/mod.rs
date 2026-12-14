@@ -50,13 +50,22 @@ static NET: Mutex<NetState> = Mutex::new(NetState {
 /// Probe all registered Ethernet NIC drivers and bind the first detected device.
 /// To add a new NIC driver, implement `drivers::NetDevice` and add a probe line here!
 pub fn init() {
-    let mut nic = NIC_DEV.lock();
-    if let Some(dev) = e1000::probe() {
-        *nic = Some(Box::new(dev));
-    } else if let Some(dev) = rtl8125::probe() {
-        *nic = Some(Box::new(dev));
-    } else if let Some(dev) = rtl8168::probe() {
-        *nic = Some(Box::new(dev));
+    {
+        let mut nic = NIC_DEV.lock();
+        if let Some(dev) = e1000::probe() {
+            *nic = Some(Box::new(dev));
+        } else if let Some(dev) = rtl8125::probe() {
+            *nic = Some(Box::new(dev));
+        } else if let Some(dev) = rtl8168::probe() {
+            *nic = Some(Box::new(dev));
+        }
+    }
+    // Automatically acquire a real LAN IPv4 / Gateway / DNS at boot when link is up
+    // (2 quick attempts; silently falls back to 10.0.2.15 if offline).
+    if nic_is_present() && nic_link_up() {
+        if !dhcp_inner(true, 60) {
+            let _ = dhcp_inner(true, 80);
+        }
     }
 }
 
@@ -333,20 +342,30 @@ pub fn print_info() {
 
 /// Acquire IPv4, Subnet Mask, Gateway, and DNS dynamically via DHCP (UDP 68 -> 67).
 pub fn dhcp() {
+    let _ = dhcp_inner(false, 240);
+}
+
+fn dhcp_inner(quiet: bool, wait_ticks: u64) -> bool {
     if !nic_is_present() {
-        println!("No Ethernet NIC detected.");
-        return;
+        if !quiet {
+            println!("No Ethernet NIC detected.");
+        }
+        return false;
     }
     let Some(mac) = nic_mac() else {
-        return;
+        return false;
     };
     if !nic_link_up() {
-        println!("DHCP: Ethernet link is DOWN (check cable).");
-        return;
+        if !quiet {
+            println!("DHCP: Ethernet link is DOWN (check cable).");
+        }
+        return false;
     }
 
     let xid: u32 = 0x4152_4E53 ^ (interrupts::ticks() as u32); // "ARNS"
-    println!("DHCP: Sending DISCOVER...");
+    if !quiet {
+        println!("DHCP: Sending DISCOVER...");
+    }
 
     let build_dhcp = |msg_type: u8, req_ip: Option<[u8; 4]>, server_id: Option<[u8; 4]>| -> Vec<u8> {
         let mut p = Vec::with_capacity(300);
@@ -442,7 +461,7 @@ pub fn dhcp() {
     let wait_dhcp = |expected_type: u8| -> Option<([u8; 4], [u8; 4], [u8; 4], [u8; 4], [u8; 4])> {
         let mut buf = [0u8; 2048];
         let start = interrupts::ticks();
-        while interrupts::ticks().wrapping_sub(start) < 240 {
+        while interrupts::ticks().wrapping_sub(start) < wait_ticks {
             if let Some(len) = nic_recv(&mut buf) {
                 if len < 14 + 20 + 8 {
                     continue;
@@ -475,28 +494,38 @@ pub fn dhcp() {
 
     let disc = build_dhcp(1, None, None);
     if !send_dhcp(&disc) {
-        println!("DHCP: Failed to send DISCOVER.");
-        return;
+        if !quiet {
+            println!("DHCP: Failed to send DISCOVER.");
+        }
+        return false;
     }
 
     let Some((offered_ip, _, _, _, server_id)) = wait_dhcp(2) else {
-        println!("DHCP: Timeout waiting for OFFER.");
-        return;
+        if !quiet {
+            println!("DHCP: Timeout waiting for OFFER.");
+        }
+        return false;
     };
-    println!(
-        "DHCP: Received OFFER {}.{}.{}.{} -> Sending REQUEST...",
-        offered_ip[0], offered_ip[1], offered_ip[2], offered_ip[3]
-    );
+    if !quiet {
+        println!(
+            "DHCP: Received OFFER {}.{}.{}.{} -> Sending REQUEST...",
+            offered_ip[0], offered_ip[1], offered_ip[2], offered_ip[3]
+        );
+    }
 
     let req = build_dhcp(3, Some(offered_ip), Some(server_id));
     if !send_dhcp(&req) {
-        println!("DHCP: Failed to send REQUEST.");
-        return;
+        if !quiet {
+            println!("DHCP: Failed to send REQUEST.");
+        }
+        return false;
     }
 
     let Some((ip, mask, gateway, dns, _)) = wait_dhcp(5) else {
-        println!("DHCP: Timeout waiting for ACK.");
-        return;
+        if !quiet {
+            println!("DHCP: Timeout waiting for ACK.");
+        }
+        return false;
     };
 
     {
@@ -508,14 +537,17 @@ pub fn dhcp() {
         st.arp_cache.clear();
     }
 
-    vga_buffer::set_color(Color::LightGreen, Color::Black);
-    println!(
-        "DHCP: Bound {}.{}.{}.{} (GW {}.{}.{}.{}, DNS {}.{}.{}.{})",
-        ip[0], ip[1], ip[2], ip[3],
-        gateway[0], gateway[1], gateway[2], gateway[3],
-        dns[0], dns[1], dns[2], dns[3]
-    );
-    vga_buffer::clear_color();
+    if !quiet {
+        vga_buffer::set_color(Color::LightGreen, Color::Black);
+        println!(
+            "DHCP: Bound {}.{}.{}.{} (GW {}.{}.{}.{}, DNS {}.{}.{}.{})",
+            ip[0], ip[1], ip[2], ip[3],
+            gateway[0], gateway[1], gateway[2], gateway[3],
+            dns[0], dns[1], dns[2], dns[3]
+        );
+        vga_buffer::clear_color();
+    }
+    true
 }
 
 /// Resolve a domain name to an IPv4 address using UDP DNS (port 53).

@@ -129,15 +129,20 @@ static SHELL: Mutex<Shell> = Mutex::new(Shell {
 fn prompt_string(shell: &Shell) -> String {
     if shell.in_ntfs {
         let rw = if crate::ntfs::is_write_allowed() { "[RW]" } else { "" };
+        let vtag = if crate::ntfs::volume_count() > 1 {
+            alloc::format!("ntfs{}", crate::ntfs::active_volume())
+        } else {
+            String::from("ntfs")
+        };
         if shell.ntfs_cwd.is_empty() || shell.ntfs_cwd == "/" {
-            alloc::format!("arns:/ntfs{}> ", rw)
+            alloc::format!("arns:/{}{}> ", vtag, rw)
         } else {
             let cwd = shell.ntfs_cwd.as_str();
             if cwd.len() <= 24 {
-                alloc::format!("arns:/ntfs{}{}> ", rw, cwd)
+                alloc::format!("arns:/{}{}{}> ", vtag, rw, cwd)
             } else {
                 let tail = &cwd[cwd.len() - 21..];
-                alloc::format!("arns:/ntfs{}/...{}> ", rw, tail)
+                alloc::format!("arns:/{}{}/...{}> ", vtag, rw, tail)
             }
         }
     } else if !shell.in_fat32 {
@@ -344,13 +349,69 @@ pub fn handle_key(key: DecodedKey) {
                 if let Ok(current_owned) = core::str::from_utf8(&shell.ed.buf).map(|s| s.to_string()) {
                     let current = current_owned.as_str();
                     let prev_len = shell.ed.buf.len();
-                    let completed: Option<String> = if let Some((before_last_sp, last_tok)) = current.rsplit_once(' ') {
+                    // For single-path commands (cd, ls, video, view, getexif, cat, play), split at the FIRST space
+                    // so filenames with spaces (common on NTFS!) autocomplete seamlessly.
+                    let split_arg = if let Some((first_cmd, rest)) = current.split_once(' ') {
+                        let c_low = first_cmd.trim().to_ascii_lowercase();
+                        if matches!(
+                            c_low.as_str(),
+                            "cd" | "ls" | "dir" | "video" | "playvid" | "view" | "getexif" | "exif" | "cat" | "play" | "hex" | "hexdump"
+                        ) {
+                            Some((first_cmd, rest))
+                        } else {
+                            current.rsplit_once(' ')
+                        }
+                    } else {
+                        None
+                    };
+                    let completed: Option<String> = if let Some((before_last_sp, last_tok)) = split_arg {
                         let (dir_prefix, file_prefix) = match last_tok.rsplit_once('/') {
                             Some((d, f)) => (Some(d), f),
                             None => (None, last_tok),
                         };
                         let prefix_low = file_prefix.to_ascii_lowercase();
-                        let entries: Vec<(String, bool)> = if shell.in_fat32 {
+                        let entries: Vec<(String, bool)> = if dir_prefix == Some("") && last_tok.starts_with('/') {
+                            // Root virtual mount points (/arns, /ntfs0..N, /fat0..N, /usb0..N, /ahciN, /nvmeN)
+                            let mut mounts: Vec<(String, bool)> = alloc::vec![
+                                (String::from("arns"), true),
+                                (String::from("fat"), true),
+                                (String::from("usb"), true),
+                                (String::from("ntfs"), true),
+                            ];
+                            let nvols = crate::ntfs::list_volumes();
+                            for (vi, label, _, _, _) in &nvols {
+                                mounts.push((alloc::format!("ntfs{}", vi), true));
+                                let dev_alias = if let Some(num) = label.strip_prefix("sata") {
+                                    alloc::format!("ahci{}", num)
+                                } else {
+                                    label.clone()
+                                };
+                                if !mounts.iter().any(|(m, _)| m == &dev_alias) {
+                                    mounts.push((dev_alias, true));
+                                }
+                            }
+                            let fvols = crate::fat32::list_volumes();
+                            let mut usb_idx = 0usize;
+                            for fv in &fvols {
+                                mounts.push((alloc::format!("fat{}", fv.index), true));
+                                if fv.device.starts_with("usb") {
+                                    mounts.push((alloc::format!("usb{}", usb_idx), true));
+                                    usb_idx += 1;
+                                }
+                            }
+                            mounts
+                        } else if shell.in_ntfs {
+                            let base_dir = if shell.ntfs_cwd.is_empty() { "/" } else { shell.ntfs_cwd.as_str() };
+                            let target_dir = match dir_prefix {
+                                Some(d) => resolve_fat_path(base_dir, if d.is_empty() { "/" } else { d }),
+                                None => base_dir.to_string(),
+                            };
+                            crate::ntfs::list_dir(&target_dir)
+                                .unwrap_or_default()
+                                .into_iter()
+                                .map(|e| (e.name, e.is_dir))
+                                .collect()
+                        } else if shell.in_fat32 {
                             let base_dir = if shell.fat_cwd.is_empty() { "/" } else { shell.fat_cwd.as_str() };
                             let target_dir = match dir_prefix {
                                 Some(d) => resolve_fat_path(base_dir, if d.is_empty() { "/" } else { d }),
@@ -1605,8 +1666,12 @@ fn execute_single(line: &str) {
             } else if arg.starts_with("http://") || arg.starts_with("https://") {
                 crate::video::start(arg);
             } else {
+                let (in_ntfs, ncwd) = cwd_is_ntfs();
                 let (in_fat, cwd) = cwd_is_fat32();
-                if in_fat {
+                if in_ntfs {
+                    let p = resolve_fat_path(&ncwd, arg);
+                    crate::video::start_in_ntfs(arg, &p);
+                } else if in_fat {
                     let p = resolve_fat_path(&cwd, arg);
                     crate::video::start_in_fat32(arg, &p);
                 } else {
@@ -2521,17 +2586,33 @@ fn execute_single(line: &str) {
         "getexif" | "exif" => {
             if arg.is_empty() {
                 println!("Usage: getexif <file> (inspects EXIF/TIFF/JFIF/SOF/PNG/BMP/IAZ metadata)");
-            } else if is_pattern(arg) {
-                let targets = expand_files(arg);
-                if targets.is_empty() {
-                    println!("No files match '{}'.", arg);
-                } else {
-                    for f in targets {
-                        crate::exif::run(&f);
-                    }
-                }
             } else {
-                crate::exif::run(&resolve_arns_path(arg));
+                let (in_ntfs, ncwd) = cwd_is_ntfs();
+                let (in_fat, fcwd) = cwd_is_fat32();
+                if in_ntfs {
+                    let p = resolve_fat_path(&ncwd, arg);
+                    match crate::ntfs::read_file_head(&p, 16 * 1024 * 1024) {
+                        Ok((data, _total_sz)) => crate::exif::run_bytes(arg, &data),
+                        Err(e) => println!("getexif NTFS error: {} ('{}')", e, p),
+                    }
+                } else if in_fat {
+                    let p = resolve_fat_path(&fcwd, arg);
+                    match crate::fat32::read_file(&p) {
+                        Ok(data) => crate::exif::run_bytes(arg, &data),
+                        Err(e) => println!("getexif FAT32 error: {} ('{}')", e, p),
+                    }
+                } else if is_pattern(arg) {
+                    let targets = expand_files(arg);
+                    if targets.is_empty() {
+                        println!("No files match '{}'.", arg);
+                    } else {
+                        for f in targets {
+                            crate::exif::run(&f);
+                        }
+                    }
+                } else {
+                    crate::exif::run(&resolve_arns_path(arg));
+                }
             }
         }
         "ping" => {
@@ -2919,11 +3000,37 @@ fn execute_single(line: &str) {
                 s.arns_cwd.clear();
                 s.fat_cwd.clear();
                 s.ntfs_cwd.clear();
-            } else if target == "/ntfs" || target.starts_with("/ntfs/") {
-                if crate::ntfs::volume_count() == 0 {
+            } else if target == "/ntfs"
+                || target.starts_with("/ntfs/")
+                || (target.starts_with("/ntfs")
+                    && target[5..].chars().next().map(|c| c.is_ascii_digit()).unwrap_or(false))
+            {
+                let vcnt = crate::ntfs::volume_count();
+                if vcnt == 0 {
                     println!("No NTFS volume found on NVMe or AHCI SATA drives.");
                 } else {
-                    let sub = target.strip_prefix("/ntfs").unwrap_or("");
+                    let after = &target[5..];
+                    let (vol_opt, sub) = if after.is_empty() || after.starts_with('/') {
+                        (None, after)
+                    } else {
+                        let (num_str, rest) = match after.find('/') {
+                            Some(i) => (&after[..i], &after[i..]),
+                            None => (after, ""),
+                        };
+                        match num_str.parse::<usize>() {
+                            Ok(n) => (Some(n), rest),
+                            Err(_) => {
+                                println!("Invalid NTFS volume '{}'. Available: /ntfs0 .. /ntfs{}", target, vcnt - 1);
+                                return;
+                            }
+                        }
+                    };
+                    if let Some(vidx) = vol_opt {
+                        if !crate::ntfs::select_volume(vidx) {
+                            println!("NTFS volume {} not found (available: 0..{}). Try 'ntfs' to list volumes.", vidx, vcnt - 1);
+                            return;
+                        }
+                    }
                     let path = if sub.is_empty() { String::from("/") } else { resolve_fat_path("/", sub) };
                     if crate::ntfs::list_dir(&path).is_ok() {
                         let mut s = SHELL.lock();
@@ -2931,15 +3038,34 @@ fn execute_single(line: &str) {
                         s.in_ntfs = true;
                         s.ntfs_cwd = path;
                     } else {
-                        println!("Directory not found on NTFS: '{}'", path);
+                        println!("Directory not found on NTFS volume {}: '{}'", crate::ntfs::active_volume(), path);
                     }
                 }
-            } else if target == "/usb" || target.starts_with("/usb/") {
+            } else if target == "/usb"
+                || target.starts_with("/usb/")
+                || (target.starts_with("/usb")
+                    && target[4..].chars().next().map(|c| c.is_ascii_digit()).unwrap_or(false))
+            {
                 let vols = crate::fat32::list_volumes();
-                let usb_vol = vols.iter().find(|v| v.device.starts_with("usb"));
-                if let Some(v) = usb_vol {
+                let usb_vols: Vec<_> = vols.iter().filter(|v| v.device.starts_with("usb")).collect();
+                let after = &target[4..];
+                let (uidx, sub) = if after.is_empty() || after.starts_with('/') {
+                    (0usize, after)
+                } else {
+                    let (num_str, rest) = match after.find('/') {
+                        Some(i) => (&after[..i], &after[i..]),
+                        None => (after, ""),
+                    };
+                    match num_str.parse::<usize>() {
+                        Ok(n) => (n, rest),
+                        Err(_) => {
+                            println!("Invalid USB volume '{}'.", target);
+                            return;
+                        }
+                    }
+                };
+                if let Some(v) = usb_vols.get(uidx) {
                     let _ = crate::fat32::mount(v.index);
-                    let sub = target.strip_prefix("/usb").unwrap_or("");
                     let path = if sub.is_empty() { String::from("/") } else { resolve_fat_path("/", sub) };
                     if crate::fat32::list_dir(&path).is_ok() {
                         let mut s = SHELL.lock();
@@ -2948,17 +3074,42 @@ fn execute_single(line: &str) {
                         s.fat_prefix = "usb";
                         s.fat_cwd = path;
                     } else {
-                        println!("Directory not found on USB: '{}'", path);
+                        println!("Directory not found on USB{}: '{}'", uidx, path);
                     }
                 } else {
-                    println!("No USB FAT32 volume found. Try 'lsusb rescan'.");
+                    println!("No USB{} FAT32 volume found (found {}). Try 'lsusb rescan'.", uidx, usb_vols.len());
                 }
-            } else if target == "/fat" || target.starts_with("/fat/") {
+            } else if target == "/fat"
+                || target.starts_with("/fat/")
+                || (target.starts_with("/fat")
+                    && target[4..].chars().next().map(|c| c.is_ascii_digit()).unwrap_or(false))
+            {
                 let vols = crate::fat32::list_volumes();
                 if vols.is_empty() {
                     println!("No FAT32 volume found. Try 'fat32 rescan'.");
                 } else {
-                    let sub = target.strip_prefix("/fat").unwrap_or("");
+                    let after = &target[4..];
+                    let (vol_opt, sub) = if after.is_empty() || after.starts_with('/') {
+                        (None, after)
+                    } else {
+                        let (num_str, rest) = match after.find('/') {
+                            Some(i) => (&after[..i], &after[i..]),
+                            None => (after, ""),
+                        };
+                        match num_str.parse::<usize>() {
+                            Ok(n) => (Some(n), rest),
+                            Err(_) => {
+                                println!("Invalid FAT32 volume '{}'.", target);
+                                return;
+                            }
+                        }
+                    };
+                    if let Some(fidx) = vol_opt {
+                        if fidx >= vols.len() || crate::fat32::mount(vols[fidx].index).is_err() {
+                            println!("FAT32 volume {} not found (available: 0..{}).", fidx, vols.len().saturating_sub(1));
+                            return;
+                        }
+                    }
                     let path = if sub.is_empty() { String::from("/") } else { resolve_fat_path("/", sub) };
                     if crate::fat32::list_dir(&path).is_ok() {
                         let mut s = SHELL.lock();
@@ -2968,6 +3119,47 @@ fn execute_single(line: &str) {
                         s.fat_cwd = path;
                     } else {
                         println!("Directory not found on FAT32: '{}'", path);
+                    }
+                }
+            } else if target.starts_with("/ahci") || target.starts_with("/sata") || target.starts_with("/nvme") {
+                // Direct device alias navigation from `lsblk` names: /ahci0, /ahci1, /sata0, /nvme0, /nvme1...
+                let stripped = &target[1..];
+                let (dev_tok, sub) = match stripped.find('/') {
+                    Some(i) => (&stripped[..i], &stripped[i..]),
+                    None => (stripped, ""),
+                };
+                let ntfs_match_label = if let Some(n) = dev_tok.strip_prefix("ahci") {
+                    alloc::format!("sata{}", n)
+                } else {
+                    dev_tok.to_string()
+                };
+                let path = if sub.is_empty() { String::from("/") } else { resolve_fat_path("/", sub) };
+                let nvols = crate::ntfs::list_volumes();
+                if let Some((vidx, _, _, _, _)) = nvols.iter().find(|(_, lbl, _, _, _)| lbl == &ntfs_match_label) {
+                    let _ = crate::ntfs::select_volume(*vidx);
+                    if crate::ntfs::list_dir(&path).is_ok() {
+                        let mut s = SHELL.lock();
+                        s.in_fat32 = false;
+                        s.in_ntfs = true;
+                        s.ntfs_cwd = path;
+                    } else {
+                        println!("Directory not found on {} (NTFS vol {}): '{}'", dev_tok, vidx, path);
+                    }
+                } else {
+                    let fvols = crate::fat32::list_volumes();
+                    if let Some(fv) = fvols.iter().find(|v| v.device == dev_tok || v.device == ntfs_match_label) {
+                        let _ = crate::fat32::mount(fv.index);
+                        if crate::fat32::list_dir(&path).is_ok() {
+                            let mut s = SHELL.lock();
+                            s.in_fat32 = true;
+                            s.in_ntfs = false;
+                            s.fat_prefix = "fat";
+                            s.fat_cwd = path;
+                        } else {
+                            println!("Directory not found on {} (FAT32): '{}'", dev_tok, path);
+                        }
+                    } else {
+                        println!("No mounted NTFS or FAT32 volume found on '{}'. Try 'ntfs' or 'fat32' to list volumes.", dev_tok);
                     }
                 }
             } else {

@@ -632,6 +632,10 @@ pub fn select_volume(idx: usize) -> bool {
     }
 }
 
+pub fn active_volume() -> usize {
+    NTFS.lock().active
+}
+
 pub fn list_dir(path: &str) -> Result<Vec<NtfsEntry>, &'static str> {
     let st = NTFS.lock();
     let vol = st.volumes.get(st.active).ok_or("No NTFS volume mounted")?;
@@ -650,6 +654,46 @@ pub fn read_file(path: &str) -> Result<Vec<u8>, &'static str> {
         return Err("Cannot read a directory");
     }
     vol.read_file_by_mft(mft)
+}
+
+/// Fast header/slice reader for NTFS files (avoids loading multi-GB MP4s for `getexif`).
+pub fn read_file_head(path: &str, max_bytes: usize) -> Result<(Vec<u8>, usize), &'static str> {
+    let st = NTFS.lock();
+    let vol = st.volumes.get(st.active).ok_or("No NTFS volume mounted")?;
+    let (mft, is_dir) = vol.resolve_path(path).ok_or("NTFS file not found")?;
+    if is_dir {
+        return Err("Cannot read a directory");
+    }
+    let rec = vol.read_mft_record(mft).ok_or("Failed to read MFT record")?;
+    let attr = NtfsVolume::find_attr(&rec, 0x80, true).ok_or("No default $DATA stream found")?;
+    if attr[8] == 0 {
+        if attr.len() < 24 {
+            return Err("Truncated resident $DATA");
+        }
+        let val_len = u32::from_le_bytes(attr[16..20].try_into().unwrap()) as usize;
+        let val_off = u16::from_le_bytes([attr[20], attr[21]]) as usize;
+        if val_off + val_len > attr.len() {
+            return Err("Invalid resident $DATA bounds");
+        }
+        let take = val_len.min(max_bytes);
+        Ok((attr[val_off..val_off + take].to_vec(), val_len))
+    } else {
+        if attr.len() < 64 {
+            return Err("Truncated non-resident $DATA");
+        }
+        let runs_off = u16::from_le_bytes([attr[32], attr[33]]) as usize;
+        let real_size = u64::from_le_bytes(attr[48..56].try_into().unwrap()) as usize;
+        if runs_off >= attr.len() {
+            return Err("Invalid data runs offset");
+        }
+        let runs = decode_data_runs(&attr[runs_off..]);
+        let take = real_size.min(max_bytes);
+        let mut out = vec![0u8; take];
+        if take > 0 && !vol.read_runs_bytes(&runs, 0, &mut out) {
+            return Err("Disk read failed while reading NTFS head");
+        }
+        Ok((out, real_size))
+    }
 }
 
 /// Safe in-place overwrite of an existing non-resident NTFS file (requires `-allow-write-access`).

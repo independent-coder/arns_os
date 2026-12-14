@@ -19,6 +19,7 @@ static TICKS: AtomicU64 = AtomicU64::new(0);
 static KBD_IRQS: AtomicU64 = AtomicU64::new(0);
 static MOUSE_IRQS: AtomicU64 = AtomicU64::new(0);
 static CPU_LOAD_PERMILLE: AtomicU64 = AtomicU64::new(0);
+static LAST_CPU_SAMPLE_TICK: AtomicU64 = AtomicU64::new(0);
 static TSC_PER_MS: AtomicU64 = AtomicU64::new(2_000_000);
 
 pub fn ticks() -> u64 {
@@ -35,9 +36,15 @@ pub fn mouse_irqs() -> u64 {
 
 pub fn set_cpu_load_permille(permille: u64) {
     CPU_LOAD_PERMILLE.store(permille.min(1000), Ordering::Relaxed);
+    LAST_CPU_SAMPLE_TICK.store(TICKS.load(Ordering::Relaxed), Ordering::Relaxed);
 }
 
 pub fn cpu_load_permille() -> u64 {
+    let last = LAST_CPU_SAMPLE_TICK.load(Ordering::Relaxed);
+    let now = TICKS.load(Ordering::Relaxed);
+    if last > 0 && now.saturating_sub(last) > TIMER_HZ / 2 {
+        return 1000;
+    }
     CPU_LOAD_PERMILLE.load(Ordering::Relaxed)
 }
 
@@ -870,6 +877,10 @@ pub fn process_keyboard_events() {
                 crate::raycast::handle_event(key_event);
             } else if let Some(key) = decode_key_with_locale(&mut keyboard, key_event) {
                 drop(keyboard);
+                if matches!(key, DecodedKey::RawKey(KeyCode::F11)) {
+                    crate::perf_hud::toggle();
+                    continue;
+                }
                 if matches!(key, DecodedKey::RawKey(KeyCode::F12) | DecodedKey::RawKey(KeyCode::PrintScreen)) {
                     let comp = if shift_held() {
                         !crate::fb::screenshot_compressed_default()

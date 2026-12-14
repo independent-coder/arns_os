@@ -14,6 +14,7 @@ mod fs;
 mod interrupts;
 mod memory;
 mod net;
+mod perf_hud;
 mod sched;
 mod script;
 mod services;
@@ -101,6 +102,7 @@ fn wait_ticks(ticks: u64) {
         if now != last {
             last = now;
             sound::tick();
+            perf_hud::tick();
         }
     }
 }
@@ -311,6 +313,7 @@ pub fn hlt_loop() -> ! {
                 idle_cycles = 0;
             }
             sound::tick();
+            perf_hud::tick();
 
             services::poll();
             ac97::poll();

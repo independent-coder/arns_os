@@ -724,15 +724,19 @@ pub fn decode_video_frame_rgb(data: &[u8], frame_idx: usize) -> Result<(usize, u
 
 
 pub fn start(path: &str) {
-    start_internal(path, None, false);
+    start_internal(path, None, None, false);
 }
 
 pub fn start_from_gui(path: &str) {
-    start_internal(path, None, true);
+    start_internal(path, None, None, true);
 }
 
 pub fn start_in_fat32(display_name: &str, fat_path: &str) {
-    start_internal(display_name, Some(fat_path), false);
+    start_internal(display_name, Some(fat_path), None, false);
+}
+
+pub fn start_in_ntfs(display_name: &str, ntfs_path: &str) {
+    start_internal(display_name, None, Some(ntfs_path), false);
 }
 
 fn draw_loading_overlay(filename: &str, stage: &str, pct: usize, detail: &str) {
@@ -774,7 +778,7 @@ fn draw_loading_overlay(filename: &str, stage: &str, pct: usize, detail: &str) {
     });
 }
 
-fn start_internal(display_name: &str, fat_path: Option<&str>, from_gui: bool) {
+fn start_internal(display_name: &str, fat_path: Option<&str>, ntfs_path: Option<&str>, from_gui: bool) {
     // Always release any previous video & audio buffers BEFORE allocating a new one!
     ac97::stop();
     ACTIVE.store(false, Ordering::Relaxed);
@@ -828,7 +832,7 @@ fn start_internal(display_name: &str, fat_path: Option<&str>, from_gui: bool) {
                 return;
             }
         }
-    } else if fat_path.is_none() {
+    } else if fat_path.is_none() && ntfs_path.is_none() {
         if let Some((p, flen)) = try_open_streaming_mp4(display_name) {
             let sz_str = crate::shell::fmt_size(flen as u64);
             if from_gui {
@@ -877,6 +881,31 @@ fn start_internal(display_name: &str, fat_path: Option<&str>, from_gui: bool) {
             let flen = r.len();
             (r, p, None, flen)
         }
+    } else if let Some(np) = ntfs_path {
+        let r = match crate::ntfs::read_file(np) {
+            Ok(data) => data,
+            Err(e) => {
+                if !from_gui {
+                    crate::println!("ArnsVideo: Cannot load '{}' from NTFS ({}).", display_name, e);
+                }
+                return;
+            }
+        };
+        let sz_str = crate::shell::fmt_size(r.len() as u64);
+        if !from_gui {
+            crate::println!("ArnsVideo: Buffered {} from NTFS — parsing container & indexing tracks...", sz_str);
+        }
+        let p = match parse_video(&r) {
+            Ok(p) => p,
+            Err(e) => {
+                if !from_gui {
+                    crate::println!("ArnsVideo error: {}", e);
+                }
+                return;
+            }
+        };
+        let flen = r.len();
+        (r, p, None, flen)
     } else {
         let Some(r) = fat_path.and_then(|fp| fat32::read_file(fp).ok()) else {
             if !from_gui {
