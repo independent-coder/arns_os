@@ -102,6 +102,10 @@ pub fn parse_video(data: &[u8]) -> Result<ParsedVideo, &'static str> {
     if data.len() >= 12 && &data[4..8] == b"ftyp" {
         return parse_mp4(data);
     }
+    // 0b. MKV / WebM (Matroska EBML): 0x1A45DFA3 magic
+    if crate::codecs::mkv::is_mkv(data) {
+        return crate::codecs::mkv::parse_mkv(data);
+    }
 
     if data.len() >= 12 && &data[0..4] == b"RIFF" && &data[8..12] == b"AVI " {
         let mut frames = Vec::new();

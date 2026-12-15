@@ -188,17 +188,50 @@ impl Framebuffer {
         }
     }
 
+    /// High-throughput 128-bit SSE2 non-temporal streaming copy to PCIe VRAM (`MOVNTDQ`),
+    /// bypassing L1/L2 cache pollution and cutting 1080p60 tearing & frame drops on real GPUs.
+    #[inline]
+    unsafe fn copy_to_vram_fast(src: *const u8, dst: *mut u8, len: usize) {
+        #[cfg(target_arch = "x86_64")]
+        unsafe {
+            use core::arch::x86_64::{__m128i, _mm_loadu_si128, _mm_sfence, _mm_stream_si128};
+            let mut off = 0usize;
+            // Align `dst` to 16 bytes for MOVNTDQ
+            let mis = (dst as usize) & 15;
+            if mis != 0 {
+                let head = (16 - mis).min(len);
+                core::ptr::copy_nonoverlapping(src, dst, head);
+                off = head;
+            }
+            while off + 64 <= len {
+                let v0 = _mm_loadu_si128(src.add(off) as *const __m128i);
+                let v1 = _mm_loadu_si128(src.add(off + 16) as *const __m128i);
+                let v2 = _mm_loadu_si128(src.add(off + 32) as *const __m128i);
+                let v3 = _mm_loadu_si128(src.add(off + 48) as *const __m128i);
+                _mm_stream_si128(dst.add(off) as *mut __m128i, v0);
+                _mm_stream_si128(dst.add(off + 16) as *mut __m128i, v1);
+                _mm_stream_si128(dst.add(off + 32) as *mut __m128i, v2);
+                _mm_stream_si128(dst.add(off + 48) as *mut __m128i, v3);
+                off += 64;
+            }
+            if off < len {
+                core::ptr::copy_nonoverlapping(src.add(off), dst.add(off), len - off);
+            }
+            _mm_sfence();
+        }
+        #[cfg(not(target_arch = "x86_64"))]
+        unsafe {
+            core::ptr::copy_nonoverlapping(src, dst, len);
+        }
+    }
+
     pub fn present(&self) {
         if self.buf_len > 0 {
             if crate::perf_hud::present_composited(self, self.back.as_ptr() as *const u8) {
                 return;
             }
             unsafe {
-                core::ptr::copy_nonoverlapping(
-                    self.back.as_ptr() as *const u8,
-                    self.vram,
-                    self.buf_len,
-                );
+                Self::copy_to_vram_fast(self.back.as_ptr() as *const u8, self.vram, self.buf_len);
             }
         }
     }

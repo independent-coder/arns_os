@@ -339,6 +339,7 @@ fn is_img_ext(lower: &str) -> bool {
 
 fn is_vid_ext(lower: &str) -> bool {
     lower.ends_with(".mp4") || lower.ends_with(".mov") || lower.ends_with(".m4v")
+        || lower.ends_with(".mkv") || lower.ends_with(".webm")
         || lower.ends_with(".h265") || lower.ends_with(".hevc") || lower.ends_with(".h264")
         || lower.ends_with(".avi") || lower.ends_with(".mpg")
 }

@@ -239,6 +239,7 @@ struct PlaylistItem {
 
 struct PlayerState {
     fat_dir: Option<String>,
+    ntfs_dir: Option<String>,
     playlist: Vec<PlaylistItem>,
     pl_scroll: usize,
     current_idx: usize,
@@ -317,6 +318,17 @@ fn list_audio_in_fat(dir: &str) -> Vec<PlaylistItem> {
     out
 }
 
+fn list_audio_in_ntfs(dir: &str) -> Vec<PlaylistItem> {
+    let mut out: Vec<PlaylistItem> = crate::ntfs::list_dir(dir)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|e| !e.is_dir && is_audio_file(&e.name))
+        .map(|e| PlaylistItem { path: e.name, size: e.size })
+        .collect();
+    out.sort_by(|a, b| a.path.to_ascii_lowercase().cmp(&b.path.to_ascii_lowercase()));
+    out
+}
+
 fn next_track_index(st: &mut PlayerState, step: isize) -> usize {
     let len = st.playlist.len();
     if len <= 1 {
@@ -346,7 +358,10 @@ fn load_track(st: &mut PlayerState, idx: usize) {
     }
     let name = st.playlist[idx].path.clone();
 
-    let data_opt = if let Some(ref dir) = st.fat_dir {
+    let data_opt = if let Some(ref dir) = st.ntfs_dir {
+        let full = if dir == "/" || dir.is_empty() { format!("/{}", name) } else { format!("{}/{}", dir.trim_end_matches('/'), name) };
+        crate::ntfs::read_file(&full).ok()
+    } else if let Some(ref dir) = st.fat_dir {
         let full = if dir == "/" || dir.is_empty() { format!("/{}", name) } else { format!("{}/{}", dir.trim_end_matches('/'), name) };
         crate::fat32::read_file(&full).ok()
     } else {
@@ -409,6 +424,7 @@ pub fn start_arns(path: &str) {
 
     let mut st = PlayerState {
         fat_dir: None,
+        ntfs_dir: None,
         playlist,
         pl_scroll: 0,
         current_idx: start_idx,
@@ -462,6 +478,61 @@ pub fn start_fat32(dir: &str, name: Option<&str>) {
 
     let mut st = PlayerState {
         fat_dir: Some(dir.to_string()),
+        ntfs_dir: None,
+        playlist,
+        pl_scroll: 0,
+        current_idx: start_idx,
+        codec: "PCM",
+        meta: TrackMeta {
+            title: String::new(),
+            artist: String::new(),
+            album: String::new(),
+            specs: String::new(),
+        },
+        repeat: RepeatMode::All,
+        shuffle: false,
+        vis_mode: 0,
+        bars: [0; 32],
+        peaks: [0; 32],
+        peak_hold: [0; 32],
+        vu_level: 0,
+        spin_angle: 0,
+        rng: crate::interrupts::ticks() ^ 0x5A5A_4242,
+        saved_vol: ac97::volume().max(50),
+        status: String::from("Loading..."),
+        started_track: false,
+        prev_left: false,
+        mouse_x: 400,
+        mouse_y: 300,
+    };
+    load_track(&mut st, start_idx);
+    *STATE.lock() = Some(st);
+    ACTIVE.store(true, Ordering::Relaxed);
+    update();
+}
+
+pub fn start_ntfs(dir: &str, name: Option<&str>) {
+    if name.is_none() && has_bg_session() && ac97::now_playing().is_some() {
+        let _ = resume_bg();
+        return;
+    }
+    let mut playlist = list_audio_in_ntfs(dir);
+    if let Some(t) = name {
+        if !playlist.iter().any(|x| x.path.eq_ignore_ascii_case(t)) {
+            playlist.insert(0, PlaylistItem { path: t.to_string(), size: 0 });
+        }
+    }
+    if playlist.is_empty() {
+        crate::println!("ArnsPlayer: No audio files found in NTFS '{}'.", dir);
+        return;
+    }
+    let start_idx = name
+        .and_then(|t| playlist.iter().position(|x| x.path.eq_ignore_ascii_case(t)))
+        .unwrap_or(0);
+
+    let mut st = PlayerState {
+        fat_dir: None,
+        ntfs_dir: Some(dir.to_string()),
         playlist,
         pl_scroll: 0,
         current_idx: start_idx,

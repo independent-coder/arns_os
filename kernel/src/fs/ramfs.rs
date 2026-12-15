@@ -46,6 +46,9 @@ impl FileBacking {
 }
 
 static FS: Mutex<BTreeMap<String, FileBacking>> = Mutex::new(BTreeMap::new());
+static MTIMES: Mutex<BTreeMap<String, u64>> = Mutex::new(BTreeMap::new());
+static MTIMES_DIRTY: AtomicBool = AtomicBool::new(false);
+const MTIME_META_KEY: &str = ".arns_mtimes";
 static BACKEND: Mutex<DiskBackend> = Mutex::new(DiskBackend::None);
 static PERSISTENT: AtomicBool = AtomicBool::new(false);
 static DIRTY: AtomicBool = AtomicBool::new(false);
@@ -361,6 +364,17 @@ fn save_to_disk_locked(fs: &mut BTreeMap<String, FileBacking>) -> bool {
         return false;
     }
 
+    // Persist file modification timestamps into the hidden `.arns_mtimes` metadata entry
+    if MTIMES_DIRTY.swap(false, Ordering::Relaxed) {
+        let mtimes = MTIMES.lock();
+        let mut out = Vec::new();
+        for (k, ts) in mtimes.iter() {
+            let line = alloc::format!("{} {}\n", ts, k);
+            out.extend_from_slice(line.as_bytes());
+        }
+        fs.insert(MTIME_META_KEY.to_string(), FileBacking::InRam(out));
+    }
+
     // Partition entries into existing OnDisk (sorted by entry_offset ascending) and InRam
     let mut on_disk: Vec<(String, u64, u64, usize, bool)> = Vec::new();
     let mut in_ram: Vec<String> = Vec::new();
@@ -547,6 +561,73 @@ pub fn init() {
         .or_insert_with(|| FileBacking::InRam(crate::user::build_demo_hello_elf()));
     fs.entry("crash.elf".to_string())
         .or_insert_with(|| FileBacking::InRam(crate::user::build_demo_crash_elf()));
+
+    // Load persisted file modification timestamps if present
+    let meta_bytes = fs.get(MTIME_META_KEY).and_then(|b| match b {
+        FileBacking::InRam(v) => Some(v.clone()),
+        FileBacking::OnDisk { data_offset, len, .. } => {
+            let backend = *BACKEND.lock();
+            if backend == DiskBackend::None || *len > 4 * 1024 * 1024 {
+                None
+            } else {
+                let mut buf = vec![0u8; *len];
+                if read_range(backend, *data_offset, &mut buf) {
+                    Some(buf)
+                } else {
+                    None
+                }
+            }
+        }
+        FileBacking::InRamChunks { chunks, len } => {
+            let mut buf = Vec::with_capacity(*len);
+            for c in chunks {
+                buf.extend_from_slice(c);
+            }
+            Some(buf)
+        }
+    });
+    if let Some(bytes) = meta_bytes {
+        if let Ok(text) = core::str::from_utf8(&bytes) {
+            let mut mtimes = MTIMES.lock();
+            for line in text.lines() {
+                if let Some((ts_s, path)) = line.split_once(' ') {
+                    if let Ok(ts) = ts_s.parse::<u64>() {
+                        if ts > 0 && !path.is_empty() {
+                            mtimes.insert(path.to_string(), ts);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Get the modification timestamp (Unix seconds) for an ArnsFS file or directory (0 if unknown).
+pub fn get_mtime(name: &str) -> u64 {
+    let clean = name.trim_matches('/');
+    MTIMES.lock().get(clean).copied().unwrap_or(0)
+}
+
+/// Set the modification timestamp (Unix seconds) for an ArnsFS file (e.g. from FTP `MFMT` or import).
+pub fn set_mtime(name: &str, unix_secs: u64) {
+    let clean = name.trim_matches('/');
+    if !clean.is_empty() && clean != MTIME_META_KEY && unix_secs > 0 {
+        MTIMES.lock().insert(clean.to_string(), unix_secs);
+        MTIMES_DIRTY.store(true, Ordering::Relaxed);
+        mark_dirty();
+    }
+}
+
+#[inline]
+fn stamp_now(name: &str) {
+    let clean = name.trim_matches('/');
+    if !clean.is_empty() && clean != MTIME_META_KEY {
+        let now = crate::rtc::now_unix_secs();
+        if now > 0 {
+            MTIMES.lock().insert(clean.to_string(), now);
+            MTIMES_DIRTY.store(true, Ordering::Relaxed);
+        }
+    }
 }
 
 fn insert_defaults(fs: &mut BTreeMap<String, FileBacking>) {
@@ -716,7 +797,7 @@ pub fn sync() -> bool {
 
 #[inline]
 fn is_dir_marker(k: &str) -> bool {
-    k == ".dir" || k.ends_with("/.dir")
+    k == ".dir" || k.ends_with("/.dir") || k == MTIME_META_KEY
 }
 
 pub fn list() -> Vec<(String, usize)> {
@@ -821,6 +902,7 @@ pub fn read(name: &str) -> Option<Vec<u8>> {
 }
 
 pub fn write(name: &str, data: &[u8]) {
+    stamp_now(name);
     let mut fs = FS.lock();
     fs.insert(name.to_string(), FileBacking::InRam(data.to_vec()));
     let _ = save_to_disk_locked(&mut fs);
@@ -832,16 +914,20 @@ pub fn append(name: &str, data: &[u8]) {
         existing.push(b'\n');
     }
     existing.extend_from_slice(data);
+    stamp_now(name);
     let mut fs = FS.lock();
     fs.insert(name.to_string(), FileBacking::InRam(existing));
     let _ = save_to_disk_locked(&mut fs);
 }
 
 pub fn touch(name: &str) {
+    stamp_now(name);
     let mut fs = FS.lock();
     if !fs.contains_key(name) {
         fs.insert(name.to_string(), FileBacking::InRam(Vec::new()));
         let _ = save_to_disk_locked(&mut fs);
+    } else {
+        mark_dirty();
     }
 }
 
@@ -849,6 +935,8 @@ pub fn remove(name: &str) -> bool {
     let mut fs = FS.lock();
     let removed = fs.remove(name).is_some();
     if removed {
+        MTIMES.lock().remove(name.trim_matches('/'));
+        MTIMES_DIRTY.store(true, Ordering::Relaxed);
         let _ = save_to_disk_locked(&mut fs);
     }
     removed
@@ -872,6 +960,7 @@ pub fn remove_many(names: &[String]) -> usize {
 /// Insert a file into RAM immediately without blocking on a disk flush.
 /// `autosave` automatically flushes 3s after the last write.
 pub fn write_nosync(name: &str, data: Vec<u8>) {
+    stamp_now(name);
     let mut fs = FS.lock();
     fs.insert(name.to_string(), FileBacking::InRam(data));
     mark_dirty();
@@ -879,6 +968,7 @@ pub fn write_nosync(name: &str, data: Vec<u8>) {
 
 /// Zero-copy chunked insert for huge FTP uploads (avoids doubling RAM at end of transfer!).
 pub fn write_chunks_nosync(name: &str, chunks: Vec<Vec<u8>>, total_len: usize) {
+    stamp_now(name);
     let mut fs = FS.lock();
     fs.insert(name.to_string(), FileBacking::InRamChunks { chunks, len: total_len });
     mark_dirty();
@@ -892,6 +982,11 @@ pub fn rename_nosync(old: &str, new: &str) -> bool {
             *disk_name_matches = false;
         }
         fs.insert(new.to_string(), entry);
+        let mut mt = MTIMES.lock();
+        if let Some(ts) = mt.remove(old.trim_matches('/')) {
+            mt.insert(new.trim_matches('/').to_string(), ts);
+            MTIMES_DIRTY.store(true, Ordering::Relaxed);
+        }
         mark_dirty();
         true
     } else {
@@ -999,7 +1094,7 @@ pub fn list_dir(dir: &str) -> Vec<(String, usize, bool)> {
             if !sub_dir.is_empty() {
                 dirs.insert(sub_dir.to_string(), ());
             }
-        } else if !rest.is_empty() && rest != ".dir" {
+        } else if !rest.is_empty() && rest != ".dir" && rest != MTIME_META_KEY {
             files.push((rest.to_string(), v.len(), false));
         }
     }

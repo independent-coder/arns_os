@@ -248,7 +248,7 @@ fn parse_esds_audio(es: &[u8]) -> Option<(u8, Vec<u8>)> {
     if oti != 0 { Some((oti, dsi)) } else { None }
 }
 
-fn parse_avcc(b: &[u8]) -> (Vec<u8>, usize) {
+pub(crate) fn parse_avcc(b: &[u8]) -> (Vec<u8>, usize) {
     let mut extradata = Vec::new();
     if b.len() < 7 || b[0] != 1 {
         return (extradata, 4);
@@ -288,7 +288,7 @@ fn parse_avcc(b: &[u8]) -> (Vec<u8>, usize) {
 }
 
 /// Parse ISO/IEC 14496-15 `hvcC` (HEVCDecoderConfigurationRecord) into Annex-B VPS/SPS/PPS extradata + `nal_len_size`.
-fn parse_hvcc(b: &[u8]) -> (Vec<u8>, usize) {
+pub(crate) fn parse_hvcc(b: &[u8]) -> (Vec<u8>, usize) {
     if b.len() < 23 {
         return (Vec::new(), 4);
     }

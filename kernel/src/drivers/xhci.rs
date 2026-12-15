@@ -528,8 +528,35 @@ impl XhciController {
         // 5b. USB Hub support (class 0x09, up to 3 levels deep — USB 2.0 & USB 3.0 SuperSpeed hubs!)
         if dev_class == 0x09 && depth < 3 {
             self.hubs_found += 1;
+            // Find the Hub's Interrupt IN status-change endpoint from its Config Descriptor
+            // (strict AMD/Intel xHCI 1.1/1.2 requires a valid endpoint when sending Configure Endpoint!).
+            let mut hub_ep: Option<(u8, u16, u8)> = None;
+            let mut hpos = 0usize;
+            while hpos + 2 <= total_len {
+                let blen = desc[hpos] as usize;
+                let btype = desc[hpos + 1];
+                if blen < 2 || hpos + blen > total_len {
+                    break;
+                }
+                if btype == 5 && blen >= 7 {
+                    let ep_addr = desc[hpos + 2];
+                    let bm_attr = desc[hpos + 3];
+                    let mps = u16::from_le_bytes([desc[hpos + 4], desc[hpos + 5]]) & 0x7FF;
+                    let intv = desc[hpos + 6];
+                    if (ep_addr & 0x80) != 0 && (bm_attr & 3) == 3 {
+                        let ep_num = ep_addr & 0x0F;
+                        if ep_num >= 1 && ep_num <= 15 {
+                            hub_ep = Some((ep_num, mps.clamp(1, 64), intv));
+                            break;
+                        }
+                    }
+                }
+                hpos += blen;
+            }
+
             let set_cfg = [0x00, 0x09, cfg_val, 0x00, 0x00, 0x00, 0x00, 0x00];
             if !self.control_transfer(slot_id, &mut ep0, set_cfg, None) {
+                self.diag.push(format!("{}:hub_scfg", tag));
                 return;
             }
             // USB 3.0 Spec §10.14.2.9: SuperSpeed hubs MUST receive SET_HUB_DEPTH before port ops!
@@ -537,14 +564,14 @@ impl XhciController {
                 let set_depth = [0x20, 0x0C, depth, 0x00, 0x00, 0x00, 0x00, 0x00];
                 let _ = self.control_transfer(slot_id, &mut ep0, set_depth, None);
             }
-            // Read USB 2.0 (0x29) or USB 3.0 (0x2A) Hub Descriptor
-            let hub_desc_type = if speed >= 4 { 0x2A } else { 0x29 };
-            let get_hub = [0xA0, 0x06, 0x00, hub_desc_type, 0x00, 0x00, 16, 0x00];
+            // Read USB 2.0 (0x29, 16B) or USB 3.0 (0x2A, 12B) Hub Descriptor
+            let (hub_desc_type, hub_desc_len) = if speed >= 4 { (0x2A, 12u16) } else { (0x29, 16u16) };
+            let get_hub = [0xA0, 0x06, 0x00, hub_desc_type, 0x00, 0x00, hub_desc_len as u8, 0x00];
             let mut n_ports = 4u8;
             let mut pwr_good_ms = 100u64;
             let mut ttt = 0u32;
-            if self.control_transfer(slot_id, &mut ep0, get_hub, Some((desc_p, 16))) {
-                let hd = unsafe { core::slice::from_raw_parts(desc_v as *const u8, 16) };
+            if self.control_transfer(slot_id, &mut ep0, get_hub, Some((desc_p, hub_desc_len))) {
+                let hd = unsafe { core::slice::from_raw_parts(desc_v as *const u8, hub_desc_len as usize) };
                 if hd[2] > 0 {
                     n_ports = hd[2].min(15);
                 }
@@ -557,37 +584,64 @@ impl XhciController {
                 }
             }
             // xHCI 1.1/1.2 §6.2.2.3: Hub=1 (bit 26), NumberOfPorts (DW1 bits 31:24) & TTT (DW2 bits 17:16)
-            // MUST be committed via Configure Endpoint (TRB Type 12), NOT Evaluate Context (Type 13)!
+            // MUST be committed via Configure Endpoint (TRB Type 12) alongside the Hub's Interrupt IN EP!
+            let _hub_ep_ring = hub_ep.and_then(|(ep_num, mps, intv)| {
+                let ring = Ring::new()?;
+                Some((ep_num, mps, intv, ring))
+            });
             unsafe {
                 core::ptr::write_bytes(in_v, 0, 4096);
                 let icc = in_v as *mut u32;
-                write_volatile(icc.add(1), 1 << 0); // Add Slot Context
+                let mut add_flags: u32 = 1 << 0; // Add Slot Context
                 let out_slot = dev_v as *const u32;
                 let in_slot = (in_v as usize + self.ctx_size) as *mut u32;
                 for w in 0..8 {
                     write_volatile(in_slot.add(w), read_volatile(out_slot.add(w)));
                 }
-                let dw0 = read_volatile(in_slot.add(0)) | (1 << 26); // Hub = 1
+                let mut dw0 = read_volatile(in_slot.add(0)) | (1 << 26); // Hub = 1
+                if let Some((ep_num, mps, intv, ref ring)) = _hub_ep_ring {
+                    let dci = (ep_num * 2 + 1) as u32;
+                    add_flags |= 1 << dci;
+                    let old_ent = (dw0 >> 27) & 0x1F;
+                    let new_ent = old_ent.max(dci);
+                    dw0 = (dw0 & !(0x1F << 27)) | (new_ent << 27);
+                    let xhci_intv: u32 = if speed >= 3 {
+                        (intv as u32).saturating_sub(1).clamp(3, 15)
+                    } else {
+                        7
+                    };
+                    let ep_ctx = (in_v as usize + (1 + dci as usize) * self.ctx_size) as *mut u32;
+                    write_volatile(ep_ctx.add(0), xhci_intv << 16);
+                    write_volatile(ep_ctx.add(1), (3 << 1) | (7 << 3) | ((mps as u32) << 16));
+                    write_volatile(ep_ctx.add(2), (ring.phys as u32) | 1);
+                    write_volatile(ep_ctx.add(3), (ring.phys >> 32) as u32);
+                    write_volatile(ep_ctx.add(4), (mps as u32) | ((mps as u32) << 16));
+                }
                 let dw1 = (read_volatile(in_slot.add(1)) & 0x00FF_FFFF) | ((n_ports as u32) << 24);
                 let dw2 = (read_volatile(in_slot.add(2)) & !(0x3 << 16)) | (ttt << 16);
+                write_volatile(icc.add(1), add_flags);
                 write_volatile(in_slot.add(0), dw0);
                 write_volatile(in_slot.add(1), dw1);
                 write_volatile(in_slot.add(2), dw2);
             }
             fence(Ordering::SeqCst);
-            let _ = self.send_cmd(Trb {
+            if let Some((hcomp, _)) = self.send_cmd(Trb {
                 param: in_p,
                 status: 0,
                 control: (12 << 10) | ((slot_id as u32) << 24), // Configure Endpoint
-            });
+            }) {
+                if hcomp != 1 {
+                    self.diag.push(format!("{}:hcfg={}", tag, hcomp));
+                }
+            }
 
             // Power ON all downstream hub ports (SET_FEATURE PORT_POWER = 8)
             for hp in 1..=n_ports {
                 let pwr = [0x23, 0x03, 8, 0x00, hp, 0x00, 0x00, 0x00];
                 let _ = self.control_transfer(slot_id, &mut ep0, pwr, None);
             }
-            // Wait bPwrOn2PwrGood + connect debounce for real keyboards/mice
-            delay_ms(pwr_good_ms + 100);
+            // Wait bPwrOn2PwrGood + connect debounce for external USB 3.0 hubs & wireless dongles
+            delay_ms(pwr_good_ms + 200);
 
             // CRITICAL USB 2.0 SPEC (§9.1.1.3): Reset and address ONE downstream port at a time!
             // Resetting multiple ports before calling Address Device leaves multiple devices at

@@ -141,12 +141,22 @@ impl HdaDevice {
                 let w_start = ((widgets >> 16) & 0xFF) as u8;
                 let w_count = (widgets & 0xFF) as u8;
 
+                // Pass 1: record widget types so Mixers only unmute DAC/Mixer paths
+                // and EXPLICITLY MUTE analog Mic/Line-In Pin loopback inputs (kills headphone static!).
+                let mut w_types = [0xFFu8; 256];
                 for w_idx in 0..w_count {
                     let nid = w_start.wrapping_add(w_idx);
-                    let Some(caps) = self.get_param(codec, nid, 0x09) else {
+                    if let Some(caps) = self.get_param(codec, nid, 0x09) {
+                        w_types[nid as usize] = ((caps >> 20) & 0x0F) as u8;
+                    }
+                }
+
+                for w_idx in 0..w_count {
+                    let nid = w_start.wrapping_add(w_idx);
+                    let w_type = w_types[nid as usize];
+                    if w_type == 0xFF {
                         continue;
-                    };
-                    let w_type = (caps >> 20) & 0x0F;
+                    }
 
                     match w_type {
                         // Audio Output (DAC)
@@ -159,7 +169,11 @@ impl HdaDevice {
                             let _ = self.send_verb(codec, nid, 0x20000 | (HDA_FMT_48K_16BIT_STEREO as u32));
 
                             let amp_caps = self.get_param(codec, nid, 0x12).unwrap_or(0);
-                            let mut max_gain = ((amp_caps >> 8) & 0x7F) as u8;
+                            // Prefer 0 dB unity offset (bits 6:0) so 100% volume never clips!
+                            let mut max_gain = (amp_caps & 0x7F) as u8;
+                            if max_gain == 0 {
+                                max_gain = ((amp_caps >> 8) & 0x7F) as u8;
+                            }
                             if max_gain == 0 {
                                 max_gain = afg_max_gain;
                             }
@@ -167,7 +181,7 @@ impl HdaDevice {
                                 max_gain = 0x3F;
                             }
 
-                            // Unmute output amp
+                            // Unmute output amp at unity (0 dB)
                             let _ = self.send_verb(codec, nid, 0x3B000 | (max_gain as u32));
 
                             self.dacs.push(DacNode {
@@ -180,22 +194,34 @@ impl HdaDevice {
                         // Audio Mixer (0x2) or Audio Selector (0x3)
                         0x2 | 0x3 => {
                             let _ = self.send_verb(codec, nid, 0x70500);
-                            // Unmute output & input amps at max/unity
+                            // Unmute output amp at 0 dB unity offset
                             let out_caps = self.get_param(codec, nid, 0x12).unwrap_or(0);
-                            let out_gain = ((out_caps >> 8) & 0x7F) as u32;
+                            let out_off = (out_caps & 0x7F) as u32;
+                            let out_gain = if out_off > 0 { out_off } else { ((out_caps >> 8) & 0x7F) as u32 };
                             let _ = self.send_verb(codec, nid, 0x3B000 | out_gain);
 
                             let in_caps = self.get_param(codec, nid, 0x0D).unwrap_or(0);
-                            // Prefer 0 dB unity offset (bits 6:0) when available, else max steps (bits 14:8)
                             let in_offset = (in_caps & 0x7F) as u32;
-                            let in_gain = if in_offset > 0 {
-                                in_offset
-                            } else {
-                                ((in_caps >> 8) & 0x7F) as u32
-                            };
-                            let conn_len = self.get_param(codec, nid, 0x0E).unwrap_or(1) & 0x7F;
-                            for idx in 0..conn_len.min(16) {
-                                let _ = self.send_verb(codec, nid, 0x37000 | (idx << 8) | in_gain);
+                            let conn_param = self.get_param(codec, nid, 0x0E).unwrap_or(0);
+                            let long_form = (conn_param & 0x80) != 0;
+                            let conn_len = (conn_param & 0x7F).min(16);
+                            for idx in 0..conn_len {
+                                // Query connected source NID via Get Connection List Entry (0xF02)
+                                let src_nid = if long_form {
+                                    let entry = self.send_verb(codec, nid, 0xF0200 | (idx & !1)).unwrap_or(0);
+                                    ((entry >> ((idx & 1) * 16)) & 0xFF) as usize
+                                } else {
+                                    let entry = self.send_verb(codec, nid, 0xF0200 | (idx & !3)).unwrap_or(0);
+                                    ((entry >> ((idx & 3) * 8)) & 0xFF) as usize
+                                };
+                                let src_type = w_types[src_nid];
+                                if matches!(src_type, 0x0 | 0x2 | 0x3) {
+                                    // DAC / Mixer / Selector -> unmute at 0 dB unity
+                                    let _ = self.send_verb(codec, nid, 0x37000 | (idx << 8) | in_offset);
+                                } else {
+                                    // Mic / Line-In / Pin loopback -> MUTE (bit 7 = 0x80)!
+                                    let _ = self.send_verb(codec, nid, 0x37080 | (idx << 8));
+                                }
                             }
                         }
                         // Pin Complex (0x4)
@@ -209,13 +235,13 @@ impl HdaDevice {
                                 // Enable Out (bit 6); also enable HP Amp (bit 7) for HP Out
                                 let pin_ctrl = if def_dev == 0x2 { 0xC0 } else { 0x40 };
                                 let _ = self.send_verb(codec, nid, 0x70700 | pin_ctrl);
-                                // Enable EAPD (bit 1) — essential for internal laptop speakers!
+                                // Enable EAPD (bit 1) — essential for internal laptop speakers & HP amps!
                                 let _ = self.send_verb(codec, nid, 0x70C02);
-                                // Unmute pin output & input amps
+                                // Unmute pin output amp at 0 dB unity offset (avoid clipping!)
                                 let out_caps = self.get_param(codec, nid, 0x12).unwrap_or(0);
-                                let out_gain = ((out_caps >> 8) & 0x7F) as u32;
+                                let out_off = (out_caps & 0x7F) as u32;
+                                let out_gain = if out_off > 0 { out_off } else { ((out_caps >> 8) & 0x7F) as u32 };
                                 let _ = self.send_verb(codec, nid, 0x3B000 | out_gain);
-                                let _ = self.send_verb(codec, nid, 0x37000);
                             }
                         }
                         _ => {}

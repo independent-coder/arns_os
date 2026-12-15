@@ -997,9 +997,21 @@ pub fn start_flac_bg(name: &str, data: &[u8]) -> Result<(), &'static str> {
         }
     };
     for di in 0..dst_frames {
-        let si = (((di as u64 * sr as u64) / SAMPLE_RATE as u64) as usize).min(src_frames - 1);
-        let l = to_i16(chans[0][si]);
-        let r = if ch >= 2 && si < chans[1].len() { to_i16(chans[1][si]) } else { l };
+        // Linear interpolation resampling (clean hi-res 96/88.2/48/44.1 kHz -> 48 kHz!)
+        let pos_fp = (di as u64 * sr as u64 * 256) / SAMPLE_RATE as u64;
+        let si0 = ((pos_fp >> 8) as usize).min(src_frames - 1);
+        let si1 = (si0 + 1).min(src_frames - 1);
+        let frac = (pos_fp & 0xFF) as i32;
+        let l0 = to_i16(chans[0][si0]) as i32;
+        let l1 = to_i16(chans[0][si1]) as i32;
+        let l = (l0 + (((l1 - l0) * frac) >> 8)).clamp(-32768, 32767) as i16;
+        let r = if ch >= 2 && si1 < chans[1].len() {
+            let r0 = to_i16(chans[1][si0]) as i32;
+            let r1 = to_i16(chans[1][si1]) as i32;
+            (r0 + (((r1 - r0) * frac) >> 8)).clamp(-32768, 32767) as i16
+        } else {
+            l
+        };
         out.push(l);
         out.push(r);
     }

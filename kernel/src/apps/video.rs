@@ -826,10 +826,39 @@ fn start_internal(display_name: &str, fat_path: Option<&str>, ntfs_path: Option<
                 (Vec::new(), p, Some(StreamBackend::Http(display_name.to_string())), flen)
             }
             Err(e) => {
-                if !from_gui {
-                    crate::println!("ArnsVideo HTTP error: {}", e);
+                // Automatic Matroska (`.mkv`) HTTP Range fallback (e.g. HEVC/H.264 MKV streams!)
+                if e.contains("missing ftyp") {
+                    if !from_gui {
+                        crate::println!("ArnsVideo: Detected Matroska (.mkv) stream — buffering Clusters over HTTP Range...");
+                    }
+                    match crate::codecs::mkv::try_open_http_mkv(display_name) {
+                        Ok((raw_mkv, p, total_len)) => {
+                            let buf_sz = crate::shell::fmt_size(raw_mkv.len() as u64);
+                            let tot_sz = crate::shell::fmt_size(total_len as u64);
+                            if !from_gui {
+                                crate::println!(
+                                    "ArnsVideo: MKV ready ({} / {} buffered, {} frames)!",
+                                    buf_sz,
+                                    tot_sz,
+                                    p.frames.len()
+                                );
+                            }
+                            let flen = raw_mkv.len();
+                            (raw_mkv, p, None, flen)
+                        }
+                        Err(e2) => {
+                            if !from_gui {
+                                crate::println!("ArnsVideo HTTP error: {} ({})", e, e2);
+                            }
+                            return;
+                        }
+                    }
+                } else {
+                    if !from_gui {
+                        crate::println!("ArnsVideo HTTP error: {}", e);
+                    }
+                    return;
                 }
-                return;
             }
         }
     } else if fat_path.is_none() && ntfs_path.is_none() {
@@ -1722,6 +1751,6 @@ fn render() {
             }
         }
 
-        f.present();
+        // Note: fb::with_fb automatically calls f.present() once on closure return!
     });
 }

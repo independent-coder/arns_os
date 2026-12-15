@@ -108,6 +108,7 @@ pub struct NtfsEntry {
     pub size: u64,
     pub is_dir: bool,
     pub mft_ref: u64,
+    pub mtime: u64,
 }
 
 struct NtfsVolume {
@@ -323,6 +324,8 @@ impl NtfsVolume {
             }
             if key_len >= 66 && pos + 16 + key_len <= entries_bytes.len() {
                 let fn_attr = &entries_bytes[pos + 16..pos + 16 + key_len];
+                let ft_mod = u64::from_le_bytes(fn_attr[16..24].try_into().unwrap());
+                let mtime = crate::rtc::DateTime::unix_from_ntfs_filetime(ft_mod);
                 let real_size = u64::from_le_bytes(fn_attr[48..56].try_into().unwrap());
                 let file_flags = u32::from_le_bytes(fn_attr[56..60].try_into().unwrap());
                 let name_len = fn_attr[64] as usize;
@@ -339,6 +342,7 @@ impl NtfsVolume {
                                 size: real_size,
                                 is_dir,
                                 mft_ref,
+                                mtime,
                             },
                         );
                     }
@@ -427,41 +431,125 @@ impl NtfsVolume {
         Some((cur_mft, cur_is_dir))
     }
 
-    fn read_file_by_mft(&self, mft_ref: u64) -> Result<Vec<u8>, &'static str> {
-        let rec = self.read_mft_record(mft_ref).ok_or("Failed to read MFT record")?;
-        let attr = Self::find_attr(&rec, 0x80, true).ok_or("No default $DATA stream found")?;
-        if attr[8] == 0 {
-            // Resident $DATA
-            if attr.len() < 24 {
-                return Err("Truncated resident $DATA");
-            }
-            let val_len = u32::from_le_bytes(attr[16..20].try_into().unwrap()) as usize;
-            let val_off = u16::from_le_bytes([attr[20], attr[21]]) as usize;
-            if val_off + val_len > attr.len() {
-                return Err("Invalid resident $DATA bounds");
-            }
-            Ok(attr[val_off..val_off + val_len].to_vec())
-        } else {
-            // Non-resident $DATA via Data Runs
+    /// Extract the default unnamed `$DATA` (0x80) stream from a base MFT record,
+    /// transparently following `$ATTRIBUTE_LIST` (0x20) extension MFT records for
+    /// large or fragmented NTFS files!
+    fn resolve_data_stream(&self, rec: &[u8]) -> Result<(Option<Vec<u8>>, Vec<DataRun>, usize), &'static str> {
+        let parse_non_res = |attr: &[u8]| -> Result<(Vec<DataRun>, usize), &'static str> {
             if attr.len() < 64 {
                 return Err("Truncated non-resident $DATA");
             }
             let runs_off = u16::from_le_bytes([attr[32], attr[33]]) as usize;
             let real_size = u64::from_le_bytes(attr[48..56].try_into().unwrap()) as usize;
-            let (_, free_ram, _) = crate::allocator::stats();
-            if real_size + 16 * 1024 * 1024 > free_ram {
-                return Err("File too large for available RAM");
-            }
             if runs_off >= attr.len() {
                 return Err("Invalid data runs offset");
             }
-            let runs = decode_data_runs(&attr[runs_off..]);
-            let mut out = vec![0u8; real_size];
-            if !self.read_runs_bytes(&runs, 0, &mut out) {
-                return Err("Disk read failed while reading NTFS data runs");
+            Ok((decode_data_runs(&attr[runs_off..]), real_size))
+        };
+
+        // Fast path: default $DATA (0x80) lives directly in the base MFT record
+        if let Some(attr) = Self::find_attr(rec, 0x80, true) {
+            if attr[8] == 0 {
+                if attr.len() < 24 {
+                    return Err("Truncated resident $DATA");
+                }
+                let val_len = u32::from_le_bytes(attr[16..20].try_into().unwrap()) as usize;
+                let val_off = u16::from_le_bytes([attr[20], attr[21]]) as usize;
+                if val_off + val_len > attr.len() {
+                    return Err("Invalid resident $DATA bounds");
+                }
+                return Ok((Some(attr[val_off..val_off + val_len].to_vec()), Vec::new(), val_len));
+            } else {
+                let (runs, real_size) = parse_non_res(attr)?;
+                return Ok((None, runs, real_size));
             }
-            Ok(out)
         }
+
+        // Fallback: $ATTRIBUTE_LIST (0x20) pointing to extension MFT records!
+        let al_attr = Self::find_attr(rec, 0x20, false).ok_or("No default $DATA stream found")?;
+        let al_bytes: Vec<u8> = if al_attr[8] == 0 {
+            if al_attr.len() < 24 {
+                return Err("Truncated resident $ATTRIBUTE_LIST");
+            }
+            let vlen = u32::from_le_bytes(al_attr[16..20].try_into().unwrap()) as usize;
+            let voff = u16::from_le_bytes([al_attr[20], al_attr[21]]) as usize;
+            if voff + vlen > al_attr.len() {
+                return Err("Invalid $ATTRIBUTE_LIST bounds");
+            }
+            al_attr[voff..voff + vlen].to_vec()
+        } else {
+            let (al_runs, al_sz) = parse_non_res(al_attr)?;
+            let take = al_sz.min(256 * 1024);
+            let mut buf = vec![0u8; take];
+            if !self.read_runs_bytes(&al_runs, 0, &mut buf) {
+                return Err("Failed to read non-resident $ATTRIBUTE_LIST");
+            }
+            buf
+        };
+
+        // Collect all unnamed $DATA (0x80) extents sorted by starting VCN
+        let mut extents: Vec<(u64, u64)> = Vec::new();
+        let mut off = 0usize;
+        while off + 26 <= al_bytes.len() {
+            let etype = u32::from_le_bytes(al_bytes[off..off + 4].try_into().unwrap());
+            let rlen = u16::from_le_bytes([al_bytes[off + 4], al_bytes[off + 5]]) as usize;
+            if rlen < 26 || off + rlen > al_bytes.len() {
+                break;
+            }
+            let name_len = al_bytes[off + 6];
+            let lowest_vcn = u64::from_le_bytes(al_bytes[off + 8..off + 16].try_into().unwrap());
+            let ext_mft = u64::from_le_bytes(al_bytes[off + 16..off + 24].try_into().unwrap())
+                & 0x0000_FFFF_FFFF_FFFF;
+            if etype == 0x80 && name_len == 0 {
+                extents.push((lowest_vcn, ext_mft));
+            }
+            off += rlen;
+        }
+        if extents.is_empty() {
+            return Err("No default $DATA stream found");
+        }
+        extents.sort_by_key(|(vcn, _)| *vcn);
+
+        let mut all_runs: Vec<DataRun> = Vec::new();
+        let mut real_size = 0usize;
+        for (idx, (vcn, ext_mft)) in extents.iter().enumerate() {
+            let ext_rec = self.read_mft_record(*ext_mft).ok_or("Failed to read extension MFT")?;
+            let ext_attr = Self::find_attr(&ext_rec, 0x80, true).ok_or("Missing $DATA in extension MFT")?;
+            if ext_attr[8] == 0 {
+                if ext_attr.len() < 24 {
+                    return Err("Truncated resident extension $DATA");
+                }
+                let val_len = u32::from_le_bytes(ext_attr[16..20].try_into().unwrap()) as usize;
+                let val_off = u16::from_le_bytes([ext_attr[20], ext_attr[21]]) as usize;
+                if val_off + val_len > ext_attr.len() {
+                    return Err("Invalid resident extension $DATA");
+                }
+                return Ok((Some(ext_attr[val_off..val_off + val_len].to_vec()), Vec::new(), val_len));
+            }
+            let (mut runs, sz) = parse_non_res(ext_attr)?;
+            if idx == 0 || *vcn == 0 {
+                real_size = sz;
+            }
+            all_runs.append(&mut runs);
+        }
+        Ok((None, all_runs, real_size))
+    }
+
+    fn read_file_by_mft(&self, mft_ref: u64) -> Result<Vec<u8>, &'static str> {
+        let rec = self.read_mft_record(mft_ref).ok_or("Failed to read MFT record")?;
+        let (resident, runs, real_size) = self.resolve_data_stream(&rec)?;
+        if let Some(res) = resident {
+            return Ok(res);
+        }
+        let (_, free_ram, _) = crate::allocator::stats();
+        if real_size + 16 * 1024 * 1024 > free_ram {
+            return Err("File too large for available RAM");
+        }
+        let mut out = vec![0u8; real_size];
+        if !self.read_runs_bytes(&runs, 0, &mut out) {
+            return Err("Disk read failed while reading NTFS data runs");
+        }
+        Ok(out)
     }
 }
 
@@ -665,35 +753,17 @@ pub fn read_file_head(path: &str, max_bytes: usize) -> Result<(Vec<u8>, usize), 
         return Err("Cannot read a directory");
     }
     let rec = vol.read_mft_record(mft).ok_or("Failed to read MFT record")?;
-    let attr = NtfsVolume::find_attr(&rec, 0x80, true).ok_or("No default $DATA stream found")?;
-    if attr[8] == 0 {
-        if attr.len() < 24 {
-            return Err("Truncated resident $DATA");
-        }
-        let val_len = u32::from_le_bytes(attr[16..20].try_into().unwrap()) as usize;
-        let val_off = u16::from_le_bytes([attr[20], attr[21]]) as usize;
-        if val_off + val_len > attr.len() {
-            return Err("Invalid resident $DATA bounds");
-        }
-        let take = val_len.min(max_bytes);
-        Ok((attr[val_off..val_off + take].to_vec(), val_len))
-    } else {
-        if attr.len() < 64 {
-            return Err("Truncated non-resident $DATA");
-        }
-        let runs_off = u16::from_le_bytes([attr[32], attr[33]]) as usize;
-        let real_size = u64::from_le_bytes(attr[48..56].try_into().unwrap()) as usize;
-        if runs_off >= attr.len() {
-            return Err("Invalid data runs offset");
-        }
-        let runs = decode_data_runs(&attr[runs_off..]);
-        let take = real_size.min(max_bytes);
-        let mut out = vec![0u8; take];
-        if take > 0 && !vol.read_runs_bytes(&runs, 0, &mut out) {
-            return Err("Disk read failed while reading NTFS head");
-        }
-        Ok((out, real_size))
+    let (resident, runs, real_size) = vol.resolve_data_stream(&rec)?;
+    if let Some(res) = resident {
+        let take = res.len().min(max_bytes);
+        return Ok((res[..take].to_vec(), real_size));
     }
+    let take = real_size.min(max_bytes);
+    let mut out = vec![0u8; take];
+    if take > 0 && !vol.read_runs_bytes(&runs, 0, &mut out) {
+        return Err("Disk read failed while reading NTFS head");
+    }
+    Ok((out, real_size))
 }
 
 /// Safe in-place overwrite of an existing non-resident NTFS file (requires `-allow-write-access`).

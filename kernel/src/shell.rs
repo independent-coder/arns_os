@@ -173,7 +173,7 @@ fn resolve_arns_path(arg: &str) -> String {
     crate::ramfs::normalize_path(&cwd, arg)
 }
 
-fn cwd_is_ntfs() -> (bool, String) {
+pub(crate) fn cwd_is_ntfs() -> (bool, String) {
     let s = SHELL.lock();
     if s.in_ntfs {
         let p = if s.ntfs_cwd.is_empty() {
@@ -221,7 +221,7 @@ fn current_prompt_len() -> usize {
     prompt_string(&SHELL.lock()).len()
 }
 
-fn resolve_fat_path(cwd: &str, arg: &str) -> String {
+pub(crate) fn resolve_fat_path(cwd: &str, arg: &str) -> String {
     let raw = if arg.starts_with('/') {
         arg.to_string()
     } else if cwd.is_empty() || cwd == "/" {
@@ -251,7 +251,7 @@ fn resolve_fat_path(cwd: &str, arg: &str) -> String {
     }
 }
 
-fn cwd_is_fat32() -> (bool, String) {
+pub(crate) fn cwd_is_fat32() -> (bool, String) {
     let s = SHELL.lock();
     if s.in_fat32 {
         let p = if s.fat_cwd.is_empty() {
@@ -338,6 +338,9 @@ pub fn handle_key(key: DecodedKey) {
                 && !crate::seigneurie::is_active()
                 && !crate::explorer::is_active()
                 && !crate::player::is_active()
+                && !crate::raster::is_active()
+                && !crate::sheet::is_active()
+                && !crate::hex::is_active()
             {
                 print_prompt();
             }
@@ -2841,8 +2844,11 @@ fn execute_single(line: &str) {
             } else if trimmed.is_empty() && crate::player::has_bg_session() && crate::ac97::now_playing().is_some() {
                 let _ = crate::player::resume_bg();
             } else if let Some(bg_file) = trimmed.strip_prefix("-bg ").map(|s| s.trim()) {
+                let (in_ntfs, ncwd) = cwd_is_ntfs();
                 let (in_fat, cwd) = cwd_is_fat32();
-                let data_opt = if in_fat {
+                let data_opt = if in_ntfs {
+                    crate::ntfs::read_file(&resolve_fat_path(&ncwd, bg_file)).ok()
+                } else if in_fat {
                     crate::fat32::read_file(&resolve_fat_path(&cwd, bg_file)).ok()
                 } else {
                     crate::ramfs::read(&resolve_arns_path(bg_file))
@@ -2856,8 +2862,12 @@ fn execute_single(line: &str) {
                     println!("File not found: '{}'", bg_file);
                 }
             } else {
+                let (in_ntfs, ncwd) = cwd_is_ntfs();
                 let (in_fat, cwd) = cwd_is_fat32();
-                if in_fat {
+                if in_ntfs {
+                    let target = if trimmed.is_empty() { None } else { Some(trimmed) };
+                    crate::player::start_ntfs(&ncwd, target);
+                } else if in_fat {
                     let target = if trimmed.is_empty() { None } else { Some(trimmed) };
                     crate::player::start_fat32(&cwd, target);
                 } else if trimmed.is_empty() {
@@ -3343,12 +3353,17 @@ fn execute_single(line: &str) {
                                     continue;
                                 }
                             }
+                            let dt_str = if e.mtime > 0 {
+                                crate::rtc::DateTime::from_unix_secs(e.mtime).format_short()
+                            } else {
+                                String::from("---- -- -- --:--")
+                            };
                             if e.is_dir {
                                 vga_buffer::set_color(Color::LightCyan, Color::Black);
-                                println!("  <DIR>        {}/", e.name);
+                                println!("  <DIR>        {}  {}/", dt_str, e.name);
                                 vga_buffer::clear_color();
                             } else {
-                                println!("  {:>10}   {}", fmt_size(e.size), e.name);
+                                println!("  {:>10}   {}  {}", fmt_size(e.size), dt_str, e.name);
                             }
                             count += 1;
                         }
@@ -3379,12 +3394,17 @@ fn execute_single(line: &str) {
                                     continue;
                                 }
                             }
+                            let dt_str = if e.mtime > 0 {
+                                crate::rtc::DateTime::from_unix_secs(e.mtime).format_short()
+                            } else {
+                                String::from("---- -- -- --:--")
+                            };
                             if e.is_dir {
                                 vga_buffer::set_color(Color::LightCyan, Color::Black);
-                                println!("  <DIR>        {}/", e.name);
+                                println!("  <DIR>        {}  {}/", dt_str, e.name);
                                 vga_buffer::clear_color();
                             } else {
-                                println!("  {:>10}   {}", fmt_size(e.size as u64), e.name);
+                                println!("  {:>10}   {}  {}", fmt_size(e.size as u64), dt_str, e.name);
                             }
                             count += 1;
                         }
@@ -3417,13 +3437,20 @@ fn execute_single(line: &str) {
                             continue;
                         }
                     }
+                    let full_k = crate::ramfs::normalize_path(&target_dir, &name);
+                    let ts = crate::ramfs::get_mtime(&full_k);
+                    let dt_str = if ts > 0 {
+                        crate::rtc::DateTime::from_unix_secs(ts).format_short()
+                    } else {
+                        String::from("---- -- -- --:--")
+                    };
                     if is_dir {
                         vga_buffer::set_color(Color::LightCyan, Color::Black);
-                        println!("  <DIR>        {}/", name);
+                        println!("  <DIR>        {}  {}/", dt_str, name);
                         vga_buffer::clear_color();
                     } else {
                         total_b += size;
-                        println!("  {:>10}   {}", fmt_size(size as u64), name);
+                        println!("  {:>10}   {}  {}", fmt_size(size as u64), dt_str, name);
                     }
                     count += 1;
                 }

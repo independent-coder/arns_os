@@ -168,6 +168,7 @@ pub struct FatDirEntry {
     pub short_name: [u8; 11],
     pub is_dir: bool,
     pub size: u32,
+    pub mtime: u64,
     pub first_cluster: u32,
     entry_lba: u64,
     entry_offset: usize,
@@ -481,6 +482,9 @@ impl Fat32Volume {
                     };
 
                     let clus_hi = u16::from_le_bytes([raw[20], raw[21]]) as u32;
+                    let wrt_time = u16::from_le_bytes([raw[22], raw[23]]);
+                    let wrt_date = u16::from_le_bytes([raw[24], raw[25]]);
+                    let mtime = crate::rtc::DateTime::unix_from_fat_dos(wrt_date, wrt_time);
                     let clus_lo = u16::from_le_bytes([raw[26], raw[27]]) as u32;
                     let first_cluster = (clus_hi << 16) | clus_lo;
                     let size = u32::from_le_bytes([raw[28], raw[29], raw[30], raw[31]]);
@@ -491,6 +495,7 @@ impl Fat32Volume {
                         short_name,
                         is_dir,
                         size,
+                        mtime,
                         first_cluster,
                         entry_lba: lba,
                         entry_offset: off,
