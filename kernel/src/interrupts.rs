@@ -882,15 +882,10 @@ pub fn process_keyboard_events() {
                     continue;
                 }
                 if matches!(key, DecodedKey::RawKey(KeyCode::F12) | DecodedKey::RawKey(KeyCode::PrintScreen)) {
-                    let comp = if shift_held() {
-                        !crate::fb::screenshot_compressed_default()
+                    let fmt = if shift_held() {
+                        crate::fb::ScreenshotFormat::Jpeg
                     } else {
-                        crate::fb::screenshot_compressed_default()
-                    };
-                    let fmt = if comp {
-                        crate::fb::ScreenshotFormat::Png
-                    } else {
-                        crate::fb::ScreenshotFormat::Bmp
+                        crate::fb::screenshot_default_format()
                     };
                     if let Ok((path, w, h, sz)) = crate::fb::capture_screenshot(fmt, None) {
                         crate::sound::play_tone(1400, 35);

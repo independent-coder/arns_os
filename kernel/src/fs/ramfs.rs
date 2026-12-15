@@ -629,10 +629,15 @@ pub fn get_mtime(name: &str) -> u64 {
     0
 }
 
+#[inline]
+fn is_internal_meta(k: &str) -> bool {
+    k == MTIME_META_KEY || k == ".arns_tz" || k == ".arns_ssfmt"
+}
+
 /// Set the modification timestamp (Unix seconds) for an ArnsFS file (e.g. from FTP `MFMT` or import).
 pub fn set_mtime(name: &str, unix_secs: u64) {
     let clean = name.trim_matches('/');
-    if !clean.is_empty() && clean != MTIME_META_KEY && unix_secs > 0 {
+    if !clean.is_empty() && !is_internal_meta(clean) && unix_secs > 0 {
         MTIMES.lock().insert(clean.to_string(), unix_secs);
         MTIMES_DIRTY.store(true, Ordering::Relaxed);
         mark_dirty();
@@ -642,7 +647,7 @@ pub fn set_mtime(name: &str, unix_secs: u64) {
 #[inline]
 fn stamp_now(name: &str) {
     let clean = name.trim_matches('/');
-    if !clean.is_empty() && clean != MTIME_META_KEY {
+    if !clean.is_empty() && !is_internal_meta(clean) {
         let now = crate::rtc::now_unix_secs();
         if now > 0 {
             MTIMES.lock().insert(clean.to_string(), now);
@@ -818,7 +823,7 @@ pub fn sync() -> bool {
 
 #[inline]
 fn is_dir_marker(k: &str) -> bool {
-    k == ".dir" || k.ends_with("/.dir") || k == MTIME_META_KEY
+    k == ".dir" || k.ends_with("/.dir") || is_internal_meta(k)
 }
 
 pub fn list() -> Vec<(String, usize)> {
@@ -1115,7 +1120,7 @@ pub fn list_dir(dir: &str) -> Vec<(String, usize, bool)> {
             if !sub_dir.is_empty() {
                 dirs.insert(sub_dir.to_string(), ());
             }
-        } else if !rest.is_empty() && rest != ".dir" && rest != MTIME_META_KEY {
+        } else if !rest.is_empty() && rest != ".dir" && !is_internal_meta(rest) {
             files.push((rest.to_string(), v.len(), false));
         }
     }

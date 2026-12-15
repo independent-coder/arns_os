@@ -2,7 +2,7 @@ use alloc::format;
 use alloc::vec;
 use alloc::vec::Vec;
 use bootloader_api::info::{FrameBuffer, PixelFormat};
-use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use spin::Mutex;
 
 pub struct Framebuffer {
@@ -693,17 +693,46 @@ pub fn set_resolution(width: usize, height: usize) -> Result<(), &'static str> {
     Ok(())
 }
 
-// ============================= SUPER-HD SCREENSHOT ENGINE (PNG / BMP / IAZ) =============================
+// ============================= SUPER-HD SCREENSHOT ENGINE (PNG / JPEG / IAZ / BMP) =============================
 
-static SS_DEFAULT_COMPRESSED: AtomicBool = AtomicBool::new(true);
+const SS_FMT_FILE: &str = ".arns_ssfmt";
+static SS_DEFAULT_FMT: AtomicU8 = AtomicU8::new(0); // 0=Png, 1=Bmp, 2=Iaz, 3=Jpeg
 static SS_SEQ: AtomicU32 = AtomicU32::new(1);
 
-pub fn set_screenshot_compressed(compressed: bool) {
-    SS_DEFAULT_COMPRESSED.store(compressed, Ordering::Relaxed);
+pub fn set_screenshot_default(fmt: ScreenshotFormat, persist: bool) {
+    let code = match fmt {
+        ScreenshotFormat::Png => 0,
+        ScreenshotFormat::Bmp => 1,
+        ScreenshotFormat::Iaz => 2,
+        ScreenshotFormat::Jpeg => 3,
+    };
+    SS_DEFAULT_FMT.store(code, Ordering::Relaxed);
+    if persist {
+        crate::ramfs::write(SS_FMT_FILE, fmt.ext().as_bytes());
+    }
 }
 
-pub fn screenshot_compressed_default() -> bool {
-    SS_DEFAULT_COMPRESSED.load(Ordering::Relaxed)
+pub fn screenshot_default_format() -> ScreenshotFormat {
+    match SS_DEFAULT_FMT.load(Ordering::Relaxed) {
+        1 => ScreenshotFormat::Bmp,
+        2 => ScreenshotFormat::Iaz,
+        3 => ScreenshotFormat::Jpeg,
+        _ => ScreenshotFormat::Png,
+    }
+}
+
+pub fn load_saved_screenshot_format() {
+    if let Some(bytes) = crate::ramfs::read(SS_FMT_FILE) {
+        if let Ok(s) = core::str::from_utf8(&bytes) {
+            let fmt = match s.trim().to_ascii_lowercase().as_str() {
+                "bmp" | "raw" => ScreenshotFormat::Bmp,
+                "iaz" => ScreenshotFormat::Iaz,
+                "jpg" | "jpeg" => ScreenshotFormat::Jpeg,
+                _ => ScreenshotFormat::Png,
+            };
+            set_screenshot_default(fmt, false);
+        }
+    }
 }
 
 /// Capture the full native HD framebuffer into a tightly packed RGB888 buffer `(width, height, rgb)`.
@@ -991,9 +1020,30 @@ pub fn encode_bmp_rgb888(w: usize, h: usize, rgb: &[u8]) -> Vec<u8> {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ScreenshotFormat {
-    Png, // Lossless compressed PNG (universal)
-    Bmp, // Uncompressed raw 24-bit BMP
-    Iaz, // Lossless ArnsZip IAZ1
+    Png,  // Lossless compressed PNG (universal)
+    Bmp,  // Uncompressed raw 24-bit BMP
+    Iaz,  // Lossless ArnsZip IAZ1
+    Jpeg, // High-quality JPEG (Q92, tiny files for 4K renders)
+}
+
+impl ScreenshotFormat {
+    pub fn ext(self) -> &'static str {
+        match self {
+            ScreenshotFormat::Png => "png",
+            ScreenshotFormat::Bmp => "bmp",
+            ScreenshotFormat::Iaz => "iaz",
+            ScreenshotFormat::Jpeg => "jpg",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ScreenshotFormat::Png => "PNG lossless",
+            ScreenshotFormat::Bmp => "BMP raw uncompressed",
+            ScreenshotFormat::Iaz => "IAZ ArnsZip lossless",
+            ScreenshotFormat::Jpeg => "JPEG Q92",
+        }
+    }
 }
 
 /// Capture the entire live native HD framebuffer and save it to ArnsFS.
@@ -1015,12 +1065,9 @@ pub fn capture_screenshot(
             out.extend_from_slice(&comp);
             out
         }
+        ScreenshotFormat::Jpeg => crate::arnsmpeg::encode_jpeg(w, h, &rgb, 92)?,
     };
-    let ext = match fmt {
-        ScreenshotFormat::Png => "png",
-        ScreenshotFormat::Bmp => "bmp",
-        ScreenshotFormat::Iaz => "iaz",
-    };
+    let ext = fmt.ext();
     let path = if let Some(p) = custom_path {
         alloc::string::String::from(p)
     } else {

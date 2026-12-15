@@ -8,10 +8,10 @@
 /_/  |_/_/  /_/ /_/____/\____//____/
 ```
 
-# ArnsOS `v1.4.0`
+# ArnsOS `v1.5.0`
 
 **A freestanding 64-bit (`x86_64`) operating system written 100% in pure Rust (`#![no_std]`, 0% C)**  
-Booting natively on **QEMU (BIOS & UEFI OVMF)** and **real bare-metal PCs** — from a 2010 4 GB laptop to a 12-core UEFI desktop — in a **~7 MiB** image.
+Booting natively on **QEMU (BIOS & UEFI OVMF)** and **real bare-metal PCs** — from a 2010 4 GB laptop to a 12-core UEFI desktop — in a **~9 MiB** image.
 
 [![Docs](https://img.shields.io/badge/Docs-GitHub%20Pages-7aa2f7?style=flat-square&logo=github)](https://independent-coder.github.io/arns_os/)
 [![Status](https://img.shields.io/badge/Status-Heavy%20WIP-yellow?style=flat-square)](#)
@@ -34,21 +34,97 @@ Booting natively on **QEMU (BIOS & UEFI OVMF)** and **real bare-metal PCs** — 
 
 ## 📸 Screenshots
 
-*All screenshots below were captured natively inside ArnsOS (`v1.3.0`–`v1.4.0`, December 2026) using the built-in pure-Rust screenshot engine (`F12` / `screenshot`). Visuals and UI are subject to change as development progresses.*
+*All screenshots below were captured natively inside ArnsOS (`v1.3.0`–`v1.5.0`, December 2026) using the built-in pure-Rust screenshot engine (`F12` / `screenshot`). Visuals and UI are subject to change as development progresses.*
 
-| ArnsBlackHole — 4K UHD General Relativity (Gargantua) | ArnsBlackHole — 4K UHD Horizon Grazing & Photon Ring |
-| :---: | :---: |
-| ![ArnsBlackHole Gargantua 4K](docs/screenshots/blackhole_gargantua_4k.jpg) | ![ArnsBlackHole Horizon 4K](docs/screenshots/blackhole_horizon_4k.jpg) |
-| **ArnsPathTrace — Volumetric Godrays & Crystal Glass** | **ArnsPathTrace — Cornell Crystal & Caustics** |
-| ![ArnsPathTrace Cathedral](docs/screenshots/pathtrace_cathedral_4k.jpg) | ![ArnsPathTrace Cornell](docs/screenshots/pathtrace_cornell_4k.jpg) |
-| **ArnsMandelbulb — 3D SDF Fractal (4K Magma)** | **ArnsMandelbulb — 3D SDF Fractal (4K BioNeon)** |
-| ![ArnsMandelbulb Magma 4K](docs/screenshots/mandelbulb_magma_4k.jpg) | ![ArnsMandelbulb Neon 4K](docs/screenshots/mandelbulb_neon_4k.jpg) |
-| **ArnsFluid — SMP Navier-Stokes Aurora (`640×360` Ultra HD)** | **ArnsAI — Qwen2.5-1.5B Local LLM** |
-| ![ArnsFluid Aurora 4K](docs/screenshots/fluid_aurora_4k.jpg) | ![ArnsAI Qwen2.5](docs/screenshots/arnsai_qwen25.png) |
-| **Bare-Metal Boot & Shell** | **Shell Reference, ArnsMPEG & PCI Bus** |
-| ![ArnsOS Boot](docs/screenshots/boot_banner.png) | ![Shell & PCI](docs/screenshots/shell_help_pci.png) |
-| **HD Matrix Digital Rain** | **ArnsRasterPlayground (GDI-CHAOS)** |
-| ![Matrix](docs/screenshots/matrix.png) | ![Raster Chaos](docs/screenshots/raster_chaos.jpg) |
+### Real-Time 3D, Raytracing & Physics (`arns_render`)
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/blackhole_gargantua_4k.jpg" alt="ArnsBlackHole Gargantua 4K" /><br />
+      <sub><b>ArnsBlackHole</b> — 4K UHD General Relativity (Gargantua)</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/blackhole_horizon_4k.jpg" alt="ArnsBlackHole Horizon 4K" /><br />
+      <sub><b>ArnsBlackHole</b> — 4K UHD Horizon Grazing &amp; Photon Ring</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/pathtrace_cathedral_4k.jpg" alt="ArnsPathTrace Cathedral" /><br />
+      <sub><b>ArnsPathTrace</b> — Sunlit Cathedral (Volumetric Godrays &amp; Glass)</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/pathtrace_cornell_4k.jpg" alt="ArnsPathTrace Cornell" /><br />
+      <sub><b>ArnsPathTrace</b> — Cornell Crystal &amp; Caustics</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/pathtrace_emerald_4k.jpg" alt="ArnsPathTrace Emerald Sanctuary" /><br />
+      <sub><b>ArnsPathTrace</b> — Emerald Sanctuary (Godrays &amp; Glowing Orb)</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/pathtrace_mirror_4k.jpg" alt="ArnsPathTrace Infinite Mirror Gallery" /><br />
+      <sub><b>ArnsPathTrace</b> — Infinite Mirror Gallery (Neon Reflections)</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/pathtrace_pool_4k.jpg" alt="ArnsPathTrace Sunset Infinity Pool" /><br />
+      <sub><b>ArnsPathTrace</b> — Sunset Infinity Pool (Golden Colonnade)</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/fluid_aurora_4k.jpg" alt="ArnsFluid Aurora 4K" /><br />
+      <sub><b>ArnsFluid</b> — SMP Navier-Stokes Aurora (640&times;360 Ultra HD)</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/mandelbulb_magma_4k.jpg" alt="ArnsMandelbulb Magma 4K" /><br />
+      <sub><b>ArnsMandelbulb</b> — 3D SDF Fractal (4K Magma)</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/mandelbulb_neon_4k.jpg" alt="ArnsMandelbulb BioNeon 4K" /><br />
+      <sub><b>ArnsMandelbulb</b> — 3D SDF Fractal (4K BioNeon)</sub>
+    </td>
+  </tr>
+</table>
+
+### Local AI, Shell & Native Apps
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/arnsai_qwen25.png" alt="ArnsAI Qwen2.5" /><br />
+      <sub><b>ArnsAI</b> — Qwen2.5-1.5B Local LLM (Pure Rust GGUF)</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/boot_banner.png" alt="ArnsOS Boot" /><br />
+      <sub><b>Bare-Metal Boot &amp; Shell</b> — UEFI/BIOS &amp; Hardware Init</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/shell_help_pci.png" alt="Shell & PCI" /><br />
+      <sub><b>Shell Reference</b> — ArnsMPEG &amp; PCI Bus Enumeration</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/matrix.png" alt="Matrix" /><br />
+      <sub><b>HD Matrix Digital Rain</b> — 60 FPS Framebuffer Effect</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/raster_chaos.jpg" alt="Raster Chaos" /><br />
+      <sub><b>ArnsRasterPlayground</b> — GDI BitBlt/PatBlt 60 FPS</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/mandelbrot_128bit.png" alt="Mandelbrot 128-bit" /><br />
+      <sub><b>ArnsMandelbrot</b> — Deep 128-bit / 256-bit Fixed-Point Fractal</sub>
+    </td>
+  </tr>
+</table>
 
 ---
 
@@ -58,11 +134,11 @@ Booting natively on **QEMU (BIOS & UEFI OVMF)** and **real bare-metal PCs** — 
 | :--- | :--- |
 | **Core Kernel** | Higher-Half `x86_64` (`0xFFFFFFFF80000000`), hardware SSE2 target (`x86_64-arns_os.json`) + runtime **AVX / AVX2 / FMA3 / bare-metal AVX-512F** (`CR4.OSXSAVE`/`XCR0`), **True Multi-Core SMP** (ACPI MADT + LAPIC, **3.9× speedup** on 4 cores, **12-core bare-metal verified**), preemptive multi-threading, **Ring 3 Userspace + `syscall`/`sysret` + ELF64 loader** with fault isolation |
 | **Local AI (`ArnsAI`)** | **100% Pure-Rust `#![no_std]` GGUF v2/v3 LLM Inference Engine** (`ai <model.gguf>`): LLaMA / Qwen2 / Qwen2.5 / SmolLM2 / Mistral, **`Q4_0`, `Q8_0`, `Q4_K`, `Q5_K`, `Q6_K`, `F16`, `F32`**, 3-tier SIMD (**AVX-512F → AVX2+FMA3 → SSE2**) + SMP multi-core MatMul, auto **ChatML / Llama-3 / Zephyr** templates & multi-turn KV-Cache memory |
-| **Graphics & UI** | Native 32-bit HD linear framebuffer with **PAT Write-Combining**, live runtime resolution switching up to **4K (`res 720p\|1080p\|1440p\|4k`)**, **ArnsExplorer HD** dual-pane file manager, **ArnsPlayer HD 2.0** studio audio player, **ArnsView 3.0** photo studio & gallery, **Super-HD PNG/BMP Screenshots (`F12` / `ss`)**, **ArnsWM 2.0** desktop, **ArnsFont Studio**, **ArnsTop (`htop`)** |
-| **Storage & FS** | **5 GiB 64-bit Lazy ArnsFS 2.0** (0 MiB RAM at boot, zero-copy multi-GB transfers), **AHCI SATA 448 KiB DMA**, **PCIe NVMe** (read-only protected), **NTFS** (`/ntfs`, read-only protected + `-allow-write-access` toggle), **FAT32 R/W** (`/fat`, `/usb`), **USB 2.0 EHCI** & **USB 3.x xHCI + HID Keyboard/Mouse** |
-| **Networking** | Intel **e1000**, Realtek **RTL8125/8126 2.5GbE/5GbE**, Realtek **RTL8168/8111**, full custom TCP/UDP/IPv4/ARP/ICMP/DHCP/DNS stack, **TLS 1.3 (`AES-128-GCM-SHA256`)**, **HTTP/FTP/SSH-2 servers**, **ArnsWeb** browser, **ArnsTorrent** BitTorrent client (`2.4+ MiB/s`, SHA-1 verified) |
-| **Media & Codecs** | **H.265/HEVC** (`rusty_h265` + `#![no_std]` SSE4.1/AVX2 SIMD, 8/10/12-bit Main/Main10/RExt), **4K UHD / 1080p30 H.264/AVC** (`rusty_h264` + SIMD), **Zero-RAM Disk-Streaming MP4** (>32 MiB files stream directly from AHCI), **AAC-LC/HE-AAC** (`rusty_aac`), **MP3**, **FLAC**, **QOA**, **WebP**, **PNG/JPEG/GIF/QOI**, **ArnsMPEG**, **Intel HDA + AC'97** 16-bit 48 kHz DMA |
-| **Shell & Input** | Unified **LineEditor** (arrows, `Ctrl+←/→` word jump, blue selection `Shift+←/→` / `Ctrl+A`, OS clipboard `Ctrl+C/X/V`, 64-step Undo/Redo `Ctrl+Z/Y`), **UNIX Pipelines & Redirections** (`\|`, `;`, `&&`, `>`, `>>`, `grep`, `head`, `tail`, `wc`, `tee`), live **Keyboard Locales (`keymap us\|ca\|fr`)**, **ArnsScript 2.0**, **ArnsEdit 2.0**, **ArnsHex**, **ArnsSheet**, **`arns_std`** Ring 3 Rust SDK |
+| **Graphics & UI** | Native 32-bit HD linear framebuffer with **PAT Write-Combining + SSE2 `MOVNTDQ`**, live runtime resolution switching up to **4K (`res 720p\|1080p\|1440p\|4k`)**, **`arns_ui`** (`Canvas`, `Splitter`, `gdi`, `ImageView`) & **`arns_render`** workspace crates, **ArnsHUD (`F11`)** live SMP/FPS overlay, **ArnsDirStat (`df`)** 3D treemap analyzer, **ArnsExplorer HD**, **ArnsPlayer HD 2.0**, **ArnsView 3.0**, **Super-HD PNG/JPEG/IAZ/BMP Screenshots (`F12` / `Shift+F12`)**, **ArnsWM 2.0**, **ArnsFont Studio**, **ArnsTop (`htop`)** |
+| **Storage & FS** | **5 GiB 64-bit Lazy ArnsFS 2.0** (0 MiB RAM at boot, zero-copy multi-GB transfers, persistent file timestamps), **AHCI SATA 448 KiB DMA**, **PCIe NVMe** (RO), **NTFS** (`/ntfs0..N`, `$ATTRIBUTE_LIST`, Tab autocomplete, RO + `-allow-write-access`), **FAT32 R/W** (`/fat`, `/usb`), **USB 2.0 EHCI** & **USB 3.x xHCI + Multi-Tier Hub + HID Keyboard/Mouse** |
+| **Networking** | Intel **e1000**, Realtek **RTL8125/8126 2.5GbE/5GbE**, Realtek **RTL8168/8111**, auto-DHCP on boot, full custom TCP/UDP/IPv4/ARP/ICMP/DHCP/DNS stack, **TLS 1.3 (`AES-128-GCM-SHA256`)**, **HTTP/FTP (`MDTM`/`MFMT`)/SSH-2 servers**, **ArnsWeb 2.0 (`arns_css`)**, **ArnsTorrent** (`2.4+ MiB/s`, SHA-1 verified) |
+| **Media & Codecs** | **H.265/HEVC** (`rusty_h265` + `#![no_std]` SSE4.1/AVX2 SIMD, 8/10/12-bit Main/Main10/RExt), **4K UHD / 1080p30 H.264/AVC** (`rusty_h264` + SIMD), **Matroska (`.mkv`/`.webm`) & Zero-RAM Disk/HTTP-Range Streaming MP4**, **AAC-LC/HE-AAC** (`rusty_aac`), **MP3**, **FLAC**, **QOA**, **WebP**, **PNG/JPEG/GIF/QOI**, **ArnsMPEG**, **Intel HDA + AC'97** 16-bit 48 kHz DMA |
+| **Shell & Input** | Unified **LineEditor** (1024-char buffer, arrows, `Ctrl+←/→`, selection `Shift+←/→` / `Ctrl+A`, OS + host clipboard `Ctrl+C/X/V`, 64-step Undo/Redo), **UNIX Pipelines & Redirections** (`\|`, `;`, `&&`, `>`, `>>`, `grep`, `head`, `tail`, `wc`, `tee`), **Keyboard Locales (`keymap us\|ca\|fr`)**, **Persistent Timezones (`tz`)**, **ArnsScript 2.0**, **ArnsEdit 2.0**, **ArnsHex**, **ArnsSheet**, **`arns_std`** Ring 3 Rust SDK |
 
 ---
 
@@ -131,13 +207,15 @@ Booting natively on **QEMU (BIOS & UEFI OVMF)** and **real bare-metal PCs** — 
 - **`video` (`ArnsVideo`)**: **H.265/HEVC (8/10/12-bit Main/Main10/RExt via `rusty_h265` + `#![no_std]` SSE4.1/AVX2 SIMD)** & **1080p30 / 4K UHD H.264/AVC (`rusty_h264` + SIMD)** player inside MP4/MOV/M4V/H.265/AVI/MPG with **Zero-RAM Disk-Streaming MP4** (>32 MiB movies stream directly from AHCI via a 2 MiB sliding window — 1 GiB 1080p HEVC opens in <1s with 0 dropped frames), SMP-parallel bilinear 2×2 YUV→`u32` blit, synchronized **AAC / MP3 / PCM** stereo audio, mouse seek, fullscreen (`F`), and live info overlay (`I`).
 - **`font` / `fonted` (`ArnsFont Studio`)**: lock-free global OS bitmap font engine, 5 presets (`default`, `bold`, `cyber`, `retro`, `thin`), `.afnt` + Linux **PSF1/PSF2** loader, and interactive HD mouse/keyboard 8×8 pixel font editor.
 - **`view` (`ArnsView 3.0`)**: full HD photo studio & gallery — clickable Tokyo Night toolbar, 4-column lazy thumbnail grid (`view` / `G`), zoom-to-cursor + minimap, live SMP color & filter studio (Brightness, Contrast, Saturation, 7 filters, `Save BMP`), live 64-bin RGB Histogram + JPEG EXIF, auto-slideshow, NTFS/FAT32/ArnsFS/HTTP support, and modal `Load Anyway` pop-up for oversized images.
-- **`screenshot` / `ss` (`F12` / `PrintScreen`)**: global Super-HD screenshot capture from any app at native resolution (up to 4K) with choice of **lossless compressed PNG** (pure-Rust heap-allocated zlib DEFLATE), **raw uncompressed 24-bit BMP**, or **IAZ ArnsZip**.
+- **`df` / `dirstat` / `windirstat` (`ArnsDirStat`)**: 3-pane WinDirStat-style HD disk analyzer (Directory Tree, Extension Legend filter, 3D Squarified Cushion Treemap) with draggable `arns_ui::Splitter` panes across ArnsFS, NTFS & FAT32 (`df -t` for text summary).
+- **`F11` (`ArnsHUD`)**: live tear-free MangoHud-style performance overlay composited directly in `fb::present()` (FPS/ms, 48-sample sparkline, per-core SMP load bars up to 32 cores, heap/RAM GiB, local clock) while keeping `F12` screenshots 100% clean.
+- **`screenshot` / `ss` (`F12` / `Shift+F12`)**: global Super-HD screenshot capture from any app at native resolution (up to 4K) with **lossless PNG**, **JPEG Q92** (tiny 4K files, quick hotkey `Shift+F12`), **IAZ1 ArnsZip**, or **raw 24-bit BMP**, plus persistent `ss mode <png|jpg|iaz|bmp>`.
 - **`ai` / `llm` (`ArnsAI`)**: bare-metal pure-Rust GGUF v2/v3 Transformer LLM inference (`Q4_0`, `Q8_0`, `Q4_K`, `Q5_K`, `Q6_K`, `F16`, `F32`) with 3-tier SIMD (**AVX-512F / AVX2+FMA3 / SSE2**), multi-core SMP MatMul, auto **ChatML / Llama-3 / Zephyr** templates, and multi-turn conversation memory (`SmolLM2-360M` @ **26.5 tok/s**, `Qwen2.5-1.5B` @ **6.5 tok/s** on 4 QEMU cores).
 - **`browse` (`ArnsWeb 2.0`)**: multi-tab (up to 8) native HD HTTPS TLS 1.3 browser with an experimental **`#![no_std]` CSS-Lite engine** (inline `style`, `<style>`, external `<link rel="stylesheet">`, colors/backgrounds/borders/`display: none`, auto-contrast, horizontal `<nav>` bars, multi-column inline image grids), `LineEditor` smart Omnibox (DuckDuckGo Lite search), Speed-Dial + Bookmarks bar, interactive HTML `<form>`/`<input>`, Find-in-Page (`Ctrl+F`), Dark/Light theme (`D`), View Source (`U`), and Save to ArnsFS (`S`).
 - **`blackhole` / `bh` / `gargantua` (`ArnsBlackHole`)**: real General Relativity Schwarzschild geodesic raytracer (Velocity Verlet + hardware SSE2 `sqrtss`, multi-core SMP up to **4K UHD in ~2.4s**), relativistic accretion disk with Keplerian shear, Doppler beaming, gravitational redshift, photon ring, Einstein-ring lensed starfield, mouse orbit/zoom & 4 presets.
 - **`mandelbulb` / `bulb` (`ArnsMandelbulb`)**: 3D Mandelbulb SDF raymarcher (algebraic 0-trig power-8 accelerator + SSE2 `sqrtss`, multi-core SMP up to **4K UHD**), soft raymarched shadows, Ambient Occlusion, Fresnel rim lighting, 4 palettes (*CyberGold*, *BioNeon*, *Magma*, *Porcelain*), adjustable power (`[`/`]`) & mouse orbit/zoom.
-- **`pathtrace` / `pt` (`ArnsPathTrace`)**: progressive multi-core SMP Monte Carlo **Path Tracer** with **3D Volumetric Godrays** (Henyey-Greenstein crepuscular light shafts), exact **Snell glass refraction + Schlick Fresnel + caustics**, chrome/gold mirrors, global illumination color bleeding, ACES HDR & 3 scenes (*Cathedral Godrays*, *Cornell Crystal*, *Neon Prism Hall*).
-- **`fluid` / `smoke` (`ArnsFluid`)**: real-time SMP-parallel **Navier-Stokes** fluid simulator (semi-Lagrangian advection, vorticity confinement, Jacobi pressure projection, `320×180` HD & `640×360` Ultra HD `U`, Hermite smoothstep HDR upscale), interactive mouse plasma painting & 4 palettes (*NeonRainbow*, *CyberFire*, *OceanBiolum*, *Aurora*).
+- **`pathtrace` / `pt` (`ArnsPathTrace`)**: progressive multi-core SMP Monte Carlo **Path Tracer** powered by [`crates/arns_render`](crates/arns_render) with **3D Volumetric Godrays** (Henyey-Greenstein), **2-pass SMP À-Trous bilateral denoiser**, area-light NEE, Snell glass refraction + Schlick Fresnel + caustics, ACES HDR & **6 scenes** (*Cathedral Godrays*, *Cornell Crystal*, *Neon Prism Hall*, *Sunset Infinity Pool*, *Emerald Sanctuary*, *Infinite Mirror Gallery*).
+- **`fluid` / `smoke` (`ArnsFluid`)**: real-time SMP-parallel **Navier-Stokes** fluid simulator (semi-Lagrangian advection, vorticity confinement, Jacobi pressure projection, 4 simulation grids `320×180` / `640×360` / `1280×720` / `1920×1080` via `U`, Hermite smoothstep HDR upscale), interactive mouse plasma painting & 4 palettes (*NeonRainbow*, *CyberFire*, *OceanBiolum*, *Aurora*).
 - **`htop` (`ArnsTop`)**, **`paint` (`ArnsPaint Studio HD 2.0`)**, **`sort` (`ArnsSortViz` + SMP-MergeSort)**, **`mandel` (128-bit & 256-bit Extreme)**, **`raster` (GDI BitBlt/StretchBlt)**, **`crunch` (BigInt)**.
 - **Games**: **`seigneurie`** (*La Seigneurie, Nouvelle-France 1665* economy sim), **`sand`** (12-element physics sandbox), **`breakout`**, **`raycast`** (3D textured raycaster), **`snake`**, **`piano`** (8-voice polyphonic synth + oscilloscope), **`fire`**, **`matrix`**, **`graph`**.
 
@@ -191,11 +269,11 @@ Flash to a USB drive using **Rufus** (*DD Image* mode) or **balenaEtcher**, then
 
 | Category | Commands |
 | :--- | :--- |
-| **System & Net** | `about`, `fetch`, `cpuid`, `lspci`, `lsblk`, `lsusb`, `service`, `keymap` / `locale`, `net`, `dhcp`, `ping`, `nslookup`, `curl`, `browse`, `torrent`, `httpd`, `ftpd`, `sshd`, `speedtest`, `bench`, `mem`, `uptime`, `date`, `time`, `audio`, `play`, `aaz`, `beep`, `mute`, `clear`, `panic`, `reboot` |
+| **System & Net** | `about`, `fetch`, `cpuid`, `lspci`, `lsblk`, `lsusb`, `service`, `keymap` / `locale`, `tz` / `timezone`, `net`, `dhcp`, `ping`, `nslookup`, `curl`, `browse`, `torrent`, `httpd`, `ftpd`, `sshd`, `speedtest`, `bench`, `mem`, `uptime`, `date`, `time`, `audio`, `play`, `aaz`, `beep`, `mute`, `clear`, `panic`, `reboot` |
 | **AI & Local LLM** | `ai <model.gguf>`, `ai info <model.gguf>`, `llm` |
 | **Shell & Math** | `help [cat]`, `echo`, `table`, `set`, `unset`, `env`, `history`, `color`, `scale <1\|1.5\|2>`, `head`, `tail`, `wc`, `tee`, `\|` / `;` / `&&` / `>` / `>>`, `calc`, `crunch`, `graph` |
-| **Files & Scripts** | `explorer` / `fm`, `cd`, `pwd`, `mkdir`, `ls`, `df`, `fat32`, `ntfs`, `grep`, `cat`, `touch`, `write`, `append`, `rm`, `mv`, `sync`, `arnsmpeg` / `ffmpeg`, `zip`, `unzip`, `getexif`, `hex`, `edit`, `run`, `arns`, `exec` / `./<app.elf>` |
-| **GFX & Desktop** | `wm`, `explorer` / `fm`, `play`, `htop`, `video`, `blackhole` / `gargantua`, `pathtrace` / `pt`, `mandelbulb` / `bulb`, `fluid` / `smoke`, `sort`, `sheet`, `raster`, `paint`, `font` / `fonted`, `res`, `view`, `screenshot` / `ss` (`F12`), `mandel`, `matrix`, `fire`, `gfx`, `fps` |
+| **Files & Scripts** | `explorer` / `fm`, `df` / `dirstat` / `windirstat`, `cd`, `pwd`, `mkdir`, `ls`, `fat32`, `ntfs`, `grep`, `cat`, `touch`, `write`, `append`, `rm`, `mv`, `sync`, `arnsmpeg` / `ffmpeg`, `zip`, `unzip`, `getexif`, `hex`, `edit`, `run`, `arns`, `exec` / `./<app.elf>` |
+| **GFX & Desktop** | `wm`, `explorer` / `fm`, `play`, `htop`, `F11` (ArnsHUD), `video`, `blackhole` / `gargantua`, `pathtrace` / `pt`, `mandelbulb` / `bulb`, `fluid` / `smoke`, `sort`, `sheet`, `raster`, `paint`, `font` / `fonted`, `res`, `view`, `screenshot` / `ss` (`F12` / `Shift+F12`), `mandel`, `matrix`, `fire`, `gfx`, `fps` |
 | **Games** | `seigneurie`, `sand`, `breakout`, `raycast`, `snake`, `piano` |
 
 ---

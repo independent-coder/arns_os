@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>ArnsOS v1.4.0 Documentation — Pure-Rust x86_64 Bare-Metal OS</title>
-  <meta name="description" content="Complete technical documentation and command reference for ArnsOS v1.4.0, a freestanding 100% pure Rust (#![no_std], 0% C) 64-bit x86_64 bare-metal operating system." />
+  <title>ArnsOS v1.5.0 Documentation — Pure-Rust x86_64 Bare-Metal OS</title>
+  <meta name="description" content="Complete technical documentation and command reference for ArnsOS v1.5.0, a freestanding 100% pure Rust (#![no_std], 0% C) 64-bit x86_64 bare-metal operating system." />
   <link rel="stylesheet" href="style.css" />
 </head>
 <body>
@@ -15,7 +15,7 @@
       <a class="brand-link" href="#overview">
         <span class="brand-mark">A</span>
         <span>ArnsOS Docs</span>
-        <span class="ver-pill">v1.4.0</span>
+        <span class="ver-pill">v1.5.0</span>
       </a>
     </div>
     <div class="topbar-right">
@@ -59,10 +59,10 @@
         <!-- OVERVIEW -->
         <div id="overview" class="doc-header">
           <div class="doc-eyebrow">Technical Reference Manual</div>
-          <h1>ArnsOS v1.4.0</h1>
+          <h1>ArnsOS v1.5.0</h1>
           <p class="doc-lead">
             A freestanding 64-bit (<code>x86_64</code>) operating system written 100% in pure Rust (<code>#![no_std]</code>, 0% C),
-            booting natively on QEMU (BIOS &amp; UEFI) and real bare-metal hardware in a ~7 MiB image.
+            booting natively on QEMU (BIOS &amp; UEFI) and real bare-metal hardware in a ~9 MiB image.
           </p>
           <div class="meta-row">
             <span class="tag amber">Status: Heavy WIP</span>
@@ -85,8 +85,8 @@
             <p>Higher-Half <code>0xFFFFFFFF80000000</code>, ACPI MADT + LAPIC work-stealing SMP (12+ cores), SSE2/AVX2/FMA3/AVX-512F, Ring 3 ELF64 + 13 syscalls.</p>
           </div>
           <div class="spec-card">
-            <h4>Local AI &amp; Media</h4>
-            <p>Pure-Rust GGUF v2/v3 LLM inference (<code>ArnsAI</code>), 4K/1080p30 H.264 + AAC/MP3 video, <code>ArnsView 3.0</code> photo studio, lossless PNG/BMP screenshots.</p>
+            <h4>Local AI, 3D &amp; Media</h4>
+            <p>Pure-Rust GGUF LLM inference (<code>ArnsAI</code>), H.265/HEVC + 4K H.264 + MKV/MP4 streaming, <code>arns_render</code> 3D raytracers, <code>arns_ui</code> widgets, PNG/JPEG/IAZ/BMP screenshots.</p>
           </div>
           <div class="spec-card">
             <h4>Storage &amp; Filesystems</h4>
@@ -102,7 +102,7 @@
         <section id="screenshots">
           <h2>Native Screenshots</h2>
           <p>
-            All screenshots below were captured natively inside ArnsOS (<code>v1.3.0</code>–<code>v1.4.0</code>, December 2026) using the built-in pure-Rust screenshot engine (<code>F12</code> / <code>screenshot</code>). Visuals and UI are subject to change as development progresses. Click any image to inspect full-screen.
+            All screenshots below were captured natively inside ArnsOS (<code>v1.3.0</code>–<code>v1.5.0</code>, December 2026) using the built-in pure-Rust screenshot engine (<code>F12</code> / <code>screenshot</code>). Visuals and UI are subject to change as development progresses. Click any image to inspect full-screen.
           </p>
           <div class="gallery">
             <figure class="shot">
@@ -120,6 +120,18 @@
             <figure class="shot">
               <img src="screenshots/pathtrace_cornell_4k.jpg" alt="ArnsPathTrace Cornell Crystal Box & Caustics" loading="lazy" />
               <figcaption>ArnsPathTrace — Cornell Crystal Box &amp; Caustics</figcaption>
+            </figure>
+            <figure class="shot">
+              <img src="screenshots/pathtrace_emerald_4k.jpg" alt="ArnsPathTrace Emerald Sanctuary Volumetric Godrays" loading="lazy" />
+              <figcaption>ArnsPathTrace — Emerald Sanctuary (Godrays &amp; Glowing Orb)</figcaption>
+            </figure>
+            <figure class="shot">
+              <img src="screenshots/pathtrace_mirror_4k.jpg" alt="ArnsPathTrace Infinite Mirror Gallery Neon" loading="lazy" />
+              <figcaption>ArnsPathTrace — Infinite Mirror Gallery (Neon Reflections)</figcaption>
+            </figure>
+            <figure class="shot">
+              <img src="screenshots/pathtrace_pool_4k.jpg" alt="ArnsPathTrace Sunset Infinity Pool" loading="lazy" />
+              <figcaption>ArnsPathTrace — Sunset Infinity Pool (Golden Colonnade)</figcaption>
             </figure>
             <figure class="shot">
               <img src="screenshots/mandelbulb_magma_4k.jpg" alt="ArnsMandelbulb 4K UHD Magma 3D SDF Fractal" loading="lazy" />
@@ -236,10 +248,11 @@ cargo run --release -- --uefi --xhci-hid</code></pre>
                 <tr data-cat="sys"><td><code>kill</code></td><td><span class="cat-badge cat-sys">System</span></td><td><code>kill &lt;tid&gt;</code></td><td>Terminate a running kernel thread by ID.</td></tr>
                 <tr data-cat="sys"><td><code>service</code></td><td><span class="cat-badge cat-sys">System</span></td><td><code>service &lt;list|start|stop|restart|status&gt; [name]</code></td><td>Manage cooperative background daemons (<code>ftpd</code>, <code>httpd</code>, <code>sshd</code>, <code>autosave</code>).</td></tr>
                 <tr data-cat="sys"><td><code>mem</code></td><td><span class="cat-badge cat-sys">System</span></td><td><code>mem</code></td><td>Report dynamic kernel heap statistics (used, free, total physical RAM).</td></tr>
-                <tr data-cat="sys"><td><code>df</code></td><td><span class="cat-badge cat-sys">System</span></td><td><code>df</code></td><td>Display mounted filesystem capacity and usage (ArnsFS, FAT32, NTFS, RAM).</td></tr>
+                <tr data-cat="sys"><td><code>df</code></td><td><span class="cat-badge cat-sys">System</span></td><td><code>df [-t]</code> / <code>dirstat</code> / <code>windirstat</code></td><td><strong>ArnsDirStat</strong> — 3-pane WinDirStat HD analyzer with 3D squarified treemap across ArnsFS, FAT32 &amp; NTFS (<code>df -t</code> for text summary).</td></tr>
                 <tr data-cat="sys"><td><code>bench</code></td><td><span class="cat-badge cat-sys">System</span></td><td><code>bench</code></td><td>Run multi-core SMP vs single-core scaling benchmark and memory throughput test.</td></tr>
                 <tr data-cat="sys"><td><code>uptime</code></td><td><span class="cat-badge cat-sys">System</span></td><td><code>uptime</code></td><td>Show system uptime in seconds and 60 Hz PIT ticks.</td></tr>
-                <tr data-cat="sys"><td><code>date</code></td><td><span class="cat-badge cat-sys">System</span></td><td><code>date</code></td><td>Read current UTC date and time from the hardware CMOS RTC.</td></tr>
+                <tr data-cat="sys"><td><code>date</code></td><td><span class="cat-badge cat-sys">System</span></td><td><code>date</code></td><td>Read current local date and time from the hardware CMOS RTC (respects <code>tz</code>).</td></tr>
+                <tr data-cat="sys"><td><code>tz</code></td><td><span class="cat-badge cat-sys">System</span></td><td><code>tz [EST|CET|UTC|Montreal|-5|+5:30|list]</code> / <code>timezone</code></td><td>View or set persistent local timezone (saved to ArnsFS, applied to all OS clocks &amp; <code>ls</code>).</td></tr>
                 <tr data-cat="sys"><td><code>time</code></td><td><span class="cat-badge cat-sys">System</span></td><td><code>time &lt;cmd&gt;</code></td><td>Measure execution duration of any shell command.</td></tr>
                 <tr data-cat="sys"><td><code>keymap</code></td><td><span class="cat-badge cat-sys">System</span></td><td><code>keymap &lt;us|ca|fr&gt;</code> / <code>locale</code></td><td>Switch keyboard layout live: US QWERTY, Canadian French (Québécois), or French AZERTY.</td></tr>
                 <tr data-cat="sys"><td><code>res</code></td><td><span class="cat-badge cat-sys">System</span></td><td><code>res &lt;720p|900p|1080p|1440p|4k|WxH&gt;</code> / <code>resolution</code></td><td>Live runtime framebuffer resolution switching (QEMU/Bochs VBE, 64 MiB VRAM).</td></tr>
@@ -312,16 +325,16 @@ cargo run --release -- --uefi --xhci-hid</code></pre>
 
                 <!-- MEDIA & GFX -->
                 <tr data-cat="gfx"><td><code>view</code></td><td><span class="cat-badge cat-gfx">Media &amp; GFX</span></td><td><code>view [-no_limit] [file|dir|url]</code></td><td>ArnsView 3.0 — HD photo viewer, 4-col gallery grid, live color/filter studio, RGB histogram, EXIF, slideshow.</td></tr>
-                <tr data-cat="gfx"><td><code>screenshot</code></td><td><span class="cat-badge cat-gfx">Media &amp; GFX</span></td><td><code>screenshot [png|raw|iaz|delay N|mode]</code> / <code>ss</code></td><td>Capture native HD/4K framebuffer as lossless PNG, uncompressed BMP, or IAZ. Global hotkey: <code>F12</code>.</td></tr>
-                <tr data-cat="gfx"><td><code>video</code></td><td><span class="cat-badge cat-gfx">Media &amp; GFX</span></td><td><code>video &lt;file&gt;</code> / <code>playvid</code></td><td>1080p30 / 4K UHD H.264/AVC + AAC/MP3 stereo video player (MP4/MOV/M4V/AVI/MPG).</td></tr>
+                <tr data-cat="gfx"><td><code>screenshot</code></td><td><span class="cat-badge cat-gfx">Media &amp; GFX</span></td><td><code>screenshot [png|jpg|iaz|bmp|delay N|mode]</code> / <code>ss</code></td><td>Capture native HD/4K framebuffer as PNG, JPEG Q92, IAZ1, or BMP. Hotkeys: <code>F12</code> (default) / <code>Shift+F12</code> (JPEG).</td></tr>
+                <tr data-cat="gfx"><td><code>video</code></td><td><span class="cat-badge cat-gfx">Media &amp; GFX</span></td><td><code>video &lt;file|url&gt;</code> / <code>playvid</code></td><td>H.265/HEVC + 4K/1080p30 H.264/AVC + AAC/MP3 stereo video player (MP4/MKV/WEBM/MOV/AVI/MPG + HTTP Range streaming).</td></tr>
                 <tr data-cat="gfx"><td><code>arnsmpeg</code></td><td><span class="cat-badge cat-gfx">Media &amp; GFX</span></td><td><code>arnsmpeg -i &lt;in&gt; [opts] &lt;out&gt;</code> / <code>ffmpeg</code></td><td>Universal media transcoder (13 image, 8 audio, H.264 video, and 12 archive formats).</td></tr>
                 <tr data-cat="gfx"><td><code>wm</code></td><td><span class="cat-badge cat-gfx">Media &amp; GFX</span></td><td><code>wm</code></td><td>ArnsWM 2.0 native HD desktop environment with 6 resizable windows, dock, and status bar.</td></tr>
                 <tr data-cat="gfx"><td><code>paint</code></td><td><span class="cat-badge cat-gfx">Media &amp; GFX</span></td><td><code>paint [file]</code></td><td>ArnsPaint Studio HD 2.0 mouse-driven pixel &amp; brush painting application.</td></tr>
                 <tr data-cat="gfx"><td><code>sort</code></td><td><span class="cat-badge cat-gfx">Media &amp; GFX</span></td><td><code>sort</code> / <code>sortviz</code></td><td>Real-time sorting algorithm visualizer with audio synthesis and multi-core SMP-MergeSort.</td></tr>
                 <tr data-cat="gfx"><td><code>blackhole</code></td><td><span class="cat-badge cat-gfx">Graphics</span></td><td><code>blackhole</code> / <code>bh</code> / <code>gargantua</code></td><td>General Relativity Schwarzschild geodesic raytracer (SMP Velocity Verlet + SSE2, relativistic accretion disk, Doppler beaming, photon ring, up to 4K UHD).</td></tr>
-                <tr data-cat="gfx"><td><code>pathtrace</code></td><td><span class="cat-badge cat-gfx">Graphics</span></td><td><code>pathtrace</code> / <code>pt</code></td><td>Progressive SMP Monte Carlo Path Tracer with 3D volumetric godrays (Henyey-Greenstein), Snell glass refraction, caustics, chrome/gold mirrors &amp; 3 scenes.</td></tr>
+                <tr data-cat="gfx"><td><code>pathtrace</code></td><td><span class="cat-badge cat-gfx">Graphics</span></td><td><code>pathtrace</code> / <code>pt</code></td><td>Progressive SMP Monte Carlo Path Tracer with 3D volumetric godrays, 2-pass À-Trous bilateral denoiser, Snell glass refraction, caustics &amp; 6 scenes.</td></tr>
                 <tr data-cat="gfx"><td><code>mandelbulb</code></td><td><span class="cat-badge cat-gfx">Graphics</span></td><td><code>mandelbulb</code> / <code>bulb</code></td><td>3D Mandelbulb SDF raymarcher (algebraic power-8 + SSE2, SMP multi-core up to 4K UHD, soft shadows, AO, Fresnel &amp; 4 palettes).</td></tr>
-                <tr data-cat="gfx"><td><code>fluid</code></td><td><span class="cat-badge cat-gfx">Graphics</span></td><td><code>fluid</code> / <code>smoke</code></td><td>Real-time SMP Navier-Stokes fluid simulator (vorticity confinement, 320×180 HD &amp; 640×360 Ultra HD <code>U</code>, mouse plasma painting &amp; 4 palettes).</td></tr>
+                <tr data-cat="gfx"><td><code>fluid</code></td><td><span class="cat-badge cat-gfx">Graphics</span></td><td><code>fluid</code> / <code>smoke</code></td><td>Real-time SMP Navier-Stokes fluid simulator (vorticity confinement, 320×180 / 640×360 / 720p / 1080p grids via <code>U</code>, mouse plasma painting &amp; 4 palettes).</td></tr>
                 <tr data-cat="gfx"><td><code>mandel</code></td><td><span class="cat-badge cat-gfx">Media &amp; GFX</span></td><td><code>mandel</code></td><td>Multi-core 128-bit &amp; 256-bit fixed-point Mandelbrot deep-zoom fractal explorer.</td></tr>
                 <tr data-cat="gfx"><td><code>raster</code></td><td><span class="cat-badge cat-gfx">Media &amp; GFX</span></td><td><code>raster</code></td><td>ArnsRasterPlayground — interactive GDI BitBlt / StretchBlt / PatBlt ROP visual demo.</td></tr>
                 <tr data-cat="gfx"><td><code>matrix</code></td><td><span class="cat-badge cat-gfx">Media &amp; GFX</span></td><td><code>matrix</code></td><td>HD Matrix digital rain screensaver.</td></tr>
@@ -572,7 +585,7 @@ end</code></pre>
           </div>
 
           <footer>
-            <strong>ArnsOS v1.4.0</strong> — Licensed under <a href="https://github.com/independent-coder/arns_os/blob/master/LICENSE" target="_blank" rel="noopener">Apache-2.0</a>.
+            <strong>ArnsOS v1.5.0</strong> — Licensed under <a href="https://github.com/independent-coder/arns_os/blob/master/LICENSE" target="_blank" rel="noopener">Apache-2.0</a>.
             Built in 100% pure Rust (<code>#![no_std]</code>) with vendored ports of <code>rusty_h265</code> &amp; <code>rusty_h265-accel</code> (Apache-2.0), <code>rusty_aac</code> (Apache-2.0), and <code>rusty_h264-accel</code> (BSD-2-Clause).
           </footer>
         </section>

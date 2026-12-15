@@ -232,6 +232,8 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
     net::init();
     draw_boot_progress(65, "Mounting ArnsFS disk...");
     ramfs::init();
+    rtc::load_saved_timezone();
+    fb::load_saved_screenshot_format();
     draw_boot_progress(80, "Scanning USB 2.0 EHCI & USB 3.x xHCI...");
     usb::init();
     xhci::init();

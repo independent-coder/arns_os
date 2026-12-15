@@ -770,7 +770,7 @@ fn encode_jpeg_block(
     }
 }
 
-fn encode_jpeg(w: usize, h: usize, rgb: &[u8], quality: u8) -> Result<Vec<u8>, &'static str> {
+pub fn encode_jpeg(w: usize, h: usize, rgb: &[u8], quality: u8) -> Result<Vec<u8>, &'static str> {
     if w == 0 || h == 0 || w > 65535 || h > 65535 {
         return Err("JPEG dimensions out of range");
     }

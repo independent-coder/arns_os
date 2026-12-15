@@ -38,7 +38,7 @@ const COMMANDS: &[&str] = &[
     "aaz", "about", "ai", "append", "arnsmpeg", "audio", "beep", "bench", "bg", "breakout", "browse", "calc", "cat", "cd", "clear", "color", "cpuid", "crunch", "curl",
     "date", "df", "dirstat", "windirstat", "dhcp", "echo", "edit", "env", "excel", "explorer", "fat32", "fetch", "ffmpeg", "files", "fire", "fluid", "fm", "font", "fps", "ftpd", "gargantua", "getexif", "gfx", "graph", "grep", "head", "help", "hex", "hexdump", "history", "htop", "httpd", "httpget", "keymap", "kill", "locale", "ls", "lsblk", "lspci", "lsusb", "mandel", "mandelbulb", "bulb", "smoke", "bh", "blackhole", "pathtrace", "pt",
     "matrix", "mem", "mkdir", "mkfile", "mute", "mv", "net", "nslookup", "ntfs", "paint", "panic", "piano", "ping", "play", "ps", "pwd", "raster", "raycast", "reboot", "ren", "rename", "res", "rm", "rmdir", "run", "sand", "scale", "seigneurie", "service", "set", "snake", "sort", "sortviz", "sound", "spawn",
-    "speedtest", "splash", "ss", "sshd", "sync", "table", "time", "top", "torrent", "touch", "unset", "unzip", "uptime", "video", "view", "wm", "write", "zip",
+    "speedtest", "splash", "ss", "sshd", "sync", "table", "time", "timezone", "top", "torrent", "touch", "tz", "unset", "unzip", "uptime", "video", "view", "wm", "write", "zip",
     "screenshot", "sheet",
 ];
 
@@ -1218,7 +1218,7 @@ fn execute_single(line: &str) {
                         ("view [file|dir]", "ArnsView 3.0 HD photo studio, gallery, filters & histogram"),
                         ("explorer / fm", "ArnsExplorer HD dual-pane file manager (ArnsFS/FAT32/NTFS)"),
                         ("play [file|stop]", "ArnsPlayer HD 2.0 audio player & real-time visualizer"),
-                        ("ss / screenshot", "Super-HD PNG/BMP/IAZ screenshot (F12 / PrintScreen)"),
+                        ("ss / screenshot", "Super-HD PNG/JPG/IAZ/BMP screenshot (F12 / Shift+F12=JPG)"),
                         ("paint [file]", "ArnsPaint HD pixel-art (.iaz & .bmp)"),
                         ("browse [url]", "ArnsWeb HD HTML/HTTPS browser"),
                         ("raster", "ArnsRasterPlayground GDI BitBlt/PatBlt 60 FPS"),
@@ -1306,7 +1306,7 @@ fn execute_single(line: &str) {
                 println!("  bench           - Run CPU & RAM cycle benchmarks");
                 println!("  mem             - Show kernel heap usage");
                 println!("  uptime          - Show time since boot");
-                println!("  date / time     - Show hardware RTC date & time");
+                println!("  date / time / tz - Show RTC date/time & set persistent timezone");
                 println!("  beep <hz> <ms>  - Play a PC speaker beep");
                 println!("  sound <on|off>  - Enable/disable sound (or 'mute')");
                 println!("  clear / splash  - Clear screen / show splash logo");
@@ -1452,32 +1452,43 @@ fn execute_single(line: &str) {
         }
         "screenshot" | "ss" => {
             let parts: Vec<&str> = arg.split_whitespace().collect();
+            let def_fmt = crate::fb::screenshot_default_format();
             if parts.first().copied() == Some("help") || parts.first().copied() == Some("-h") {
                 vga_buffer::set_color(Color::LightCyan, Color::Black);
                 println!("=== ArnsOS Super-HD Screenshot ===");
                 vga_buffer::clear_color();
-                println!("  screenshot                  - Capture full native HD ({})", if crate::fb::screenshot_compressed_default() { "PNG compressed" } else { "BMP uncompressed" });
-                println!("  screenshot png | comp       - Lossless compressed PNG (universal, ~10x smaller)");
-                println!("  screenshot raw | bmp        - Uncompressed 24-bit raw BMP (zero compression)");
-                println!("  screenshot iaz              - Lossless ArnsZip compressed IAZ");
-                println!("  screenshot <file.png|.bmp>  - Save to custom path (format from extension)");
-                println!("  screenshot delay <N> [fmt]  - Wait N seconds before capturing");
-                println!("  screenshot mode <png|raw>   - Set default format for F12 / PrintScreen hotkey");
-                println!("Global Hotkey: Press F12 or PrintScreen anywhere! (Shift+F12 toggles raw/png)");
+                println!("  screenshot                         - Capture full native HD ({})", def_fmt.label());
+                println!("  screenshot png | comp              - Lossless compressed PNG (universal)");
+                println!("  screenshot jpg | jpeg              - High-quality JPEG Q92 (tiny 4K files)");
+                println!("  screenshot iaz                     - Lossless ArnsZip compressed IAZ1");
+                println!("  screenshot raw | bmp               - Uncompressed 24-bit raw BMP");
+                println!("  screenshot <file.png|.jpg|.iaz|.bmp> - Save to custom path (format from ext)");
+                println!("  screenshot delay <N> [fmt]         - Wait N seconds before capturing");
+                println!("  screenshot mode <png|jpg|iaz|bmp>  - Set persistent default for F12 / PrintScreen");
+                println!("Global Hotkey: F12 = default format ({}) | Shift+F12 = quick JPEG Q92", def_fmt.ext().to_ascii_uppercase());
             } else if parts.first().copied() == Some("mode") {
-                match parts.get(1).copied().unwrap_or("") {
-                    "raw" | "bmp" | "uncompressed" | "off" => {
-                        crate::fb::set_screenshot_compressed(false);
-                        println!("Screenshot default set to: RAW uncompressed BMP (.bmp)");
+                match parts.get(1).copied().unwrap_or("").to_ascii_lowercase().as_str() {
+                    "raw" | "bmp" | "uncompressed" => {
+                        crate::fb::set_screenshot_default(crate::fb::ScreenshotFormat::Bmp, true);
+                        println!("Screenshot default saved: RAW uncompressed BMP (.bmp)");
                     }
-                    "png" | "comp" | "compressed" | "on" => {
-                        crate::fb::set_screenshot_compressed(true);
-                        println!("Screenshot default set to: Compressed lossless PNG (.png)");
+                    "png" | "comp" | "compressed" => {
+                        crate::fb::set_screenshot_default(crate::fb::ScreenshotFormat::Png, true);
+                        println!("Screenshot default saved: Lossless PNG (.png)");
+                    }
+                    "jpg" | "jpeg" => {
+                        crate::fb::set_screenshot_default(crate::fb::ScreenshotFormat::Jpeg, true);
+                        println!("Screenshot default saved: High-quality JPEG Q92 (.jpg)");
+                    }
+                    "iaz" => {
+                        crate::fb::set_screenshot_default(crate::fb::ScreenshotFormat::Iaz, true);
+                        println!("Screenshot default saved: Lossless ArnsZip IAZ1 (.iaz)");
                     }
                     _ => {
                         println!(
-                            "Current default: {} (use: screenshot mode png | raw)",
-                            if crate::fb::screenshot_compressed_default() { "PNG compressed" } else { "BMP raw uncompressed" }
+                            "Current default: {} (.{}) — use: screenshot mode <png|jpg|iaz|bmp>",
+                            def_fmt.label(),
+                            def_fmt.ext()
                         );
                     }
                 }
@@ -1490,16 +1501,10 @@ fn execute_single(line: &str) {
                 }
                 let opt = parts.get(idx).copied().unwrap_or("");
                 let (fmt, custom) = match opt {
-                    "" => (
-                        if crate::fb::screenshot_compressed_default() {
-                            crate::fb::ScreenshotFormat::Png
-                        } else {
-                            crate::fb::ScreenshotFormat::Bmp
-                        },
-                        None,
-                    ),
+                    "" => (def_fmt, None),
                     "raw" | "bmp" | "-raw" | "--raw" | "uncompressed" => (crate::fb::ScreenshotFormat::Bmp, None),
                     "png" | "comp" | "-c" | "--compressed" => (crate::fb::ScreenshotFormat::Png, None),
+                    "jpg" | "jpeg" => (crate::fb::ScreenshotFormat::Jpeg, None),
                     "iaz" => (crate::fb::ScreenshotFormat::Iaz, None),
                     name => {
                         let lower = name.to_ascii_lowercase();
@@ -1507,6 +1512,8 @@ fn execute_single(line: &str) {
                             crate::fb::ScreenshotFormat::Bmp
                         } else if lower.ends_with(".iaz") {
                             crate::fb::ScreenshotFormat::Iaz
+                        } else if lower.ends_with(".jpg") || lower.ends_with(".jpeg") {
+                            crate::fb::ScreenshotFormat::Jpeg
                         } else {
                             crate::fb::ScreenshotFormat::Png
                         };
@@ -1524,18 +1531,13 @@ fn execute_single(line: &str) {
                     Ok((path, w, h, sz)) => {
                         crate::sound::play_tone(1400, 35);
                         let raw_sz = w * h * 3 + 54;
-                        let kind = match fmt {
-                            crate::fb::ScreenshotFormat::Png => "PNG compressed",
-                            crate::fb::ScreenshotFormat::Bmp => "BMP raw uncompressed",
-                            crate::fb::ScreenshotFormat::Iaz => "IAZ ArnsZip",
-                        };
                         vga_buffer::set_color(Color::LightGreen, Color::Black);
                         println!(
                             "Screenshot saved: '{}' ({}x{} | {} | {} vs {} raw)",
                             path,
                             w,
                             h,
-                            kind,
+                            fmt.label(),
                             fmt_size(sz as u64),
                             fmt_size(raw_sz as u64)
                         );
@@ -3355,7 +3357,7 @@ fn execute_single(line: &str) {
                                 }
                             }
                             let dt_str = if e.mtime > 0 {
-                                crate::rtc::DateTime::from_unix_secs(e.mtime).format_short()
+                                crate::rtc::DateTime::from_unix_secs_local(e.mtime).format_short()
                             } else {
                                 String::from("---- -- -- --:--")
                             };
@@ -3396,7 +3398,7 @@ fn execute_single(line: &str) {
                                 }
                             }
                             let dt_str = if e.mtime > 0 {
-                                crate::rtc::DateTime::from_unix_secs(e.mtime).format_short()
+                                crate::rtc::DateTime::from_unix_secs_local(e.mtime).format_short()
                             } else {
                                 String::from("---- -- -- --:--")
                             };
@@ -3441,7 +3443,7 @@ fn execute_single(line: &str) {
                     let full_k = crate::ramfs::normalize_path(&target_dir, &name);
                     let ts = crate::ramfs::get_mtime(&full_k);
                     let dt_str = if ts > 0 {
-                        crate::rtc::DateTime::from_unix_secs(ts).format_short()
+                        crate::rtc::DateTime::from_unix_secs_local(ts).format_short()
                     } else {
                         String::from("---- -- -- --:--")
                     };
@@ -3967,13 +3969,69 @@ fn execute_single(line: &str) {
         "date" => {
             let dt = crate::rtc::read_datetime();
             println!(
-                "{:04}-{:02}-{:02} {:02}:{:02}:{:02} UTC",
-                dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second
+                "{:04}-{:02}-{:02} {:02}:{:02}:{:02} {} ({})",
+                dt.year,
+                dt.month,
+                dt.day,
+                dt.hour,
+                dt.minute,
+                dt.second,
+                crate::rtc::tz_label(),
+                crate::rtc::tz_offset_str()
             );
         }
         "time" => {
             let dt = crate::rtc::read_datetime();
-            println!("{:02}:{:02}:{:02} UTC", dt.hour, dt.minute, dt.second);
+            println!(
+                "{:02}:{:02}:{:02} {}",
+                dt.hour,
+                dt.minute,
+                dt.second,
+                crate::rtc::tz_label()
+            );
+        }
+        "tz" | "timezone" => {
+            let spec = arg.trim();
+            if spec.is_empty() {
+                let dt = crate::rtc::read_datetime();
+                vga_buffer::set_color(Color::LightCyan, Color::Black);
+                println!(
+                    "Timezone: {} ({})  |  Local: {:04}-{:02}-{:02} {:02}:{:02}:{:02}",
+                    crate::rtc::tz_label(),
+                    crate::rtc::tz_offset_str(),
+                    dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second
+                );
+                vga_buffer::clear_color();
+                println!("Usage: tz <EST|EDT|CET|PST|UTC|Montreal|Paris|-5|+1|+5:30|list>");
+            } else if spec.eq_ignore_ascii_case("list") || spec == "-l" || spec == "help" {
+                vga_buffer::set_color(Color::LightCyan, Color::Black);
+                println!("=== ArnsOS Timezones (also accepts cities & offsets like -5, +5:30) ===");
+                vga_buffer::clear_color();
+                for &(code, off, desc) in crate::rtc::TZ_PRESETS {
+                    let sign = if off < 0 { '-' } else { '+' };
+                    let a = off.unsigned_abs();
+                    println!("  {:<5}  UTC{}{:02}:{:02}  {}", code, sign, a / 60, a % 60, desc);
+                }
+            } else {
+                match crate::rtc::set_timezone(spec, true) {
+                    Ok((label, _)) => {
+                        let dt = crate::rtc::read_datetime();
+                        vga_buffer::set_color(Color::LightGreen, Color::Black);
+                        println!(
+                            "Timezone saved: {} ({})  ->  {:04}-{:02}-{:02} {:02}:{:02}:{:02}",
+                            label,
+                            crate::rtc::tz_offset_str(),
+                            dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second
+                        );
+                        vga_buffer::clear_color();
+                    }
+                    Err(e) => {
+                        vga_buffer::set_color(Color::LightRed, Color::Black);
+                        println!("tz: {}", e);
+                        vga_buffer::clear_color();
+                    }
+                }
+            }
         }
         _ => {
             if let Some(target) = cmd.strip_prefix("./") {
@@ -4053,7 +4111,7 @@ fn print_fetch() {
         ("CPU    ", cpu),
         ("Video  ", alloc::format!("HD {}x{} 32bpp (Double-Buffered)", fb_w, fb_h)),
         ("Memory ", alloc::format!("{} / {} MiB Dynamic Heap ({} MiB Phys RAM)", used / (1024 * 1024), total / (1024 * 1024), crate::allocator::phys_ram_bytes() / (1024 * 1024))),
-        ("Uptime ", alloc::format!("{}s | RTC {:02}:{:02}:{:02} UTC", secs, dt.hour, dt.minute, dt.second)),
+        ("Uptime ", alloc::format!("{}s | RTC {:02}:{:02}:{:02} {}", secs, dt.hour, dt.minute, dt.second, crate::rtc::tz_label())),
         ("Disk   ", alloc::format!(
             "{} files ({})",
             files,

@@ -1,13 +1,38 @@
 use alloc::format;
 use alloc::vec;
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use pc_keyboard::{DecodedKey, KeyCode};
 use spin::Mutex;
 
 use crate::{fb, interrupts, mouse};
 
 static ACTIVE: AtomicBool = AtomicBool::new(false);
+
+// Lock-free, allocation-free key ring buffer so the keyboard IRQ never locks STATE or runs SMP/heap allocs!
+const KEY_Q_CAP: usize = 32;
+static mut KEY_Q_BUF: [u8; KEY_Q_CAP] = [0; KEY_Q_CAP];
+static KEY_Q_HEAD: AtomicUsize = AtomicUsize::new(0);
+static KEY_Q_TAIL: AtomicUsize = AtomicUsize::new(0);
+
+fn push_key_cmd(cmd: u8) {
+    let head = KEY_Q_HEAD.load(Ordering::Relaxed);
+    let next = (head + 1) % KEY_Q_CAP;
+    if next != KEY_Q_TAIL.load(Ordering::Acquire) {
+        unsafe { KEY_Q_BUF[head] = cmd; }
+        KEY_Q_HEAD.store(next, Ordering::Release);
+    }
+}
+
+fn pop_key_cmd() -> Option<u8> {
+    let tail = KEY_Q_TAIL.load(Ordering::Relaxed);
+    if tail == KEY_Q_HEAD.load(Ordering::Acquire) {
+        return None;
+    }
+    let cmd = unsafe { KEY_Q_BUF[tail] };
+    KEY_Q_TAIL.store((tail + 1) % KEY_Q_CAP, Ordering::Release);
+    Some(cmd)
+}
 
 #[inline(always)]
 fn sqrt_f32(x: f32) -> f32 {
@@ -62,7 +87,7 @@ fn palette_dye(palette: u8, phase: f32) -> (f32, f32, f32) {
 struct FluidState {
     gw: usize,
     gh: usize,
-    ultra_hd: bool,
+    res_tier: u8, // 0=320x180, 1=640x360, 2=1280x720, 3=1920x1080
     u: Vec<f32>,
     v: Vec<f32>,
     u0: Vec<f32>,
@@ -90,13 +115,31 @@ struct FluidState {
 }
 
 impl FluidState {
-    fn new(ultra_hd: bool) -> Self {
-        let (gw, gh) = if ultra_hd { (640, 360) } else { (320, 180) };
+    fn tier_dims(tier: u8) -> (usize, usize) {
+        match tier {
+            1 => (640, 360),
+            2 => (1280, 720),
+            3 => (1920, 1080),
+            _ => (320, 180),
+        }
+    }
+
+    fn tier_label(tier: u8) -> &'static str {
+        match tier {
+            1 => "HD 640x360",
+            2 => "720p 1280x720",
+            3 => "1080p 1920x1080",
+            _ => "FAST 320x180",
+        }
+    }
+
+    fn new(res_tier: u8) -> Self {
+        let (gw, gh) = Self::tier_dims(res_tier);
         let n = gw * gh;
         Self {
             gw,
             gh,
-            ultra_hd,
+            res_tier,
             u: vec![0.0; n],
             v: vec![0.0; n],
             u0: vec![0.0; n],
@@ -124,8 +167,18 @@ impl FluidState {
         }
     }
 
-    fn toggle_ultra_hd(&mut self) {
-        let next = !self.ultra_hd;
+    fn cycle_resolution(&mut self) {
+        let mut next = (self.res_tier + 1) % 4;
+        // Guard against OOM on low-RAM machines: each tier needs ~14 * gw * gh * 4 bytes.
+        let (_, free, _) = crate::allocator::stats();
+        while next > 0 {
+            let (tw, th) = Self::tier_dims(next);
+            let need = tw * th * 14 * 4 + 16 * 1024 * 1024;
+            if free >= need {
+                break;
+            }
+            next = (next + 1) % 4;
+        }
         let pal = self.palette;
         let auto = self.auto_jets;
         let vort = self.vorticity;
@@ -141,7 +194,8 @@ impl FluidState {
         self.prev_mx = mx;
         self.prev_my = my;
         self.prev_left = pl;
-        for _ in 0..8 {
+        let warmup = if next >= 2 { 3 } else { 8 };
+        for _ in 0..warmup {
             self.step(0.08);
         }
     }
@@ -399,7 +453,9 @@ pub fn is_active() -> bool {
 }
 
 pub fn start() {
-    let mut st = FluidState::new(false);
+    KEY_Q_HEAD.store(0, Ordering::Relaxed);
+    KEY_Q_TAIL.store(0, Ordering::Relaxed);
+    let mut st = FluidState::new(0);
     let (mx, my, btn) = mouse::state_hd();
     st.prev_mx = mx;
     st.prev_my = my;
@@ -417,35 +473,63 @@ pub fn handle_key(key: DecodedKey) {
     if !is_active() {
         return;
     }
-    let mut guard = STATE.lock();
-    let Some(st) = guard.as_mut() else {
-        return;
+    let cmd = match key {
+        DecodedKey::RawKey(KeyCode::Escape) | DecodedKey::Unicode('\x1b') | DecodedKey::Unicode('q') | DecodedKey::Unicode('Q') => b'q',
+        DecodedKey::Unicode(' ') => b' ',
+        DecodedKey::Unicode('u') | DecodedKey::Unicode('U') => b'u',
+        DecodedKey::Unicode('a') | DecodedKey::Unicode('A') => b'a',
+        DecodedKey::Unicode('c') | DecodedKey::Unicode('C') => b'c',
+        DecodedKey::Unicode('h') | DecodedKey::Unicode('H') => b'h',
+        DecodedKey::Unicode('1') => b'1',
+        DecodedKey::Unicode('2') => b'2',
+        DecodedKey::Unicode('3') => b'3',
+        DecodedKey::Unicode('4') => b'4',
+        DecodedKey::Unicode('+') | DecodedKey::Unicode('=') => b'+',
+        DecodedKey::Unicode('-') | DecodedKey::Unicode('_') => b'-',
+        _ => return,
     };
-    match key {
-        DecodedKey::RawKey(KeyCode::Escape) | DecodedKey::Unicode('\x1b') | DecodedKey::Unicode('q') | DecodedKey::Unicode('Q') => {
-            drop(guard);
-            *STATE.lock() = None;
-            ACTIVE.store(false, Ordering::Relaxed);
-        }
-        DecodedKey::Unicode(' ') => st.paused = !st.paused,
-        DecodedKey::Unicode('u') | DecodedKey::Unicode('U') => st.toggle_ultra_hd(),
-        DecodedKey::Unicode('a') | DecodedKey::Unicode('A') => st.auto_jets = !st.auto_jets,
-        DecodedKey::Unicode('c') | DecodedKey::Unicode('C') => st.clear_fields(),
-        DecodedKey::Unicode('h') | DecodedKey::Unicode('H') => st.show_hud = !st.show_hud,
-        DecodedKey::Unicode('1') => st.palette = 1,
-        DecodedKey::Unicode('2') => st.palette = 2,
-        DecodedKey::Unicode('3') => st.palette = 3,
-        DecodedKey::Unicode('4') => st.palette = 4,
-        DecodedKey::Unicode('+') | DecodedKey::Unicode('=') => st.vorticity = (st.vorticity + 1.5).min(16.0),
-        DecodedKey::Unicode('-') | DecodedKey::Unicode('_') => st.vorticity = (st.vorticity - 1.5).max(0.0),
-        _ => {}
-    }
+    push_key_cmd(cmd);
 }
 
 pub fn update() {
     if !is_active() {
         return;
     }
+    let mut force_render = false;
+    while let Some(cmd) = pop_key_cmd() {
+        if cmd == b'q' {
+            *STATE.lock() = None;
+            ACTIVE.store(false, Ordering::Relaxed);
+            return;
+        }
+        let mut guard = STATE.lock();
+        if let Some(st) = guard.as_mut() {
+            match cmd {
+                b' ' => st.paused = !st.paused,
+                b'u' => {
+                    st.cycle_resolution();
+                    force_render = true;
+                }
+                b'a' => st.auto_jets = !st.auto_jets,
+                b'c' => {
+                    st.clear_fields();
+                    force_render = true;
+                }
+                b'h' => {
+                    st.show_hud = !st.show_hud;
+                    force_render = true;
+                }
+                b'1' => st.palette = 1,
+                b'2' => st.palette = 2,
+                b'3' => st.palette = 3,
+                b'4' => st.palette = 4,
+                b'+' => st.vorticity = (st.vorticity + 1.5).min(16.0),
+                b'-' => st.vorticity = (st.vorticity - 1.5).max(0.0),
+                _ => {}
+            }
+        }
+    }
+
     let now = interrupts::ticks();
     let (mx, my, btn) = mouse::state_hd();
     let left = (btn & 1) != 0;
@@ -479,7 +563,7 @@ pub fn update() {
         st.prev_my = my;
         st.prev_left = left;
 
-        if now.wrapping_sub(st.last_tick) >= 1 {
+        if force_render || now.wrapping_sub(st.last_tick) >= 1 {
             st.last_tick = now;
             if !st.paused {
                 st.step(0.08);
@@ -605,7 +689,7 @@ fn render() {
 
         if st.show_hud {
             let pal_s = match st.palette { 1 => "NeonRainbow", 2 => "CyberFire", 3 => "OceanBiolum", _ => "Aurora" };
-            let qual = if st.ultra_hd { "ULTRA 640x360" } else { "HD 320x180" };
+            let qual = FluidState::tier_label(st.res_tier);
             let top = format!(
                 "ArnsFluid (SMP Navier-Stokes {})  |  Palette:{}  |  AutoJets:{}  |  Vort:{:.1}",
                 qual, pal_s, if st.auto_jets { "ON" } else { "OFF" }, st.vorticity
@@ -616,7 +700,7 @@ fn render() {
             let clip = if top.len() > max_c { &top[..max_c] } else { &top };
             f.draw_str_8x8(10, 8, clip, 224, 232, 250, 1);
 
-            let bot = "Left-Drag:Paint  Right-Drag:Push  U:UltraHD(640x360)  1-4:Palette  A:AutoJets  +/-:Vort  C:Clear  Space:Pause  H:HUD  F12:PNG  Esc:Quit";
+            let bot = "Left-Drag:Paint  Right-Drag:Push  U:Grid(320/640/720p/1080p)  1-4:Palette  A:AutoJets  +/-:Vort  C:Clear  Space:Pause  H:HUD  F12:SS  Esc:Quit";
             f.fill_rect(0, fb_h - 24, fb_w, 24, 10, 14, 24);
             f.fill_rect(0, fb_h - 24, fb_w, 1, 70, 95, 140);
             let bclip = if bot.len() > max_c { &bot[..max_c] } else { bot };
@@ -627,7 +711,5 @@ fn render() {
         let cy = st.prev_my.clamp(4, (fb_h as i32) - 5) as usize;
         f.fill_rect(cx - 4, cy, 9, 1, 255, 255, 255);
         f.fill_rect(cx, cy - 4, 1, 9, 255, 255, 255);
-
-        f.present();
     });
 }
