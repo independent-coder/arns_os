@@ -36,7 +36,7 @@ pub fn fmt_size(bytes: u64) -> String {
 
 const COMMANDS: &[&str] = &[
     "aaz", "about", "ai", "append", "arnsmpeg", "audio", "beep", "bench", "bg", "breakout", "browse", "calc", "cat", "cd", "clear", "color", "cpuid", "crunch", "curl",
-    "date", "df", "dhcp", "echo", "edit", "env", "excel", "explorer", "fat32", "fetch", "ffmpeg", "files", "fire", "fluid", "fm", "font", "fps", "ftpd", "gargantua", "getexif", "gfx", "graph", "grep", "head", "help", "hex", "hexdump", "history", "htop", "httpd", "httpget", "keymap", "kill", "locale", "ls", "lsblk", "lspci", "lsusb", "mandel", "mandelbulb", "bulb", "smoke", "bh", "blackhole", "pathtrace", "pt",
+    "date", "df", "dirstat", "windirstat", "dhcp", "echo", "edit", "env", "excel", "explorer", "fat32", "fetch", "ffmpeg", "files", "fire", "fluid", "fm", "font", "fps", "ftpd", "gargantua", "getexif", "gfx", "graph", "grep", "head", "help", "hex", "hexdump", "history", "htop", "httpd", "httpget", "keymap", "kill", "locale", "ls", "lsblk", "lspci", "lsusb", "mandel", "mandelbulb", "bulb", "smoke", "bh", "blackhole", "pathtrace", "pt",
     "matrix", "mem", "mkdir", "mkfile", "mute", "mv", "net", "nslookup", "ntfs", "paint", "panic", "piano", "ping", "play", "ps", "pwd", "raster", "raycast", "reboot", "ren", "rename", "res", "rm", "rmdir", "run", "sand", "scale", "seigneurie", "service", "set", "snake", "sort", "sortviz", "sound", "spawn",
     "speedtest", "splash", "ss", "sshd", "sync", "table", "time", "top", "torrent", "touch", "unset", "unzip", "uptime", "video", "view", "wm", "write", "zip",
     "screenshot", "sheet",
@@ -337,6 +337,7 @@ pub fn handle_key(key: DecodedKey) {
                 && !crate::video::is_active()
                 && !crate::seigneurie::is_active()
                 && !crate::explorer::is_active()
+                && !crate::dirstat::is_active()
                 && !crate::player::is_active()
                 && !crate::raster::is_active()
                 && !crate::sheet::is_active()
@@ -3663,45 +3664,49 @@ fn execute_single(line: &str) {
                 }
             }
         }
-        "df" => {
-            let (used, total, count) = crate::ramfs::disk_usage();
-            let free = total.saturating_sub(used);
-            let pct = ((used * 100) / total.max(1)).min(100);
-            let filled = (pct * 16) / 100;
-            let mut bar = [b'.'; 16];
-            for b in bar.iter_mut().take(filled) {
-                *b = b'#';
-            }
-            let bar_str = core::str::from_utf8(&bar).unwrap_or("");
+        "df" | "dirstat" | "windirstat" => {
+            if arg.trim() == "-t" || arg.trim() == "--text" {
+                let (used, total, count) = crate::ramfs::disk_usage();
+                let free = total.saturating_sub(used);
+                let pct = ((used * 100) / total.max(1)).min(100);
+                let filled = (pct * 16) / 100;
+                let mut bar = [b'.'; 16];
+                for b in bar.iter_mut().take(filled) {
+                    *b = b'#';
+                }
+                let bar_str = core::str::from_utf8(&bar).unwrap_or("");
 
-            let (h_used, h_free, h_total) = crate::allocator::stats();
-            let h_pct = ((h_used * 100) / h_total.max(1)).min(100);
-            let h_filled = (h_pct * 16) / 100;
-            let mut h_bar = [b'.'; 16];
-            for b in h_bar.iter_mut().take(h_filled) {
-                *b = b'#';
-            }
-            let h_bar_str = core::str::from_utf8(&h_bar).unwrap_or("");
+                let (h_used, h_free, h_total) = crate::allocator::stats();
+                let h_pct = ((h_used * 100) / h_total.max(1)).min(100);
+                let h_filled = (h_pct * 16) / 100;
+                let mut h_bar = [b'.'; 16];
+                for b in h_bar.iter_mut().take(h_filled) {
+                    *b = b'#';
+                }
+                let h_bar_str = core::str::from_utf8(&h_bar).unwrap_or("");
 
-            let rows = alloc::vec![
-                alloc::vec![
-                    alloc::format!("ArnsFS ({}f)", count),
-                    crate::ramfs::backend_name().to_string(),
-                    alloc::format!("{} KiB", used / 1024),
-                    alloc::format!("{} KiB", free / 1024),
-                    alloc::format!("{} KiB", total / 1024),
-                    alloc::format!("{:>3}% [{}]", pct, bar_str),
-                ],
-                alloc::vec![
-                    String::from("Kernel Heap"),
-                    String::from("RAM"),
-                    alloc::format!("{} KiB", h_used / 1024),
-                    alloc::format!("{} KiB", h_free / 1024),
-                    alloc::format!("{} KiB", h_total / 1024),
-                    alloc::format!("{:>3}% [{}]", h_pct, h_bar_str),
-                ],
-            ];
-            print_table(&["Filesystem", "Backend", "Used", "Free", "Total", "Usage"], &rows);
+                let rows = alloc::vec![
+                    alloc::vec![
+                        alloc::format!("ArnsFS ({}f)", count),
+                        crate::ramfs::backend_name().to_string(),
+                        alloc::format!("{} KiB", used / 1024),
+                        alloc::format!("{} KiB", free / 1024),
+                        alloc::format!("{} KiB", total / 1024),
+                        alloc::format!("{:>3}% [{}]", pct, bar_str),
+                    ],
+                    alloc::vec![
+                        String::from("Kernel Heap"),
+                        String::from("RAM"),
+                        alloc::format!("{} KiB", h_used / 1024),
+                        alloc::format!("{} KiB", h_free / 1024),
+                        alloc::format!("{} KiB", h_total / 1024),
+                        alloc::format!("{:>3}% [{}]", h_pct, h_bar_str),
+                    ],
+                ];
+                print_table(&["Filesystem", "Backend", "Used", "Free", "Total", "Usage"], &rows);
+            } else {
+                crate::dirstat::start(arg);
+            }
         }
         "cat" => {
             if arg.is_empty() {

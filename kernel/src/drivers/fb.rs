@@ -1037,6 +1037,54 @@ pub fn capture_screenshot(
     Ok((path, w, h, len))
 }
 
+impl arns_ui::Canvas for Framebuffer {
+    #[inline]
+    fn width(&self) -> usize {
+        self.width
+    }
+    #[inline]
+    fn height(&self) -> usize {
+        self.height
+    }
+    #[inline]
+    fn get_pixel(&self, x: usize, y: usize) -> Option<(u8, u8, u8)> {
+        if x >= self.width || y >= self.height {
+            return None;
+        }
+        let off = (y * self.stride + x) * self.bpp;
+        if off + 2 >= self.buf_len {
+            return None;
+        }
+        let ptr = self.back.as_ptr() as *const u8;
+        unsafe {
+            match self.format {
+                PixelFormat::Rgb => Some((*ptr.add(off), *ptr.add(off + 1), *ptr.add(off + 2))),
+                PixelFormat::U8 => {
+                    let g = *ptr.add(off);
+                    Some((g, g, g))
+                }
+                _ => Some((*ptr.add(off + 2), *ptr.add(off + 1), *ptr.add(off))),
+            }
+        }
+    }
+    #[inline]
+    fn put_pixel(&mut self, x: usize, y: usize, r: u8, g: u8, b: u8) {
+        Framebuffer::put_pixel(self, x, y, r, g, b);
+    }
+    #[inline]
+    fn fill_rect(&mut self, x: usize, y: usize, w: usize, h: usize, r: u8, g: u8, b: u8) {
+        Framebuffer::fill_rect(self, x, y, w, h, r, g, b);
+    }
+    #[inline]
+    fn draw_rect_outline(&mut self, x: usize, y: usize, w: usize, h: usize, r: u8, g: u8, b: u8) {
+        Framebuffer::draw_rect_outline(self, x, y, w, h, r, g, b);
+    }
+    #[inline]
+    fn draw_text(&mut self, x: usize, y: usize, s: &str, r: u8, g: u8, b: u8) {
+        Framebuffer::draw_str_8x8(self, x, y, s, r, g, b, 1);
+    }
+}
+
 /// Flash a crisp non-destructive Tokyo Night confirmation badge in the top-right corner of the HD screen.
 pub fn flash_screenshot_badge(msg: &str) {
     with_fb(|f| {

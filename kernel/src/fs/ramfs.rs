@@ -603,9 +603,30 @@ pub fn init() {
 }
 
 /// Get the modification timestamp (Unix seconds) for an ArnsFS file or directory (0 if unknown).
+/// For legacy `ss_YYYYMMDD_HHMMSS_*` screenshots without a stored mtime, auto-parses the date from the filename!
 pub fn get_mtime(name: &str) -> u64 {
     let clean = name.trim_matches('/');
-    MTIMES.lock().get(clean).copied().unwrap_or(0)
+    if let Some(&ts) = MTIMES.lock().get(clean) {
+        if ts > 0 {
+            return ts;
+        }
+    }
+    let base = clean.rsplit('/').next().unwrap_or(clean);
+    if let Some(rest) = base.strip_prefix("ss_") {
+        let b = rest.as_bytes();
+        // Format: YYYYMMDD_HHMMSS...
+        if b.len() >= 15 && b[8] == b'_' {
+            let mut ymd = [0u8; 14];
+            ymd[0..8].copy_from_slice(&b[0..8]);
+            ymd[8..14].copy_from_slice(&b[9..15]);
+            if let Ok(s) = core::str::from_utf8(&ymd) {
+                if let Some(dt) = crate::rtc::DateTime::from_ftp_ymd(s) {
+                    return dt.to_unix_secs();
+                }
+            }
+        }
+    }
+    0
 }
 
 /// Set the modification timestamp (Unix seconds) for an ArnsFS file (e.g. from FTP `MFMT` or import).

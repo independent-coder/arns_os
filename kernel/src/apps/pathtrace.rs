@@ -5,22 +5,14 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use pc_keyboard::{DecodedKey, KeyCode};
 use spin::Mutex;
 
+use arns_render::{aces_tonemap, sqrt_f32, srgb_u8};
 use crate::{fb, interrupts, mouse};
 
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 
 // ============================= FAST #![no_std] MATH & RNG =============================
 
-#[inline(always)]
-fn sqrt_f32(x: f32) -> f32 {
-    if x <= 0.0 {
-        return 0.0;
-    }
-    unsafe {
-        use core::arch::x86_64::{_mm_cvtss_f32, _mm_set_ss, _mm_sqrt_ss};
-        _mm_cvtss_f32(_mm_sqrt_ss(_mm_set_ss(x)))
-    }
-}
+// Using hardware SSE2 `arns_render::sqrt_f32`
 
 #[derive(Clone, Copy)]
 struct Vec3 {
@@ -87,10 +79,7 @@ impl Vec3 {
 
 #[inline(always)]
 fn aces_u8(x: f32) -> u8 {
-    let x = x.max(0.0);
-    let y = (x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14);
-    let g = sqrt_f32(y.clamp(0.0, 1.0));
-    (g * 255.0 + 0.5).clamp(0.0, 255.0) as u8
+    srgb_u8(aces_tonemap(x))
 }
 
 struct Rng(u32);
@@ -248,7 +237,7 @@ impl Scene {
                 }
             }
             // 3: Cyberpunk Neon Prism Hall
-            _ => {
+            3 => {
                 let obsidian = Material::Metal { albedo: Vec3::new(0.14, 0.16, 0.22), fuzz: 0.10 };
                 let cyan_l = Material::Emissive { emission: Vec3::new(1.2, 8.5, 11.5) };
                 let pink_l = Material::Emissive { emission: Vec3::new(11.0, 1.5, 7.5) };
@@ -272,6 +261,130 @@ impl Scene {
                     sky_top: Vec3::new(0.03, 0.04, 0.12),
                     sky_bot: Vec3::new(0.08, 0.03, 0.10),
                     name: "3: Neon Prism Hall",
+                }
+            }
+            // 4: Sunset Infinity Pool (Golden-hour godrays over mirror water + glowing turquoise strips)
+            4 => {
+                let water = Material::Metal { albedo: Vec3::new(0.28, 0.44, 0.56), fuzz: 0.015 };
+                let limestone = Material::Diffuse { albedo: Vec3::new(0.84, 0.78, 0.70) };
+                let pool_glow = Material::Emissive { emission: Vec3::new(0.4, 5.5, 6.2) };
+                let sunset_orb = Material::Emissive { emission: Vec3::new(9.5, 3.8, 1.1) };
+                let boxes = vec![
+                    // Mirror-like infinity pool floor
+                    Aabb { min: Vec3::new(-9.0, -0.2, -9.0), max: Vec3::new(9.0, 0.0, 9.0), mat: water },
+                    // Limestone deck steps & colonnade pergola overhead (creates golden-hour shafts!)
+                    Aabb { min: Vec3::new(-4.5, 0.0, -4.2), max: Vec3::new(4.5, 0.22, -2.6), mat: limestone },
+                    Aabb { min: Vec3::new(-3.8, 0.22, -3.9), max: Vec3::new(-3.2, 4.4, -3.3), mat: limestone },
+                    Aabb { min: Vec3::new(-1.3, 0.22, -3.9), max: Vec3::new(-0.7, 4.4, -3.3), mat: limestone },
+                    Aabb { min: Vec3::new(0.7, 0.22, -3.9), max: Vec3::new(1.3, 4.4, -3.3), mat: limestone },
+                    Aabb { min: Vec3::new(3.2, 0.22, -3.9), max: Vec3::new(3.8, 4.4, -3.3), mat: limestone },
+                    Aabb { min: Vec3::new(-4.5, 4.2, -4.2), max: Vec3::new(4.5, 4.55, -2.4), mat: limestone },
+                    // Underwater turquoise LED accent strips
+                    Aabb { min: Vec3::new(-2.8, 0.0, -2.58), max: Vec3::new(2.8, 0.10, -2.48), mat: pool_glow },
+                    Aabb { min: Vec3::new(-0.8, 0.0, 0.0), max: Vec3::new(0.8, 0.26, 1.2), mat: limestone },
+                ];
+                let spheres = vec![
+                    // Floating rose-gold mirror sphere
+                    Sphere { center: Vec3::new(-1.75, 0.85, 0.25), radius: 0.85, mat: Material::Metal { albedo: Vec3::new(0.98, 0.72, 0.56), fuzz: 0.03 } },
+                    // Central clear crystal lens orb on limestone plinth
+                    Sphere { center: Vec3::new(0.0, 1.16, 0.60), radius: 0.90, mat: Material::Glass { tint: Vec3::new(0.96, 0.99, 1.0), ior: 1.50 } },
+                    // Right: brushed champagne gold
+                    Sphere { center: Vec3::new(1.85, 0.75, 0.15), radius: 0.75, mat: Material::Metal { albedo: Vec3::new(0.96, 0.82, 0.48), fuzz: 0.08 } },
+                    // Warm sunset lantern orb
+                    Sphere { center: Vec3::new(-0.75, 0.34, 1.85), radius: 0.34, mat: sunset_orb },
+                    // Aqua sea-glass marble
+                    Sphere { center: Vec3::new(1.05, 0.38, 1.65), radius: 0.38, mat: Material::Glass { tint: Vec3::new(0.55, 0.96, 0.92), ior: 1.46 } },
+                ];
+                Self {
+                    spheres,
+                    boxes,
+                    sun_dir: Vec3::new(0.28, 0.36, -0.89).norm(),
+                    sun_col: Vec3::new(9.5, 4.6, 1.8),
+                    fog_density: 0.065,
+                    sky_top: Vec3::new(0.14, 0.20, 0.46),
+                    sky_bot: Vec3::new(0.95, 0.42, 0.18),
+                    name: "4: Sunset Infinity Pool",
+                }
+            }
+            // 5: Emerald Sanctuary (Dark basalt temple + roof oculus godray + levitating diamond orb)
+            5 => {
+                let basalt = Material::Diffuse { albedo: Vec3::new(0.14, 0.16, 0.17) };
+                let jade_floor = Material::Metal { albedo: Vec3::new(0.12, 0.26, 0.22), fuzz: 0.07 };
+                let emerald_l = Material::Emissive { emission: Vec3::new(0.5, 9.5, 4.2) };
+                let amber_l = Material::Emissive { emission: Vec3::new(8.5, 4.2, 0.7) };
+                let boxes = vec![
+                    // Polished dark jade temple floor
+                    Aabb { min: Vec3::new(-7.0, -0.2, -7.0), max: Vec3::new(7.0, 0.0, 7.0), mat: jade_floor },
+                    // Roof with central oculus cutout (lets dramatic diagonal sun shaft pierce the temple!)
+                    Aabb { min: Vec3::new(-7.0, 4.5, -7.0), max: Vec3::new(-1.1, 4.9, 7.0), mat: basalt },
+                    Aabb { min: Vec3::new(1.1, 4.5, -7.0), max: Vec3::new(7.0, 4.9, 7.0), mat: basalt },
+                    Aabb { min: Vec3::new(-1.1, 4.5, -7.0), max: Vec3::new(1.1, 4.9, -1.1), mat: basalt },
+                    Aabb { min: Vec3::new(-1.1, 4.5, 1.1), max: Vec3::new(1.1, 4.9, 7.0), mat: basalt },
+                    // Back basalt altar wall
+                    Aabb { min: Vec3::new(-6.0, 0.0, -4.4), max: Vec3::new(6.0, 4.5, -4.0), mat: basalt },
+                    // Tall glowing emerald monoliths flanking the altar
+                    Aabb { min: Vec3::new(-2.8, 0.0, -3.2), max: Vec3::new(-2.35, 3.8, -2.75), mat: emerald_l },
+                    Aabb { min: Vec3::new(2.35, 0.0, -3.2), max: Vec3::new(2.8, 3.8, -2.75), mat: emerald_l },
+                    // Stepped central altar
+                    Aabb { min: Vec3::new(-1.1, 0.0, -1.1), max: Vec3::new(1.1, 0.25, 1.1), mat: basalt },
+                    Aabb { min: Vec3::new(-0.65, 0.25, -0.65), max: Vec3::new(0.65, 0.55, 0.65), mat: basalt },
+                ];
+                let spheres = vec![
+                    // Levitating diamond-IOR crystal sphere (high dispersion/refraction!)
+                    Sphere { center: Vec3::new(0.0, 1.75, 0.0), radius: 0.92, mat: Material::Glass { tint: Vec3::new(0.88, 1.0, 0.95), ior: 2.10 } },
+                    // Floating golden relic orb beneath it
+                    Sphere { center: Vec3::new(0.0, 0.78, 0.0), radius: 0.22, mat: amber_l },
+                    // Twin bronze & obsidian guardian spheres
+                    Sphere { center: Vec3::new(-1.9, 0.68, 0.7), radius: 0.68, mat: Material::Metal { albedo: Vec3::new(0.88, 0.68, 0.34), fuzz: 0.05 } },
+                    Sphere { center: Vec3::new(1.9, 0.68, 0.7), radius: 0.68, mat: Material::Metal { albedo: Vec3::new(0.42, 0.86, 0.68), fuzz: 0.04 } },
+                ];
+                Self {
+                    spheres,
+                    boxes,
+                    sun_dir: Vec3::new(-0.22, 0.92, -0.32).norm(),
+                    sun_col: Vec3::new(8.5, 9.8, 7.2),
+                    fog_density: 0.095,
+                    sky_top: Vec3::new(0.05, 0.14, 0.12),
+                    sky_bot: Vec3::new(0.02, 0.06, 0.05),
+                    name: "5: Emerald Sanctuary",
+                }
+            }
+            // 6: Infinite Mirror Gallery (Chrome walls + neon light arches + crystal cluster)
+            _ => {
+                let mirror_wall = Material::Metal { albedo: Vec3::new(0.86, 0.88, 0.94), fuzz: 0.01 };
+                let dark_floor = Material::Metal { albedo: Vec3::new(0.12, 0.13, 0.18), fuzz: 0.04 };
+                let ceiling = Material::Diffuse { albedo: Vec3::new(0.10, 0.11, 0.16) };
+                let violet_l = Material::Emissive { emission: Vec3::new(7.5, 1.8, 12.0) };
+                let gold_l = Material::Emissive { emission: Vec3::new(11.0, 7.2, 1.8) };
+                let cyan_l = Material::Emissive { emission: Vec3::new(1.0, 9.0, 11.5) };
+                let boxes = vec![
+                    Aabb { min: Vec3::new(-3.6, -0.2, -7.0), max: Vec3::new(3.6, 0.0, 7.0), mat: dark_floor },
+                    Aabb { min: Vec3::new(-3.6, 4.2, -7.0), max: Vec3::new(3.6, 4.5, 7.0), mat: ceiling },
+                    // Left & right full-height mirror walls (infinite reflections!)
+                    Aabb { min: Vec3::new(-3.8, 0.0, -7.0), max: Vec3::new(-3.55, 4.2, 7.0), mat: mirror_wall },
+                    Aabb { min: Vec3::new(3.55, 0.0, -7.0), max: Vec3::new(3.8, 4.2, 7.0), mat: mirror_wall },
+                    // Back mirror wall
+                    Aabb { min: Vec3::new(-3.6, 0.0, -5.2), max: Vec3::new(3.6, 4.2, -4.95), mat: mirror_wall },
+                    // Overhead neon light ribs
+                    Aabb { min: Vec3::new(-3.2, 4.02, -3.8), max: Vec3::new(3.2, 4.18, -3.55), mat: violet_l },
+                    Aabb { min: Vec3::new(-3.2, 4.02, -1.2), max: Vec3::new(3.2, 4.18, -0.95), mat: cyan_l },
+                    Aabb { min: Vec3::new(-3.2, 4.02, 1.4), max: Vec3::new(3.2, 4.18, 1.65), mat: gold_l },
+                ];
+                let spheres = vec![
+                    Sphere { center: Vec3::new(0.0, 1.05, -0.8), radius: 1.05, mat: Material::Glass { tint: Vec3::new(0.95, 0.94, 1.0), ior: 1.56 } },
+                    Sphere { center: Vec3::new(-1.55, 0.65, 0.75), radius: 0.65, mat: Material::Metal { albedo: Vec3::new(0.98, 0.80, 0.38), fuzz: 0.02 } },
+                    Sphere { center: Vec3::new(1.55, 0.65, 0.75), radius: 0.65, mat: Material::Glass { tint: Vec3::new(0.68, 0.94, 1.0), ior: 1.48 } },
+                    Sphere { center: Vec3::new(0.0, 0.36, 1.35), radius: 0.36, mat: Material::Emissive { emission: Vec3::new(10.0, 2.4, 8.0) } },
+                ];
+                Self {
+                    spheres,
+                    boxes,
+                    sun_dir: Vec3::new(0.0, 0.95, -0.30).norm(),
+                    sun_col: Vec3::new(3.0, 4.5, 7.0),
+                    fog_density: 0.045,
+                    sky_top: Vec3::new(0.04, 0.03, 0.10),
+                    sky_bot: Vec3::new(0.02, 0.02, 0.05),
+                    name: "6: Infinite Mirror Gallery",
                 }
             }
         }
@@ -547,7 +660,10 @@ impl PathTraceState {
         match id {
             1 => { self.yaw = 0.22; self.pitch = 0.16; self.dist = 5.4; }
             2 => { self.yaw = 0.0; self.pitch = 0.12; self.dist = 5.6; }
-            _ => { self.yaw = 0.18; self.pitch = 0.18; self.dist = 5.2; }
+            3 => { self.yaw = 0.18; self.pitch = 0.18; self.dist = 5.2; }
+            4 => { self.yaw = -0.18; self.pitch = 0.14; self.dist = 5.8; }
+            5 => { self.yaw = 0.14; self.pitch = 0.16; self.dist = 5.4; }
+            _ => { self.yaw = 0.06; self.pitch = 0.12; self.dist = 5.2; }
         }
         self.reset_accum();
     }
@@ -628,6 +744,9 @@ pub fn handle_key(key: DecodedKey) {
         DecodedKey::Unicode('1') => st.set_preset(1),
         DecodedKey::Unicode('2') => st.set_preset(2),
         DecodedKey::Unicode('3') => st.set_preset(3),
+        DecodedKey::Unicode('4') => st.set_preset(4),
+        DecodedKey::Unicode('5') => st.set_preset(5),
+        DecodedKey::Unicode('6') => st.set_preset(6),
         DecodedKey::Unicode('g') | DecodedKey::Unicode('G') => {
             st.godrays = !st.godrays;
             st.reset_accum();
@@ -948,7 +1067,7 @@ fn present_only() {
             f.draw_str_8x8(10, 8, clip, 224, 232, 250, 1);
 
             let bot = format!(
-                "Drag/WASD:Orbit  Scroll/+/-:Zoom  1-3:Scenes  G:Godrays  V:Denoise  Space:{}  H:HUD  F12:PNG  Esc:Quit",
+                "Drag/WASD:Orbit  Scroll/+/-:Zoom  1-6:Scenes  G:Godrays  V:Denoise  Space:{}  H:HUD  F12:PNG  Esc:Quit",
                 if st.paused { "PAUSED" } else { "ACCUMULATING" }
             );
             f.fill_rect(0, fb_h - 24, fb_w, 24, 10, 14, 24);
@@ -956,7 +1075,5 @@ fn present_only() {
             let bclip = if bot.len() > max_c { &bot[..max_c] } else { &bot };
             f.draw_str_8x8(10, fb_h - 16, bclip, 158, 178, 214, 1);
         }
-
-        f.present();
     });
 }

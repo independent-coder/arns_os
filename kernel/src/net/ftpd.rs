@@ -203,7 +203,7 @@ impl FtpdServer {
     fn build_list(&self) -> Vec<u8> {
         let now_dt = crate::rtc::read_datetime();
         let cur_year = now_dt.year;
-        let now_list = now_dt.format_ftp_list(cur_year);
+        const UNKNOWN_LIST: &str = "Jan  1  2026";
         let mut out = String::new();
         if self.in_fat {
             if let Ok(entries) = fat32::list_dir(&self.fat_cwd) {
@@ -211,7 +211,7 @@ impl FtpdServer {
                     let dt_str = if e.mtime > 0 {
                         crate::rtc::DateTime::from_unix_secs(e.mtime).format_ftp_list(cur_year)
                     } else {
-                        now_list.clone()
+                        String::from(UNKNOWN_LIST)
                     };
                     if e.is_dir {
                         out.push_str(&format!(
@@ -231,10 +231,10 @@ impl FtpdServer {
             if self.arns_cwd.is_empty() {
                 let vols = fat32::list_volumes();
                 if vols.iter().any(|v| v.device.starts_with("usb")) {
-                    out.push_str(&format!("drwxr-xr-x 1 arns arns        0 {} usb\r\n", now_list));
+                    out.push_str(&format!("drwxr-xr-x 1 arns arns        0 {} usb\r\n", UNKNOWN_LIST));
                 }
                 if !vols.is_empty() {
-                    out.push_str(&format!("drwxr-xr-x 1 arns arns        0 {} fat\r\n", now_list));
+                    out.push_str(&format!("drwxr-xr-x 1 arns arns        0 {} fat\r\n", UNKNOWN_LIST));
                 }
             }
             for (name, size, is_dir) in ramfs::list_dir(&self.arns_cwd) {
@@ -243,7 +243,7 @@ impl FtpdServer {
                 let dt_str = if ts > 0 {
                     crate::rtc::DateTime::from_unix_secs(ts).format_ftp_list(cur_year)
                 } else {
-                    now_list.clone()
+                    String::from(UNKNOWN_LIST)
                 };
                 if is_dir {
                     out.push_str(&format!(
@@ -290,18 +290,18 @@ impl FtpdServer {
                 self.send_ctrl("200 Command okay.\r\n");
             }
             "MDTM" => {
-                let dt = if !self.in_fat && !arg.is_empty() {
+                if !self.in_fat && !arg.is_empty() {
                     let k = ramfs::normalize_path(&self.arns_cwd, arg);
                     let ts = ramfs::get_mtime(&k);
                     if ts > 0 {
-                        crate::rtc::DateTime::from_unix_secs(ts)
+                        let dt = crate::rtc::DateTime::from_unix_secs(ts);
+                        self.send_ctrl(&format!("213 {}\r\n", dt.format_ftp_mdtm()));
                     } else {
-                        crate::rtc::read_datetime()
+                        self.send_ctrl("213 20260101000000\r\n");
                     }
                 } else {
-                    crate::rtc::read_datetime()
-                };
-                self.send_ctrl(&format!("213 {}\r\n", dt.format_ftp_mdtm()));
+                    self.send_ctrl("213 20260101000000\r\n");
+                }
             }
             "MFMT" => {
                 // RFC draft-somers-ftp-mfxx: MFMT YYYYMMDDHHMMSS <pathname>

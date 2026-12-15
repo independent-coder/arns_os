@@ -17,6 +17,7 @@ use pc_keyboard::{DecodedKey, KeyCode};
 use spin::Mutex;
 
 use crate::fb::{self, Framebuffer};
+use crate::ui::{SplitAxis, Splitter};
 use crate::{ac97, ramfs, vga_buffer};
 
 const TOP_H: usize = 38;
@@ -260,6 +261,7 @@ struct PlayerState {
     prev_left: bool,
     mouse_x: i32,
     mouse_y: i32,
+    v_split: Splitter,
 }
 
 static STATE: Mutex<Option<PlayerState>> = Mutex::new(None);
@@ -450,6 +452,7 @@ pub fn start_arns(path: &str) {
         prev_left: false,
         mouse_x: 400,
         mouse_y: 300,
+        v_split: Splitter::new(SplitAxis::Vertical, 640, 420, 820),
     };
     load_track(&mut st, start_idx);
     *STATE.lock() = Some(st);
@@ -504,6 +507,7 @@ pub fn start_fat32(dir: &str, name: Option<&str>) {
         prev_left: false,
         mouse_x: 400,
         mouse_y: 300,
+        v_split: Splitter::new(SplitAxis::Vertical, 640, 420, 820),
     };
     load_track(&mut st, start_idx);
     *STATE.lock() = Some(st);
@@ -558,6 +562,7 @@ pub fn start_ntfs(dir: &str, name: Option<&str>) {
         prev_left: false,
         mouse_x: 400,
         mouse_y: 300,
+        v_split: Splitter::new(SplitAxis::Vertical, 640, 420, 820),
     };
     load_track(&mut st, start_idx);
     *STATE.lock() = Some(st);
@@ -663,7 +668,8 @@ pub fn update() {
     let mut guard = STATE.lock();
     let Some(st) = guard.as_mut() else { return; };
 
-    let just_clicked = left && !st.prev_left;
+    let prev_left_before = st.prev_left;
+    let just_clicked = left && !prev_left_before;
     st.prev_left = left;
     st.mouse_x = mx;
     st.mouse_y = my;
@@ -691,7 +697,10 @@ pub fn update() {
         }
     }
 
-    let split_x = (fb_w * 64) / 100;
+    let now_t = crate::interrupts::ticks();
+    let dbl_t = (crate::interrupts::TIMER_HZ / 3).max(15);
+    let _ = st.v_split.update(mx, my, left, prev_left_before, 0, fb_w, TOP_H, fb_h.saturating_sub(BOT_H), now_t, dbl_t);
+    let split_x = st.v_split.pos(0, fb_w);
     let seek_x = 24usize;
     let seek_w = split_x.saturating_sub(48);
     let seek_y = fb_h.saturating_sub(BOT_H + 84);
@@ -800,7 +809,8 @@ pub fn update() {
 
     fb::with_fb(|f| {
         render(f, st, &wave, fb_w, fb_h, split_x, seek_x, seek_w, seek_y, ctrl_y, vol_x, vol_w);
-        draw_cursor(f, st.mouse_x, st.mouse_y);
+        st.v_split.draw(f, 0, fb_w, TOP_H, fb_h.saturating_sub(BOT_H));
+        crate::ui::draw_cursor(f, st.mouse_x, st.mouse_y);
     });
 }
 

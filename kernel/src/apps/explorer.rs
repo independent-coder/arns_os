@@ -16,6 +16,7 @@ use spin::Mutex;
 
 use crate::fb::{self, Framebuffer};
 use crate::ramfs;
+use crate::ui::{SplitAxis, Splitter};
 
 const TOP_H: usize = 38;
 const PREVIEW_H: usize = 108;
@@ -257,6 +258,7 @@ struct ExplorerState {
     saved_x: usize,
     saved_y: usize,
     saved_patch: [u8; 26 * 26 * 4],
+    v_split: Splitter,
     dirty: bool,
 }
 
@@ -324,6 +326,7 @@ pub fn start(initial_arns_dir: &str) {
         saved_x: 0,
         saved_y: 0,
         saved_patch: [0; 26 * 26 * 4],
+        v_split: Splitter::new(SplitAxis::Vertical, 500, 240, 760),
         dirty: true,
     });
     ACTIVE.store(true, Ordering::Relaxed);
@@ -921,12 +924,19 @@ pub fn update() {
         let mut guard = STATE.lock();
         let Some(st) = guard.as_mut() else { return; };
 
-        let just_pressed = left && !st.prev_left;
-        let just_released = !left && st.prev_left;
+        let prev_left = st.prev_left;
+        let just_pressed = left && !prev_left;
+        let just_released = !left && prev_left;
         st.prev_left = left;
 
-        let mid_x = fb_w / 2;
         let panes_bottom = fb_h.saturating_sub(PREVIEW_H + BOT_H + 6);
+        let now_t = crate::interrupts::ticks();
+        let dbl_t = (crate::interrupts::TIMER_HZ / 3).max(15);
+        let (v_vis, _v_chg) = st.v_split.update(mx, my, left, prev_left, 8, fb_w.saturating_sub(16), TOP_H + 6, panes_bottom, now_t, dbl_t);
+        if v_vis {
+            st.dirty = true;
+        }
+        let mid_x = st.v_split.pos(8, fb_w.saturating_sub(16));
         let ux = mx.max(0) as usize;
         let uy = my.max(0) as usize;
 
@@ -1231,7 +1241,7 @@ fn render(f: &mut Framebuffer, st: &ExplorerState, fb_w: usize, fb_h: usize) {
         f.draw_str_8x8(tx, 15, lbl, 235, 242, 252, 1);
     }
 
-    let mid_x = fb_w / 2;
+    let mid_x = st.v_split.pos(8, fb_w.saturating_sub(16));
     let pane_y = TOP_H + 6;
     let preview_y = fb_h.saturating_sub(PREVIEW_H + BOT_H + 4);
     let pane_h = preview_y.saturating_sub(pane_y + 6);
@@ -1248,7 +1258,12 @@ fn render(f: &mut Framebuffer, st: &ExplorerState, fb_w: usize, fb_h: usize) {
 
     for p_idx in 0..2 {
         let px = if p_idx == 0 { 8 } else { mid_x + 4 };
-        let pw = (mid_x.saturating_sub(12)).max(120);
+        let pw = if p_idx == 0 {
+            mid_x.saturating_sub(12)
+        } else {
+            fb_w.saturating_sub(mid_x + 12)
+        }
+        .max(120);
         let active = st.active_pane == p_idx;
         let is_drop_target = drag_target == Some(p_idx);
         let pane = &st.panes[p_idx];
@@ -1348,6 +1363,9 @@ fn render(f: &mut Framebuffer, st: &ExplorerState, fb_w: usize, fb_h: usize) {
             }
         }
     }
+
+    // Draggable vertical splitter between left & right panes
+    st.v_split.draw(f, 8, fb_w.saturating_sub(16), pane_y, pane_y + pane_h);
 
     // Live Preview Bar
     render_preview_bar(f, st, fb_w, preview_y);

@@ -22,10 +22,11 @@ mod shell;
 mod smp;
 mod sysinfo;
 mod user;
+pub use arns_ui as ui;
 mod vga_buffer;
 
 pub use apps::{
-    ai, arnsmpeg, blackhole, breakout, browser, crunch, editor, exif, explorer, fire, fluid, fonted, gfx_demo, grapher, hex, htop, mandel, mandelbulb, matrix, paint, pathtrace, piano, player, raster, raycast, sand,
+    ai, arnsmpeg, blackhole, breakout, browser, crunch, dirstat, editor, exif, explorer, fire, fluid, fonted, gfx_demo, grapher, hex, htop, mandel, mandelbulb, matrix, paint, pathtrace, piano, player, raster, raycast, sand,
     seigneurie, sheet, snake, sortviz, video, viewer, wm,
 };
 pub use codecs::{archive, arnsaaz, arnszip};
@@ -347,8 +348,9 @@ pub fn hlt_loop() -> ! {
             let bulb_on = mandelbulb::is_active();
             let fluid_on = fluid::is_active();
             let pt_on = pathtrace::is_active();
+            let ds_on = dirstat::is_active();
 
-            if matrix_on || fire_on || snake_on || piano_on || gfx_on || raycast_on || grapher_on || editor_on || sand_on || wm_on || mandel_on || breakout_on || paint_on || viewer_on || browser_on || raster_on || sheet_on || hex_on || htop_on || sort_on || video_on || seig_on || exp_on || player_on || bh_on || bulb_on || fluid_on || pt_on {
+            if matrix_on || fire_on || snake_on || piano_on || gfx_on || raycast_on || grapher_on || editor_on || sand_on || wm_on || mandel_on || breakout_on || paint_on || viewer_on || browser_on || raster_on || sheet_on || hex_on || htop_on || sort_on || video_on || seig_on || exp_on || player_on || bh_on || bulb_on || fluid_on || pt_on || ds_on {
                 was_active = true;
                 if bh_on {
                     blackhole::update();
@@ -358,6 +360,8 @@ pub fn hlt_loop() -> ! {
                     fluid::update();
                 } else if pt_on {
                     pathtrace::update();
+                } else if ds_on {
+                    dirstat::update();
                 } else if player_on {
                     player::update();
                 } else if exp_on {
@@ -499,6 +503,8 @@ fn panic(info: &PanicInfo) -> ! {
         "ArnsWM 2.0"
     } else if explorer::is_active() {
         "ArnsExplorer HD"
+    } else if dirstat::is_active() {
+        "ArnsDirStat (Disk Usage Treemap)"
     } else if player::is_active() {
         "ArnsPlayer HD"
     } else if video::is_active() {

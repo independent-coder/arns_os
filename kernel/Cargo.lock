@@ -96,6 +96,8 @@ dependencies = [
  "ai-image-webp",
  "arns_codecs",
  "arns_css",
+ "arns_render",
+ "arns_ui",
  "bootloader_api",
  "ctr",
  "embedded-io",
@@ -122,6 +124,17 @@ dependencies = [
  "x86_64",
  "zune-jpeg",
 ]
+
+[[package]]
+name = "arns_render"
+version = "1.4.0"
+dependencies = [
+ "libm",
+]
+
+[[package]]
+name = "arns_ui"
+version = "1.4.0"
 
 [[package]]
 name = "as-slice"

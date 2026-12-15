@@ -4,22 +4,14 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use pc_keyboard::{DecodedKey, KeyCode};
 use spin::Mutex;
 
+use arns_render::{aces_tonemap, sqrt_f32, srgb_u8};
 use crate::{fb, interrupts, mouse};
 
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 
 // ============================= FAST #![no_std] MATH =============================
 
-#[inline(always)]
-fn sqrt_f32(x: f32) -> f32 {
-    if x <= 0.0 {
-        return 0.0;
-    }
-    unsafe {
-        use core::arch::x86_64::{_mm_cvtss_f32, _mm_set_ss, _mm_sqrt_ss};
-        _mm_cvtss_f32(_mm_sqrt_ss(_mm_set_ss(x)))
-    }
-}
+// Using hardware SSE2 `arns_render::sqrt_f32`
 
 #[inline(always)]
 fn sin_f32(x: f32) -> f32 {
@@ -157,10 +149,7 @@ fn blackbody_rgb(temp: f32) -> Vec3 {
 /// ACES Filmic Tone Mapping -> sRGB [0..255] (hardware SSE sqrt gamma ~2.0, 50x faster than libm::powf!)
 #[inline(always)]
 fn aces_tonemap_u8(x: f32) -> u8 {
-    let x = x.max(0.0);
-    let y = (x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14);
-    let gamma = sqrt_f32(y.clamp(0.0, 1.0));
-    (gamma * 255.0 + 0.5).clamp(0.0, 255.0) as u8
+    srgb_u8(aces_tonemap(x))
 }
 
 /// Lensed deep-space background: crisp starfield + subtle Milky Way galactic dust band

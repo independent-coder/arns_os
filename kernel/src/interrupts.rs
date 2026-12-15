@@ -955,6 +955,8 @@ pub fn process_keyboard_events() {
                     crate::seigneurie::handle_key(key);
                 } else if crate::explorer::is_active() {
                     crate::explorer::handle_key(key);
+                } else if crate::dirstat::is_active() {
+                    crate::dirstat::handle_key(key);
                 } else if crate::player::is_active() {
                     crate::player::handle_key(key);
                 } else {

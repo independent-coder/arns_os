@@ -20,6 +20,8 @@ fn main() {
     watch_dir(std::path::Path::new("kernel/src"));
     watch_dir(std::path::Path::new("crates/arns_codecs/src"));
     watch_dir(std::path::Path::new("crates/arns_css/src"));
+    watch_dir(std::path::Path::new("crates/arns_render/src"));
+    watch_dir(std::path::Path::new("crates/arns_ui/src"));
     watch_dir(std::path::Path::new("crates/rusty_h264-accel/src"));
     println!("cargo:rerun-if-changed=kernel/Cargo.toml");
     println!("cargo:rerun-if-changed=kernel/x86_64-arns_os.json");

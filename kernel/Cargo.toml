@@ -28,6 +28,8 @@ rusty_h265 = { path = "../crates/rusty_h265", default-features = false, features
 rusty_aac = { path = "../crates/rusty_aac", default-features = false }
 arns_codecs = { path = "../crates/arns_codecs" }
 arns_css = { path = "../crates/arns_css" }
+arns_render = { path = "../crates/arns_render" }
+arns_ui = { path = "../crates/arns_ui" }
 miniz_oxide = { version = "0.8", default-features = false, features = ["with-alloc"] }
 aes = { version = "0.8", default-features = false }
 ctr = { version = "0.9", default-features = false }

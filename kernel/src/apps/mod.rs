@@ -5,6 +5,7 @@ pub mod breakout;
 pub mod browser;
 pub use arns_css as css_lite;
 pub mod crunch;
+pub mod dirstat;
 pub mod editor;
 pub mod exif;
 pub mod explorer;
