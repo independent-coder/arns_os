@@ -1323,7 +1323,8 @@ pub fn update() {
                         || crate::gb::is_active()
                         || crate::bytebeat::is_active()
                         || crate::dither::is_active()
-                        || crate::miner::is_active();
+                        || crate::miner::is_active()
+                        || crate::hasher::is_active();
 
                     {
                         let mut s = STATE.lock();

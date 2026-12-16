@@ -1067,6 +1067,8 @@ pub fn process_keyboard_events() {
                     crate::dither::handle_key(key);
                 } else if crate::miner::is_active() {
                     crate::miner::handle_key(key);
+                } else if crate::hasher::is_active() {
+                    crate::hasher::handle_key(key);
                 } else if crate::player::is_active() {
                     crate::player::handle_key(key);
                 } else {

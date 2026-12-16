@@ -766,43 +766,42 @@ print \"Math Check 2: \" sousTotal \"+\" \"(\" sousTotal \"*\" taux \")\" \" = \
     fs.insert(
         "script_doc.txt".to_string(),
         FileBacking::InRam(
-            b"=== ArnsScript 2.0 Reference ===\n\
+            b"=== ArnsScript 3.0 Reference ===\n\
 Run file : run <file.as> [args...]  (ArnsFS or /fat/...)\n\
-One-liner: run -e \"print 2 ** 10\"\n\
+One-liner: run -e \"print 'Hi ${2 ** 10}'\"\n\
 REPL     : arns  (or: script)\n\n\
-1. Types & Variables (f64, str, bool, list, null):\n\
-   let x = 42          # or hex: 0xFF, floats: 3.14\n\
+1. Types & Variables (f64, str, bool, list, map, null):\n\
+   let x = 42          # hex: 0xFF, floats: 3.14, interp: \"x=${x}\"\n\
    x += 8              # =, +=, -=, *=, /=, %=\n\
-   let arr = [1, 2, 3]\n\
-   push arr 4          # arr[0] = 99, pop arr\n\n\
+   let arr = [1, 2, 3] # push arr 4, pop arr, sort(arr), reverse(arr)\n\
+   let obj = {hp: 100, name: \"Hero\"} # obj.hp -= 10, obj[\"key\"] = 5\n\n\
 2. Operators:\n\
    + - * / % **  |  == != < <= > >=  |  and/&&  or/||  not/!\n\n\
-3. Control Flow (Esc aborts console loops):\n\
+3. Control Flow, Modules & Errors (Esc aborts console loops):\n\
    if cond ... elif cond2 ... else ... end\n\
    while cond ... break / continue ... end\n\
-   for i = 0 to 10 step 2 ... end\n\
-   for item in arr ... end\n\n\
+   for i = 0 to 10 step 2 ... end  |  for k in obj ... end\n\
+   try ... catch err ... end       |  import \"lib.as\"\n\n\
 4. Functions (params, recursion, return):\n\
    fn add(a, b)\n\
        return a + b\n\
-   end\n\
-   print add(10, 32)\n\n\
-5. Math & Strings & Lists:\n\
+   end\n\n\
+5. Math, Strings, Lists, Maps & JSON:\n\
    abs min max clamp floor ceil round sqrt sin cos tan atan2 pow log exp pi rand\n\
    len upper lower trim contains replace substr split join slice range chr ord\n\
-   int num str bool type\n\n\
-6. OS, Files & Shell:\n\
-   color <fg> [bg] | color reset | clear | print | puts | input | table\n\
-   shell \"arnsmpeg -i a.png a.webp\"    # run shell cmd on console\n\
-   let out = exec(\"ls\")                # capture shell output\n\
-   exists(p) read_file(p) write_file(p, s) append_file(p, s) ls(d) mkdir(p) rm(p)\n\
-   ticks() ms() uptime() args() sleep_ms(ms) tone(hz, ms)\n\
-   dhcp | dns | ping | fetch | download | view\n\n\
-7. HD 2D Graphics & Input (see bounce.as):\n\
+   keys(m) values(m) has(m,k) del(m,k) sort(l) reverse(l) push(l,v) pop(l)\n\
+   json_parse(s) json_stringify(v) sha256(s)\n\n\
+6. OS, Network, Files & Shell:\n\
+   http_get(url) dns(host) date() time() cores() ram_free() ram_total()\n\
+   clipboard() clipboard_set(s) ticks() ms() uptime() args() sleep_ms(ms) tone(hz,ms)\n\
+   exists(p) read_file(p) write_file(p,s) append_file(p,s) ls(d) mkdir(p) rm(p)\n\
+   shell \"cmd\" | exec(\"ls\") | color <fg> [bg] | print | puts | input | view\n\n\
+7. HD 2D Graphics & Input:\n\
    fb_w() fb_h() key() mouse_x() mouse_y() mouse_btn()\n\
    gfx_clear(r,g,b) gfx_pixel(x,y,r,g,b) gfx_rect(x,y,w,h,r,g,b)\n\
-   gfx_box(x,y,w,h,r,g,b) gfx_line(x0,y0,x1,y1,r,g,b)\n\
-   gfx_circle(cx,cy,rad,r,g,b) gfx_text(x,y,txt,r,g,b[,scale]) gfx_present()\n".to_vec(),
+   gfx_rounded_rect(x,y,w,h,rad,r,g,b) gfx_box(x,y,w,h,r,g,b)\n\
+   gfx_line(x0,y0,x1,y1,r,g,b) gfx_circle(cx,cy,rad,r,g,b)\n\
+   gfx_image(path,x,y[,w,h]) gfx_text(x,y,txt,r,g,b[,scale]) gfx_cursor(x,y) gfx_present()\n".to_vec(),
         ),
     );
 }

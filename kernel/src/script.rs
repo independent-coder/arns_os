@@ -5,7 +5,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use crate::vga_buffer::{self, Color};
-use crate::{fat32, fb, interrupts, mouse, print, println, ramfs, sound};
+use crate::{allocator, fat32, fb, interrupts, mouse, print, println, ramfs, rtc, smp, sound, ui};
 
 const MAX_CALL_DEPTH: usize = 64;
 
@@ -16,6 +16,7 @@ pub enum Value {
     Num(f64),
     Str(String),
     List(Vec<Value>),
+    Map(BTreeMap<String, Value>),
 }
 
 fn format_num(n: f64) -> String {
@@ -59,6 +60,7 @@ impl Value {
             Value::Num(n) => *n,
             Value::Str(s) => s.trim().parse::<f64>().unwrap_or(0.0),
             Value::List(v) => v.len() as f64,
+            Value::Map(m) => m.len() as f64,
         }
     }
 
@@ -73,6 +75,7 @@ impl Value {
             Value::Num(n) => *n != 0.0 && !n.is_nan(),
             Value::Str(s) => !s.is_empty(),
             Value::List(v) => !v.is_empty(),
+            Value::Map(m) => !m.is_empty(),
         }
     }
 
@@ -93,6 +96,19 @@ impl Value {
                 out.push(']');
                 out
             }
+            Value::Map(m) => {
+                let mut out = String::from("{");
+                for (i, (k, v)) in m.iter().enumerate() {
+                    if i > 0 {
+                        out.push_str(", ");
+                    }
+                    out.push_str(k);
+                    out.push_str(": ");
+                    out.push_str(&v.as_str());
+                }
+                out.push('}');
+                out
+            }
         }
     }
 
@@ -103,6 +119,7 @@ impl Value {
             Value::Num(_) => "num",
             Value::Str(_) => "str",
             Value::List(_) => "list",
+            Value::Map(_) => "map",
         }
     }
 }
@@ -125,6 +142,7 @@ struct Env {
     /// Stack of variable scopes (index 0 = global scope)
     scopes: Vec<BTreeMap<String, Value>>,
     funcs: BTreeMap<String, FuncDef>,
+    imported: Vec<String>,
     cli_args: Vec<String>,
     rng: u64,
     steps: u64,
@@ -141,6 +159,7 @@ impl Env {
         Self {
             scopes: vec![BTreeMap::new()],
             funcs: BTreeMap::new(),
+            imported: Vec::new(),
             cli_args,
             rng: if seed == 0 { 1 } else { seed },
             steps: 0,
@@ -494,6 +513,10 @@ enum Tok {
     OrOr,
     Bang,
     Comma,
+    LBrace,
+    RBrace,
+    Colon,
+    Dot,
 }
 
 fn tokenize(s: &str) -> Result<Vec<Tok>, String> {
@@ -601,6 +624,10 @@ fn tokenize(s: &str) -> Result<Vec<Tok>, String> {
             (b')', _) => { toks.push(Tok::RParen); i += 1; }
             (b'[', _) => { toks.push(Tok::LBracket); i += 1; }
             (b']', _) => { toks.push(Tok::RBracket); i += 1; }
+            (b'{', _) => { toks.push(Tok::LBrace); i += 1; }
+            (b'}', _) => { toks.push(Tok::RBrace); i += 1; }
+            (b':', _) => { toks.push(Tok::Colon); i += 1; }
+            (b'.', _) => { toks.push(Tok::Dot); i += 1; }
             (b',', _) => { toks.push(Tok::Comma); i += 1; }
             _ => return Err(format!("Unexpected character '{}'", c as char)),
         }
@@ -746,6 +773,7 @@ fn call_function(name: &str, args: Vec<Value>, env: &mut Env) -> Result<Value, S
         "len" => match args.first() {
             Some(Value::Str(s)) => Ok(Value::Num(s.len() as f64)),
             Some(Value::List(v)) => Ok(Value::Num(v.len() as f64)),
+            Some(Value::Map(m)) => Ok(Value::Num(m.len() as f64)),
             _ => Ok(Value::Num(0.0)),
         },
         "upper" => Ok(Value::Str(arg_str(0).to_ascii_uppercase())),
@@ -753,6 +781,7 @@ fn call_function(name: &str, args: Vec<Value>, env: &mut Env) -> Result<Value, S
         "trim" => Ok(Value::Str(arg_str(0).trim().to_string())),
         "contains" => match args.first() {
             Some(Value::Str(s)) => Ok(Value::Bool(s.contains(&arg_str(1)))),
+            Some(Value::Map(m)) => Ok(Value::Bool(m.contains_key(&arg_str(1)))),
             Some(Value::List(v)) => {
                 let needle = args.get(1).cloned().unwrap_or(Value::Null);
                 Ok(Value::Bool(v.iter().any(|x| x == &needle)))
@@ -1007,6 +1036,164 @@ fn call_function(name: &str, args: Vec<Value>, env: &mut Env) -> Result<Value, S
             fb::with_fb(|_| {});
             Ok(Value::Null)
         }
+        "gfx_rounded_rect" => {
+            env.gfx_active = true;
+            let x = arg_int(0).max(0) as usize;
+            let y = arg_int(1).max(0) as usize;
+            let w = arg_int(2).max(0) as usize;
+            let h = arg_int(3).max(0) as usize;
+            let rad = arg_int(4).clamp(0, 64) as usize;
+            let r = arg_int(5).clamp(0, 255) as u8;
+            let g = arg_int(6).clamp(0, 255) as u8;
+            let b = arg_int(7).clamp(0, 255) as u8;
+            fb::with_fb_no_present(|f| ui::gdi::fill_rounded_rect(f, x, y, w, h, rad, (r, g, b)));
+            Ok(Value::Null)
+        }
+        "gfx_cursor" => {
+            env.gfx_active = true;
+            let x = arg_int(0) as i32;
+            let y = arg_int(1) as i32;
+            fb::with_fb_no_present(|f| ui::draw_cursor(f, x, y));
+            Ok(Value::Null)
+        }
+        "gfx_image" => {
+            env.gfx_active = true;
+            let path = arg_str(0);
+            let dx = arg_int(1).max(0) as usize;
+            let dy = arg_int(2).max(0) as usize;
+            let req_w = if args.len() >= 4 { arg_int(3).max(0) as usize } else { 0 };
+            let req_h = if args.len() >= 5 { arg_int(4).max(0) as usize } else { 0 };
+            let Some(data) = fs_read_bytes(&path) else {
+                return Err(format!("gfx_image: file not found '{}'", path));
+            };
+            let (iw, ih, _fmt, rgb) = crate::viewer::decode_to_rgb(&data)
+                .map_err(|e| format!("gfx_image: {}", e))?;
+            let dw = if req_w > 0 { req_w } else { iw };
+            let dh = if req_h > 0 { req_h } else { ih };
+            fb::with_fb_no_present(|f| {
+                let fw = f.width();
+                let fh = f.height();
+                for py in 0..dh {
+                    if dy + py >= fh { break; }
+                    let sy = (py * ih / dh).min(ih - 1);
+                    for px in 0..dw {
+                        if dx + px >= fw { break; }
+                        let sx = (px * iw / dw).min(iw - 1);
+                        let i = (sy * iw + sx) * 3;
+                        f.put_pixel(dx + px, dy + py, rgb[i], rgb[i + 1], rgb[i + 2]);
+                    }
+                }
+            });
+            Ok(Value::Bool(true))
+        }
+
+        // ---- ArnsScript 2.0: Maps, Lists & JSON ----
+        "keys" => match args.first() {
+            Some(Value::Map(m)) => Ok(Value::List(m.keys().map(|k| Value::Str(k.clone())).collect())),
+            _ => Ok(Value::List(Vec::new())),
+        },
+        "values" => match args.first() {
+            Some(Value::Map(m)) => Ok(Value::List(m.values().cloned().collect())),
+            _ => Ok(Value::List(Vec::new())),
+        },
+        "has" => match args.first() {
+            Some(Value::Map(m)) => Ok(Value::Bool(m.contains_key(&arg_str(1)))),
+            Some(Value::List(v)) => {
+                let needle = args.get(1).cloned().unwrap_or(Value::Null);
+                Ok(Value::Bool(v.iter().any(|x| x == &needle)))
+            }
+            _ => Ok(Value::Bool(false)),
+        },
+        "del" => match args.first() {
+            Some(Value::Map(m)) => {
+                let mut nm = m.clone();
+                nm.remove(&arg_str(1));
+                Ok(Value::Map(nm))
+            }
+            _ => Ok(Value::Null),
+        },
+        "sort" => match args.first() {
+            Some(Value::List(v)) => {
+                let mut nv = v.clone();
+                nv.sort_by(|a, b| match (a, b) {
+                    (Value::Num(x), Value::Num(y)) => x.partial_cmp(y).unwrap_or(core::cmp::Ordering::Equal),
+                    _ => a.as_str().cmp(&b.as_str()),
+                });
+                Ok(Value::List(nv))
+            }
+            _ => Ok(Value::List(Vec::new())),
+        },
+        "reverse" => match args.first() {
+            Some(Value::List(v)) => {
+                let mut nv = v.clone();
+                nv.reverse();
+                Ok(Value::List(nv))
+            }
+            Some(Value::Str(s)) => Ok(Value::Str(s.chars().rev().collect())),
+            _ => Ok(Value::Null),
+        },
+        "push" => match args.first() {
+            Some(Value::List(v)) => {
+                let mut nv = v.clone();
+                nv.push(args.get(1).cloned().unwrap_or(Value::Null));
+                Ok(Value::List(nv))
+            }
+            _ => Ok(Value::List(Vec::new())),
+        },
+        "pop" => match args.first() {
+            Some(Value::List(v)) => {
+                let mut nv = v.clone();
+                let _ = nv.pop();
+                Ok(Value::List(nv))
+            }
+            _ => Ok(Value::List(Vec::new())),
+        },
+        "json_parse" => {
+            let s = arg_str(0);
+            json_parse_str(&s)
+        }
+        "json_stringify" => {
+            let v = args.first().cloned().unwrap_or(Value::Null);
+            Ok(Value::Str(json_stringify_val(&v)))
+        }
+
+        // ---- ArnsScript 2.0: Network & Crypto ----
+        "http_get" => {
+            let url = arg_str(0);
+            match crate::http::fetch_body(&url) {
+                Some(bytes) => Ok(Value::Str(String::from_utf8_lossy(&bytes).into_owned())),
+                None => Err(format!("http_get failed for '{}'", url)),
+            }
+        }
+        "dns" => {
+            let host = arg_str(0);
+            match crate::net::dns_resolve(&host) {
+                Some(ip) => Ok(Value::Str(format!("{}.{}.{}.{}", ip[0], ip[1], ip[2], ip[3]))),
+                None => Ok(Value::Null),
+            }
+        }
+        "sha256" => {
+            let s = arg_str(0);
+            Ok(Value::Str(sha256_hex_str(s.as_bytes())))
+        }
+
+        // ---- ArnsScript 2.0: System, Time & Clipboard ----
+        "date" => {
+            let dt = rtc::read_datetime();
+            Ok(Value::Str(format!("{:04}-{:02}-{:02}", dt.year, dt.month, dt.day)))
+        }
+        "time" => {
+            let dt = rtc::read_datetime();
+            Ok(Value::Str(format!("{:02}:{:02}:{:02}", dt.hour, dt.minute, dt.second)))
+        }
+        "cores" => Ok(Value::Num(smp::online_cpus() as f64)),
+        "ram_free" => Ok(Value::Num((allocator::stats().1 / 1024) as f64)),
+        "ram_total" => Ok(Value::Num((allocator::stats().2 / 1024) as f64)),
+        "clipboard" => Ok(Value::Str(interrupts::clipboard_get())),
+        "clipboard_set" => {
+            interrupts::clipboard_set(&arg_str(0));
+            Ok(Value::Bool(true))
+        }
 
         _ => Err(format!("Undefined function '{}'", name)),
     }
@@ -1199,35 +1386,54 @@ impl<'a> Parser<'a> {
 
     fn eval_postfix(&mut self, env: &mut Env) -> Result<Value, String> {
         let mut val = self.eval_atom(env)?;
-        while self.peek() == Some(&Tok::LBracket) {
-            self.next(); // '['
-            let idx_val = self.eval_expr(env)?;
-            if self.next() != Some(&Tok::RBracket) {
-                return Err("Expected ']'".to_string());
+        loop {
+            if self.peek() == Some(&Tok::LBracket) {
+                self.next(); // '['
+                let idx_val = self.eval_expr(env)?;
+                if self.next() != Some(&Tok::RBracket) {
+                    return Err("Expected ']'".to_string());
+                }
+                val = match val {
+                    Value::List(v) => {
+                        let raw_idx = idx_val.as_int();
+                        let len = v.len() as i64;
+                        let i = if raw_idx < 0 { len + raw_idx } else { raw_idx };
+                        if i >= 0 && (i as usize) < v.len() {
+                            v[i as usize].clone()
+                        } else {
+                            Value::Null
+                        }
+                    }
+                    Value::Map(m) => {
+                        let key = idx_val.as_str();
+                        m.get(&key).cloned().unwrap_or(Value::Null)
+                    }
+                    Value::Str(s) => {
+                        let raw_idx = idx_val.as_int();
+                        let chars: Vec<char> = s.chars().collect();
+                        let len = chars.len() as i64;
+                        let i = if raw_idx < 0 { len + raw_idx } else { raw_idx };
+                        if i >= 0 && (i as usize) < chars.len() {
+                            Value::Str(chars[i as usize].to_string())
+                        } else {
+                            Value::Str(String::new())
+                        }
+                    }
+                    _ => Value::Null,
+                };
+            } else if self.peek() == Some(&Tok::Dot) {
+                self.next(); // '.'
+                let field = match self.next().cloned() {
+                    Some(Tok::Ident(f)) => f,
+                    _ => return Err("Expected field name after '.'".to_string()),
+                };
+                val = match val {
+                    Value::Map(m) => m.get(&field).cloned().unwrap_or(Value::Null),
+                    _ => Value::Null,
+                };
+            } else {
+                break;
             }
-            let raw_idx = idx_val.as_int();
-            val = match val {
-                Value::List(v) => {
-                    let len = v.len() as i64;
-                    let i = if raw_idx < 0 { len + raw_idx } else { raw_idx };
-                    if i >= 0 && (i as usize) < v.len() {
-                        v[i as usize].clone()
-                    } else {
-                        Value::Null
-                    }
-                }
-                Value::Str(s) => {
-                    let chars: Vec<char> = s.chars().collect();
-                    let len = chars.len() as i64;
-                    let i = if raw_idx < 0 { len + raw_idx } else { raw_idx };
-                    if i >= 0 && (i as usize) < chars.len() {
-                        Value::Str(chars[i as usize].to_string())
-                    } else {
-                        Value::Str(String::new())
-                    }
-                }
-                _ => Value::Null,
-            };
         }
         Ok(val)
     }
@@ -1235,7 +1441,37 @@ impl<'a> Parser<'a> {
     fn eval_atom(&mut self, env: &mut Env) -> Result<Value, String> {
         match self.next().cloned() {
             Some(Tok::Num(n)) => Ok(Value::Num(n)),
-            Some(Tok::Str(s)) => Ok(Value::Str(s)),
+            Some(Tok::Str(s)) => {
+                if s.contains("${") {
+                    Ok(Value::Str(interpolate_string(&s, env)?))
+                } else {
+                    Ok(Value::Str(s))
+                }
+            }
+            Some(Tok::LBrace) => {
+                let mut map = BTreeMap::new();
+                while self.peek() != Some(&Tok::RBrace) && self.peek().is_some() {
+                    let key = match self.next().cloned() {
+                        Some(Tok::Str(k)) => k,
+                        Some(Tok::Ident(k)) => k,
+                        _ => return Err("Expected map key (string or identifier)".to_string()),
+                    };
+                    if self.next() != Some(&Tok::Colon) {
+                        return Err(format!("Expected ':' after map key '{}'", key));
+                    }
+                    let val = self.eval_expr(env)?;
+                    map.insert(key, val);
+                    if self.peek() == Some(&Tok::Comma) {
+                        self.next();
+                    } else {
+                        break;
+                    }
+                }
+                if self.next() != Some(&Tok::RBrace) {
+                    return Err("Expected '}' in map literal".to_string());
+                }
+                Ok(Value::Map(map))
+            }
             Some(Tok::LBracket) => {
                 let mut items = Vec::new();
                 while self.peek() != Some(&Tok::RBracket) && self.peek().is_some() {
@@ -1301,10 +1537,327 @@ fn eval_str(expr: &str, env: &mut Env) -> Result<Value, String> {
     p.eval_expr(env)
 }
 
+/// Expand `${expr}` interpolations inside string literals.
+fn interpolate_string(s: &str, env: &mut Env) -> Result<String, String> {
+    let mut out = String::with_capacity(s.len());
+    let bytes = s.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'$' && bytes.get(i + 1) == Some(&b'{') {
+            i += 2;
+            let start = i;
+            let mut depth = 1usize;
+            while i < bytes.len() && depth > 0 {
+                if bytes[i] == b'{' {
+                    depth += 1;
+                } else if bytes[i] == b'}' {
+                    depth -= 1;
+                    if depth == 0 {
+                        break;
+                    }
+                }
+                i += 1;
+            }
+            let expr = &s[start..i];
+            let val = eval_str(expr, env)?;
+            out.push_str(&val.as_str());
+            if i < bytes.len() && bytes[i] == b'}' {
+                i += 1;
+            }
+        } else {
+            let ch = s[i..].chars().next().unwrap();
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+    }
+    Ok(out)
+}
+
+// ============================= JSON PARSER & SERIALIZER =============================
+
+struct JsonParser<'a> {
+    b: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> JsonParser<'a> {
+    fn skip_ws(&mut self) {
+        while self.pos < self.b.len() && self.b[self.pos].is_ascii_whitespace() {
+            self.pos += 1;
+        }
+    }
+
+    fn peek(&mut self) -> Option<u8> {
+        self.skip_ws();
+        self.b.get(self.pos).copied()
+    }
+
+    fn parse_val(&mut self, depth: usize) -> Result<Value, String> {
+        if depth > 32 {
+            return Err("JSON nesting too deep".to_string());
+        }
+        match self.peek() {
+            Some(b'{') => self.parse_obj(depth + 1),
+            Some(b'[') => self.parse_arr(depth + 1),
+            Some(b'"') => Ok(Value::Str(self.parse_str()?)),
+            Some(b't') if self.b[self.pos..].starts_with(b"true") => {
+                self.pos += 4;
+                Ok(Value::Bool(true))
+            }
+            Some(b'f') if self.b[self.pos..].starts_with(b"false") => {
+                self.pos += 5;
+                Ok(Value::Bool(false))
+            }
+            Some(b'n') if self.b[self.pos..].starts_with(b"null") => {
+                self.pos += 4;
+                Ok(Value::Null)
+            }
+            Some(c) if c == b'-' || c.is_ascii_digit() => self.parse_num(),
+            _ => Err("Invalid JSON value".to_string()),
+        }
+    }
+
+    fn parse_str(&mut self) -> Result<String, String> {
+        self.skip_ws();
+        if self.b.get(self.pos) != Some(&b'"') {
+            return Err("Expected '\"' in JSON".to_string());
+        }
+        self.pos += 1;
+        let mut out = String::new();
+        while self.pos < self.b.len() {
+            let c = self.b[self.pos];
+            self.pos += 1;
+            if c == b'"' {
+                return Ok(out);
+            }
+            if c == b'\\' && self.pos < self.b.len() {
+                let esc = self.b[self.pos];
+                self.pos += 1;
+                match esc {
+                    b'"' => out.push('"'),
+                    b'\\' => out.push('\\'),
+                    b'/' => out.push('/'),
+                    b'n' => out.push('\n'),
+                    b'r' => out.push('\r'),
+                    b't' => out.push('\t'),
+                    b'u' if self.pos + 4 <= self.b.len() => {
+                        let hex = core::str::from_utf8(&self.b[self.pos..self.pos + 4]).unwrap_or("3F");
+                        self.pos += 4;
+                        if let Ok(cp) = u32::from_str_radix(hex, 16) {
+                            if let Some(ch) = char::from_u32(cp) {
+                                out.push(ch);
+                            }
+                        }
+                    }
+                    other => out.push(other as char),
+                }
+            } else {
+                out.push(c as char);
+            }
+        }
+        Err("Unterminated JSON string".to_string())
+    }
+
+    fn parse_num(&mut self) -> Result<Value, String> {
+        self.skip_ws();
+        let start = self.pos;
+        if self.b.get(self.pos) == Some(&b'-') {
+            self.pos += 1;
+        }
+        while self.pos < self.b.len()
+            && matches!(self.b[self.pos], b'0'..=b'9' | b'.' | b'e' | b'E' | b'+' | b'-')
+        {
+            self.pos += 1;
+        }
+        let s = core::str::from_utf8(&self.b[start..self.pos]).unwrap_or("0");
+        let n = s.parse::<f64>().map_err(|_| format!("Invalid JSON number '{}'", s))?;
+        Ok(Value::Num(n))
+    }
+
+    fn parse_arr(&mut self, depth: usize) -> Result<Value, String> {
+        self.pos += 1; // '['
+        let mut items = Vec::new();
+        if self.peek() == Some(b']') {
+            self.pos += 1;
+            return Ok(Value::List(items));
+        }
+        loop {
+            items.push(self.parse_val(depth)?);
+            match self.peek() {
+                Some(b',') => self.pos += 1,
+                Some(b']') => {
+                    self.pos += 1;
+                    return Ok(Value::List(items));
+                }
+                _ => return Err("Expected ',' or ']' in JSON array".to_string()),
+            }
+        }
+    }
+
+    fn parse_obj(&mut self, depth: usize) -> Result<Value, String> {
+        self.pos += 1; // '{'
+        let mut map = BTreeMap::new();
+        if self.peek() == Some(b'}') {
+            self.pos += 1;
+            return Ok(Value::Map(map));
+        }
+        loop {
+            let key = self.parse_str()?;
+            if self.peek() != Some(b':') {
+                return Err("Expected ':' in JSON object".to_string());
+            }
+            self.pos += 1;
+            let val = self.parse_val(depth)?;
+            map.insert(key, val);
+            match self.peek() {
+                Some(b',') => self.pos += 1,
+                Some(b'}') => {
+                    self.pos += 1;
+                    return Ok(Value::Map(map));
+                }
+                _ => return Err("Expected ',' or '}' in JSON object".to_string()),
+            }
+        }
+    }
+}
+
+fn json_parse_str(s: &str) -> Result<Value, String> {
+    let mut jp = JsonParser { b: s.as_bytes(), pos: 0 };
+    jp.parse_val(0)
+}
+
+fn json_escape_str(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn json_stringify_val(v: &Value) -> String {
+    match v {
+        Value::Null => String::from("null"),
+        Value::Bool(b) => String::from(if *b { "true" } else { "false" }),
+        Value::Num(n) => format_num(*n),
+        Value::Str(s) => json_escape_str(s),
+        Value::List(items) => {
+            let mut out = String::from("[");
+            for (i, it) in items.iter().enumerate() {
+                if i > 0 { out.push(','); }
+                out.push_str(&json_stringify_val(it));
+            }
+            out.push(']');
+            out
+        }
+        Value::Map(m) => {
+            let mut out = String::from("{");
+            for (i, (k, val)) in m.iter().enumerate() {
+                if i > 0 { out.push(','); }
+                out.push_str(&json_escape_str(k));
+                out.push(':');
+                out.push_str(&json_stringify_val(val));
+            }
+            out.push('}');
+            out
+        }
+    }
+}
+
+fn sha256_hex_str(data: &[u8]) -> String {
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+        0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+        0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+        0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+        0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+        0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+        0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+    ];
+    let mut h: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+        0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+    ];
+    let bit_len = (data.len() as u64) * 8;
+    let mut pad = Vec::with_capacity(data.len() + 72);
+    pad.extend_from_slice(data);
+    pad.push(0x80);
+    while (pad.len() % 64) != 56 {
+        pad.push(0);
+    }
+    pad.extend_from_slice(&bit_len.to_be_bytes());
+    for chunk in pad.chunks_exact(64) {
+        let mut w = [0u32; 64];
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes([chunk[i * 4], chunk[i * 4 + 1], chunk[i * 4 + 2], chunk[i * 4 + 3]]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16].wrapping_add(s0).wrapping_add(w[i - 7]).wrapping_add(s1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = h;
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let t1 = hh.wrapping_add(s1).wrapping_add(ch).wrapping_add(K[i]).wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let t2 = s0.wrapping_add(maj);
+            hh = g; g = f; f = e; e = d.wrapping_add(t1);
+            d = c; c = b; b = a; a = t1.wrapping_add(t2);
+        }
+        h[0] = h[0].wrapping_add(a); h[1] = h[1].wrapping_add(b);
+        h[2] = h[2].wrapping_add(c); h[3] = h[3].wrapping_add(d);
+        h[4] = h[4].wrapping_add(e); h[5] = h[5].wrapping_add(f);
+        h[6] = h[6].wrapping_add(g); h[7] = h[7].wrapping_add(hh);
+    }
+    let mut out = String::with_capacity(64);
+    for word in h {
+        out.push_str(&format!("{:08x}", word));
+    }
+    out
+}
+
+fn find_try_catch(lines: &[&str], try_idx: usize, base_line: usize) -> Result<(Option<(usize, String)>, usize), String> {
+    let mut depth = 0usize;
+    let mut catch_info: Option<(usize, String)> = None;
+    for i in (try_idx + 1)..lines.len() {
+        let l = lines[i].trim();
+        if is_block_opener(l) {
+            depth += 1;
+        } else if depth == 0 {
+            if l == "catch" {
+                catch_info = Some((i, String::from("err")));
+            } else if let Some(var) = l.strip_prefix("catch ") {
+                catch_info = Some((i, var.trim().to_string()));
+            } else if l == "end" {
+                return Ok((catch_info, i));
+            }
+        } else if l == "end" {
+            depth -= 1;
+        }
+    }
+    Err(format!("Line {}: Missing 'end' for 'try'", base_line + try_idx))
+}
+
 // ============================= BLOCK STRUCTURE HELPERS =============================
 
 fn is_block_opener(l: &str) -> bool {
-    l.starts_with("if ") || l.starts_with("while ") || l.starts_with("for ") || l.starts_with("fn ")
+    l.starts_with("if ")
+        || l.starts_with("while ")
+        || l.starts_with("for ")
+        || l.starts_with("fn ")
+        || l == "try"
 }
 
 fn find_matching_end(lines: &[&str], start: usize, base_line: usize) -> Result<usize, String> {
@@ -1380,6 +1933,7 @@ fn split_assignment(raw: &str) -> Option<(&str, &'static str, &str)> {
     let mut in_quote = 0u8;
     let mut bracket_depth = 0usize;
     let mut paren_depth = 0usize;
+    let mut brace_depth = 0usize;
     let mut i = 0usize;
     while i < b.len() {
         let c = b[i];
@@ -1407,7 +1961,11 @@ fn split_assignment(raw: &str) -> Option<(&str, &'static str, &str)> {
             paren_depth += 1;
         } else if c == b')' {
             paren_depth = paren_depth.saturating_sub(1);
-        } else if bracket_depth == 0 && paren_depth == 0 && c == b'=' {
+        } else if c == b'{' {
+            brace_depth += 1;
+        } else if c == b'}' {
+            brace_depth = brace_depth.saturating_sub(1);
+        } else if bracket_depth == 0 && paren_depth == 0 && brace_depth == 0 && c == b'=' {
             let prev = if i > 0 { b[i - 1] } else { 0 };
             let next = b.get(i + 1).copied().unwrap_or(0);
             if next == b'=' {
@@ -1777,6 +2335,37 @@ fn exec_block(lines: &[&str], base_line: usize, env: &mut Env) -> Result<Flow, S
             let rop = crate::raster::parse_rop(parts.get(8).copied().unwrap_or("copy"));
             crate::raster::script_stretchblt(dx, dy, dw, dh, sx, sy, sw, sh, rop);
             pc += 1;
+        } else if let Some(rest) = raw.strip_prefix("import ") {
+            let fname = eval_str(rest.trim(), env).map_err(err_at)?.as_str();
+            if !env.imported.iter().any(|f| f == &fname) {
+                env.imported.push(fname.clone());
+                let bytes = fs_read_bytes(&fname)
+                    .ok_or_else(|| err_at(format!("import: file not found '{}'", fname)))?;
+                let src = String::from_utf8_lossy(&bytes).into_owned();
+                let mod_lines: Vec<&str> = src.lines().collect();
+                match exec_block(&mod_lines, 1, env)? {
+                    Flow::Abort => return Ok(Flow::Abort),
+                    _ => {}
+                }
+            }
+            pc += 1;
+        } else if raw == "try" {
+            let (catch_info, end_idx) = find_try_catch(lines, pc, base_line)?;
+            let try_end = catch_info.as_ref().map(|(ci, _)| *ci).unwrap_or(end_idx);
+            match exec_block(&lines[pc + 1..try_end], base_line + pc + 1, env) {
+                Ok(Flow::None) => {}
+                Ok(flow) => return Ok(flow),
+                Err(err_msg) => {
+                    if let Some((catch_idx, err_var)) = catch_info {
+                        env.define_var(&err_var, Value::Str(err_msg));
+                        match exec_block(&lines[catch_idx + 1..end_idx], base_line + catch_idx + 1, env)? {
+                            Flow::None => {}
+                            flow => return Ok(flow),
+                        }
+                    }
+                }
+            }
+            pc = end_idx + 1;
         } else if raw.starts_with("if ") {
             let (branches, end_idx) = parse_if_branches(lines, pc, base_line)?;
             for (cond_opt, b_start, b_end) in branches {
@@ -1843,6 +2432,7 @@ fn exec_block(lines: &[&str], base_line: usize, env: &mut Env) -> Result<Flow, S
                 let iter_val = eval_str(iter_s.trim(), env).map_err(err_at)?;
                 let items: Vec<Value> = match iter_val {
                     Value::List(v) => v,
+                    Value::Map(m) => m.keys().map(|k| Value::Str(k.clone())).collect(),
                     Value::Str(s) => s.chars().map(|c| Value::Str(c.to_string())).collect(),
                     _ => Vec::new(),
                 };
@@ -1890,22 +2480,41 @@ fn exec_block(lines: &[&str], base_line: usize, env: &mut Env) -> Result<Flow, S
             if let Some((arr_name, idx_part)) = lhs.split_once('[') {
                 let arr_name = arr_name.trim();
                 let idx_expr = idx_part.trim_end_matches(']').trim();
-                let idx = eval_str(idx_expr, env).map_err(err_at)?.as_int();
-                let cur = match env.get_var(arr_name) {
+                let idx_val = eval_str(idx_expr, env).map_err(err_at)?;
+                match env.get_var(arr_name) {
                     Some(Value::List(v)) => {
+                        let idx = idx_val.as_int();
                         let i = if idx < 0 { v.len() as i64 + idx } else { idx };
-                        if i >= 0 && (i as usize) < v.len() { v[i as usize].clone() } else { Value::Null }
+                        let cur = if i >= 0 && (i as usize) < v.len() { v[i as usize].clone() } else { Value::Null };
+                        let new_val = apply_compound(cur, op, rhs_val).map_err(err_at)?;
+                        if let Some(Value::List(vm)) = env.get_var_mut(arr_name) {
+                            if i >= 0 && (i as usize) < vm.len() {
+                                vm[i as usize] = new_val;
+                            } else {
+                                return Err(err_at(format!("List index {} out of bounds", idx)));
+                            }
+                        }
                     }
-                    _ => return Err(err_at(format!("'{}' is not a list", arr_name))),
+                    Some(Value::Map(m)) => {
+                        let key = idx_val.as_str();
+                        let cur = m.get(&key).cloned().unwrap_or(Value::Null);
+                        let new_val = apply_compound(cur, op, rhs_val).map_err(err_at)?;
+                        if let Some(Value::Map(mm)) = env.get_var_mut(arr_name) {
+                            mm.insert(key, new_val);
+                        }
+                    }
+                    _ => return Err(err_at(format!("'{}' is not a list or map", arr_name))),
+                }
+            } else if let Some((obj_name, field)) = lhs.split_once('.') {
+                let obj_name = obj_name.trim();
+                let field = field.trim();
+                let cur = match env.get_var(obj_name) {
+                    Some(Value::Map(m)) => m.get(field).cloned().unwrap_or(Value::Null),
+                    _ => return Err(err_at(format!("'{}' is not a map", obj_name))),
                 };
                 let new_val = apply_compound(cur, op, rhs_val).map_err(err_at)?;
-                if let Some(Value::List(v)) = env.get_var_mut(arr_name) {
-                    let i = if idx < 0 { v.len() as i64 + idx } else { idx };
-                    if i >= 0 && (i as usize) < v.len() {
-                        v[i as usize] = new_val;
-                    } else {
-                        return Err(err_at(format!("List index {} out of bounds", idx)));
-                    }
+                if let Some(Value::Map(mm)) = env.get_var_mut(obj_name) {
+                    mm.insert(field.to_string(), new_val);
                 }
             } else if is_valid_ident(lhs) {
                 let cur = env.get_var(lhs).unwrap_or(Value::Num(0.0));

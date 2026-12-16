@@ -17,6 +17,7 @@ pub mod fonted;
 pub mod gb;
 pub mod gfx_demo;
 pub mod grapher;
+pub mod hasher;
 pub mod hex;
 pub mod htop;
 pub mod mandel;

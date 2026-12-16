@@ -36,7 +36,7 @@ pub fn fmt_size(bytes: u64) -> String {
 
 const COMMANDS: &[&str] = &[
     "aaz", "about", "ai", "append", "arnsmpeg", "audio", "bb", "beep", "bench", "bg", "breakout", "browse", "btc", "bytebeat", "calc", "cat", "cd", "clear", "color", "cpuid", "crunch", "curl",
-    "date", "df", "dirstat", "dither", "ditherboy", "windirstat", "dhcp", "echo", "edit", "env", "excel", "explorer", "fat32", "fetch", "ffmpeg", "files", "fire", "fluid", "fm", "font", "fps", "ftpd", "gameboy", "gargantua", "gb", "getexif", "gfx", "graph", "grep", "head", "help", "hex", "hexdump", "history", "htop", "httpd", "httpget", "keymap", "kill", "locale", "ls", "lsblk", "lspci", "lsusb", "mandel", "mandelbulb", "bulb", "smoke", "bh", "blackhole", "pathtrace", "pt",
+    "date", "df", "dirstat", "dither", "ditherboy", "windirstat", "dhcp", "echo", "edit", "env", "excel", "explorer", "fat32", "fetch", "ffmpeg", "files", "fire", "fluid", "fm", "font", "fps", "ftpd", "gameboy", "gargantua", "gb", "getexif", "gfx", "graph", "grep", "hash", "hasher", "checksum", "head", "help", "hex", "hexdump", "history", "htop", "httpd", "httpget", "keymap", "kill", "locale", "ls", "lsblk", "lspci", "lsusb", "mandel", "mandelbulb", "bulb", "smoke", "bh", "blackhole", "pathtrace", "pt",
     "matrix", "mem", "miner", "mkdir", "mkfile", "mute", "mv", "net", "nslookup", "ntfs", "paint", "panic", "piano", "ping", "play", "ps", "pwd", "raster", "raycast", "reboot", "ren", "rename", "res", "rm", "rmdir", "run", "sand", "scale", "seigneurie", "service", "set", "snake", "sort", "sortviz", "sound", "spawn",
     "speedtest", "splash", "ss", "sshd", "sync", "table", "time", "timezone", "top", "torrent", "touch", "tz", "unset", "unzip", "uptime", "video", "view", "wm", "write", "zip",
     "screenshot", "sheet",
@@ -340,6 +340,7 @@ pub fn handle_key(key: DecodedKey) {
                 && !crate::bytebeat::is_active()
                 && !crate::dither::is_active()
                 && !crate::miner::is_active()
+                && !crate::hasher::is_active()
                 && !crate::explorer::is_active()
                 && !crate::dirstat::is_active()
                 && !crate::player::is_active()
@@ -611,6 +612,9 @@ pub fn exec_remote(line: &str) -> String {
             | "ditherboy"
             | "miner"
             | "btc"
+            | "hasher"
+            | "hash"
+            | "checksum"
             | "piano"
             | "edit"
             | "sheet"
@@ -1103,7 +1107,7 @@ fn execute_single(line: &str) {
         if matches!(
             first,
             "wm" | "snake" | "breakout" | "paint" | "mandel" | "fire" | "matrix"
-                | "raycast" | "sand" | "seigneurie" | "gb" | "gameboy" | "bytebeat" | "bb" | "dither" | "ditherboy" | "miner" | "btc" | "piano" | "edit" | "sheet" | "excel"
+                | "raycast" | "sand" | "seigneurie" | "gb" | "gameboy" | "bytebeat" | "bb" | "dither" | "ditherboy" | "miner" | "btc" | "hasher" | "hash" | "checksum" | "piano" | "edit" | "sheet" | "excel"
                 | "hex" | "hexdump" | "htop" | "top" | "sort" | "sortviz" | "video" | "playvid" | "view" | "raster"
                 | "graph" | "browse" | "web" | "gfx" | "clear" | "reboot" | "panic"
         ) {
@@ -1255,6 +1259,7 @@ fn execute_single(line: &str) {
                         ("bytebeat / bb", "ArnsByteBeat Studio — Real-time ByteBeat synth & fractal"),
                         ("dither / ditherboy", "ArnsDither — DitherBoy retro dithering & palette studio"),
                         ("miner / btc", "ArnsMiner — Multi-core SMP Bitcoin SHA-256d & Stratum miner"),
+                        ("hasher / hash", "ArnsHasher — 8-algorithm file hasher, comparator & verifier"),
                         ("piano", "HD oscilloscope + 16-bit stereo synth piano"),
                     ],
                 ),
@@ -3968,6 +3973,9 @@ fn execute_single(line: &str) {
         }
         "miner" | "btc" => {
             crate::miner::start(arg);
+        }
+        "hasher" | "hash" | "checksum" => {
+            crate::hasher::start(arg);
         }
         "sheet" | "excel" => {
             let (in_fat, cwd) = cwd_is_fat32();
