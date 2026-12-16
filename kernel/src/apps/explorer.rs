@@ -1106,22 +1106,7 @@ pub fn update() {
 }
 
 fn draw_cursor(f: &mut Framebuffer, mx: i32, my: i32) {
-    const SHAPE: [&[u8]; 14] = [
-        b"X", b"XX", b"X.X", b"X..X", b"X...X", b"X....X", b"X.....X",
-        b"X......X", b"X.......X", b"X.....XXXX", b"X..X..X", b"X.X X..X",
-        b"XX   X..X", b"X     XX",
-    ];
-    let bx = mx.max(0) as usize;
-    let by = my.max(0) as usize;
-    for (dy, row) in SHAPE.iter().enumerate() {
-        for (dx, &c) in row.iter().enumerate() {
-            match c {
-                b'X' => f.put_pixel(bx + dx, by + dy, 0, 0, 0),
-                b'.' => f.put_pixel(bx + dx, by + dy, 255, 255, 255),
-                _ => {}
-            }
-        }
-    }
+    crate::ui::draw_cursor(f, mx, my);
 }
 
 fn render_preview_bar(f: &mut Framebuffer, st: &ExplorerState, fb_w: usize, py: usize) {

@@ -77,6 +77,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "57b212daf2e827b1ccdd778b7eb48ba433e58cb0e4f27b43cd6b7a608425a014"
 
 [[package]]
+name = "arns_ai"
+version = "1.5.0"
+dependencies = [
+ "libm",
+ "spin",
+]
+
+[[package]]
 name = "arns_codecs"
 version = "1.5.0"
 dependencies = [
@@ -89,13 +97,32 @@ name = "arns_css"
 version = "1.5.0"
 
 [[package]]
+name = "arns_media"
+version = "1.5.0"
+dependencies = [
+ "rusty_aac",
+ "spin",
+ "zune-jpeg",
+]
+
+[[package]]
+name = "arns_net"
+version = "1.5.0"
+dependencies = [
+ "spin",
+]
+
+[[package]]
 name = "arns_os"
 version = "1.5.0"
 dependencies = [
  "aes",
  "ai-image-webp",
+ "arns_ai",
  "arns_codecs",
  "arns_css",
+ "arns_media",
+ "arns_net",
  "arns_render",
  "arns_ui",
  "bootloader_api",

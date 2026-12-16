@@ -78,30 +78,7 @@ fn draw_custom_str(
 }
 
 fn draw_cursor(f: &mut fb::Framebuffer, mx: usize, my: usize) {
-    // Crisp white arrow cursor with dark outline
-    const SHAPE: [&str; 12] = [
-        "X...........",
-        "XX..........",
-        "X#X.........",
-        "X##X........",
-        "X###X.......",
-        "X####X......",
-        "X#####X.....",
-        "X######X....",
-        "X###XXXXX...",
-        "X##X........",
-        "X#X.........",
-        "XX..........",
-    ];
-    for (dy, row) in SHAPE.iter().enumerate() {
-        for (dx, ch) in row.bytes().enumerate() {
-            match ch {
-                b'X' => f.fill_rect(mx + dx, my + dy, 1, 1, 10, 12, 20),
-                b'#' => f.fill_rect(mx + dx, my + dy, 1, 1, 240, 245, 255),
-                _ => {}
-            }
-        }
-    }
+    crate::ui::draw_cursor(f, mx as i32, my as i32);
 }
 
 fn draw_btn(f: &mut fb::Framebuffer, r: Rect, label: &str, bg: (u8, u8, u8), border: (u8, u8, u8), hover: bool) {

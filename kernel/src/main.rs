@@ -234,6 +234,13 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
     ramfs::init();
     rtc::load_saved_timezone();
     fb::load_saved_screenshot_format();
+    arns_media::host::init_host(arns_media::host::MediaHostFns {
+        free_ram_bytes: || allocator::stats().1,
+        file_size: ramfs::file_size,
+        read_file_range: ramfs::read_slice,
+        http_fetch_range_with_total: http::fetch_range_with_total,
+    });
+    arns_ai::init_parallel_for(|total, work| smp::parallel_for(total, |a, b| work(a, b)));
     draw_boot_progress(80, "Scanning USB 2.0 EHCI & USB 3.x xHCI...");
     usb::init();
     xhci::init();

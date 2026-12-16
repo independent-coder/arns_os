@@ -2472,34 +2472,29 @@ fn render_top_and_bottom_hud(f: &mut Framebuffer, st: &ViewerState, fb_w: usize,
         )
     };
     let max_chars = left_limit.saturating_sub(12) / 8;
-    let trimmed = if title_left.len() > max_chars { &title_left[..max_chars] } else { title_left.as_str() };
+    let trimmed = crate::ui::trunc_str(&title_left, max_chars);
     f.draw_str_8x8(10, 14, trimmed, 225, 232, 250, 1);
 
+    let theme = &crate::ui::TOKYO_NIGHT;
     for b in &btns {
-        let (bg_r, bg_g, bg_b, br_r, br_g, br_b, fg_r, fg_g, fg_b) = if b.action == ACT_QUIT {
-            (72, 26, 36, 247, 118, 142, 255, 210, 220)
-        } else if b.active {
-            (46, 86, 168, 125, 207, 255, 255, 255, 255)
+        if b.action == ACT_QUIT {
+            f.fill_rect(b.x, 6, b.w, 24, 72, 26, 36);
+            f.draw_rect_outline(b.x, 6, b.w, 24, theme.err.0, theme.err.1, theme.err.2);
+            f.draw_str_8x8(b.x + 7, 14, b.label, 255, 210, 220, 1);
         } else {
-            (28, 34, 52, 62, 74, 110, 200, 212, 240)
-        };
-        f.fill_rect(b.x, 6, b.w, 24, bg_r, bg_g, bg_b);
-        f.draw_rect_outline(b.x, 6, b.w, 24, br_r, br_g, br_b);
-        f.draw_str_8x8(b.x + 7, 14, b.label, fg_r, fg_g, fg_b, 1);
+            let bg = if b.active { (46, 86, 168) } else { theme.header };
+            let btn = crate::ui::Button::new(b.x, 6, b.w, 24);
+            btn.draw(f, b.label, false, bg, theme);
+        }
     }
 
-    // Bottom status & hint bar
-    let by = fb_h - BOT_H;
-    f.fill_rect(0, by, fb_w, BOT_H, 20, 24, 38);
-    f.fill_rect(0, by, fb_w, 1, 56, 66, 98);
+    // Bottom status & hint bar (via arns_ui)
     let hints = if st.grid_mode {
         "Click / Arrows+Enter: Open   Wheel: Scroll   G: Back to Photo   Esc/Q: Quit"
     } else {
         "<-/->:Prev/Next  Wheel:Zoom@Cursor  G:Grid  E:Edit  C:Filter  Space:Slideshow  Ctrl+S:Save BMP  I:Info+Hist  H:HUD  0:Reset"
     };
-    let max_h = fb_w.saturating_sub(20) / 8;
-    let h_trim = if hints.len() > max_h { &hints[..max_h] } else { hints };
-    f.draw_str_8x8(10, by + 8, h_trim, 160, 174, 210, 1);
+    crate::ui::draw_status_bar(f, BOT_H, hints, theme);
 }
 
 fn render_gallery_grid(f: &mut Framebuffer, st: &ViewerState, fb_w: usize, fb_h: usize) {

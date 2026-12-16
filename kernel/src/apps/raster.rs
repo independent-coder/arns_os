@@ -533,16 +533,14 @@ pub fn update() {
 
         fb::with_fb(|f| {
             f.blit_u32_rows(HUD_H, &s.canvas);
-            // Top HUD bar
-            f.fill_rect(0, 0, fb_w, HUD_H, 16, 22, 36);
-            f.fill_rect(0, HUD_H - 1, fb_w, 1, 255, 80, 180);
+            // Top HUD bar (via arns_ui)
             let hud = format!(
                 "ArnsRasterPlayground [{}] | ROP:{} (R) | Int:{} (+/-) | C:Reset/Pattern | 1-6/Space | Esc",
                 s.effect_name(),
                 s.rop.name(),
                 s.intensity
             );
-            f.draw_str_8x8(8, 8, &hud, 240, 245, 255, 1);
+            crate::ui::draw_top_bar(f, HUD_H, &hud, None, &crate::ui::TOKYO_NIGHT);
             fb::tick_and_draw_fps(f);
         });
     });

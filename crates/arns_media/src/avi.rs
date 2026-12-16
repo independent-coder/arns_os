@@ -1,7 +1,7 @@
 use alloc::vec;
 use alloc::vec::Vec;
 
-use crate::codecs::mp4::{
+use crate::mp4::{
     AudioTrack, ParsedVideo, VideoCodec, parse_mp4, rd_u16_le, rd_u32_le, split_annex_b_aus,
 };
 
@@ -103,8 +103,8 @@ pub fn parse_video(data: &[u8]) -> Result<ParsedVideo, &'static str> {
         return parse_mp4(data);
     }
     // 0b. MKV / WebM (Matroska EBML): 0x1A45DFA3 magic
-    if crate::codecs::mkv::is_mkv(data) {
-        return crate::codecs::mkv::parse_mkv(data);
+    if crate::mkv::is_mkv(data) {
+        return crate::mkv::parse_mkv(data);
     }
 
     if data.len() >= 12 && &data[0..4] == b"RIFF" && &data[8..12] == b"AVI " {

@@ -521,9 +521,7 @@ fn render() {
         // Background (Tokyo Night)
         f.fill_rect(0, 0, fb_w, fb_h, 15, 17, 26);
 
-        // Top Header Bar
-        f.fill_rect(0, 0, fb_w, top_h, 22, 26, 42);
-        f.fill_rect(0, top_h - 1, fb_w, 1, 122, 162, 247);
+        // Top Header Bar (via arns_ui)
         let n_cpus = crate::smp::online_cpus();
         let title = format!(
             "ArnsTop v{} (htop) | {} ({} CPU{})",
@@ -532,19 +530,15 @@ fn render() {
             n_cpus,
             if n_cpus > 1 { "s" } else { "" }
         );
-        let max_t = (fb_w.saturating_sub(260)) / 8;
-        let title_trim = if title.len() > max_t { &title[..max_t] } else { title.as_str() };
-        f.draw_str_8x8(pad, 10, title_trim, 125, 207, 255, 1);
-
         let right_hdr = format!(
-            "Up {} | {:02}:{:02}:{:02} UTC",
+            "Up {} | {:02}:{:02}:{:02} {}",
             fmt_hms(up_secs),
             dt.hour,
             dt.minute,
-            dt.second
+            dt.second,
+            rtc::tz_label()
         );
-        let rx = fb_w.saturating_sub(right_hdr.len() * 8 + pad);
-        f.draw_str_8x8(rx, 10, &right_hdr, 187, 154, 247, 1);
+        crate::ui::draw_top_bar(f, top_h, &title, Some(&right_hdr), &crate::ui::TOKYO_NIGHT);
 
         // Telemetry Panel (2 columns)
         let panel_y = top_h + 10;
@@ -752,13 +746,8 @@ fn render() {
             f.draw_str_8x8(pad + 8, sy + 5, strim, 158, 206, 106, 1);
         }
 
-        // Bottom Hotkey Bar
-        let by = fb_h - bot_h;
-        f.fill_rect(0, by, fb_w, bot_h, 22, 26, 42);
-        f.fill_rect(0, by, fb_w, 1, 56, 66, 98);
+        // Bottom Hotkey Bar (via arns_ui)
         let hints = "Up/Dn:Select  Enter:Start/Stop Svc  R:Restart  X:Kill Thread  S:Sort  D:Sync FS  Q/Esc:Quit";
-        f.draw_str_8x8(pad, by + 8, hints, 165, 178, 215, 1);
-
-        f.present();
+        crate::ui::draw_status_bar(f, bot_h, hints, &crate::ui::TOKYO_NIGHT);
     });
 }

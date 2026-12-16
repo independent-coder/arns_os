@@ -2548,23 +2548,24 @@ impl BrowserState {
             format!("{} {}  |  Tab {}/{}", proto_tag, self.tabs[tab_idx].status, self.active_tab + 1, self.tabs.len())
         };
         let max_st = fb_w.saturating_sub(20) / 8;
-        let st_clip = if status_line.len() > max_st { &status_line[..max_st] } else { &status_line };
+        let st_clip = crate::ui::trunc_str(&status_line, max_st);
         f.draw_str_8x8(10, view_bot + 8, st_clip, t.muted.0, t.muted.1, t.muted.2, 1);
 
-        // === HD MOUSE CURSOR ===
-        let cx = mx.max(0) as usize;
-        let cy = my.max(0) as usize;
-        let is_hand = self.hovered_link.is_some();
-        for dy in 0..14usize {
-            let span = (14 - dy).min(dy + 1);
-            for dx in 0..span {
-                let is_edge = dx == 0 || dx + 1 == span || dy == 13;
-                if is_edge {
-                    f.put_pixel(cx + dx, cy + dy, 0, 0, 0);
-                } else if is_hand {
-                    f.put_pixel(cx + dx, cy + dy, 255, 224, 90);
-                } else {
-                    f.put_pixel(cx + dx, cy + dy, 255, 255, 255);
+        // === HD MOUSE CURSOR (via arns_ui for arrow, gold highlight on hovered links) ===
+        if self.hovered_link.is_none() {
+            crate::ui::draw_cursor(f, mx, my);
+        } else {
+            let cx = mx.max(0) as usize;
+            let cy = my.max(0) as usize;
+            for dy in 0..14usize {
+                let span = (14 - dy).min(dy + 1);
+                for dx in 0..span {
+                    let is_edge = dx == 0 || dx + 1 == span || dy == 13;
+                    if is_edge {
+                        f.put_pixel(cx + dx, cy + dy, 0, 0, 0);
+                    } else {
+                        f.put_pixel(cx + dx, cy + dy, 255, 224, 90);
+                    }
                 }
             }
         }

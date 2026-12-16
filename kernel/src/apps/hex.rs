@@ -14,7 +14,7 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use pc_keyboard::{DecodedKey, KeyCode};
 use spin::Mutex;
 
-use crate::fb::{self, Framebuffer};
+use crate::fb;
 use crate::vga_buffer;
 
 const TOP_BAR_H: usize = 28;
@@ -175,9 +175,7 @@ impl HexState {
         fb::with_fb(|f| {
             f.clear(BG_MAIN.0, BG_MAIN.1, BG_MAIN.2);
 
-            // 1. Top Title Bar
-            f.fill_rect(0, 0, fb_w, TOP_BAR_H, BG_TOP.0, BG_TOP.1, BG_TOP.2);
-            f.fill_rect(0, TOP_BAR_H - 1, fb_w, 1, COL_ACCENT.0, COL_ACCENT.1, COL_ACCENT.2);
+            // 1. Top Title Bar (via arns_ui)
             let title_l = format!(
                 "ArnsHex | {} [{}] | {} B ({} KiB)",
                 self.filename,
@@ -185,16 +183,13 @@ impl HexState {
                 self.data.len(),
                 self.data.len() / 1024
             );
-            f.draw_str_8x8(10, 10, &title_l, COL_TEXT.0, COL_TEXT.1, COL_TEXT.2, 1);
-
             let pct = if self.data.is_empty() {
                 100
             } else {
                 ((self.cursor as u64 * 100) / self.data.len() as u64).min(100)
             };
             let title_r = format!("Offset 0x{:08X} ({}%)", self.cursor, pct);
-            let rx = fb_w.saturating_sub(title_r.len() * 8 + 10);
-            f.draw_str_8x8(rx, 10, &title_r, COL_ACCENT.0, COL_ACCENT.1, COL_ACCENT.2, 1);
+            crate::ui::draw_top_bar(f, TOP_BAR_H, &title_l, Some(&title_r), &crate::ui::TOKYO_NIGHT);
 
             // 2. Column Header Bar
             let hy = TOP_BAR_H;
@@ -353,8 +348,8 @@ impl HexState {
                 }
             }
 
-            // 7. Crisp HD Mouse Arrow Cursor
-            draw_arrow_cursor(f, self.mouse_x, self.mouse_y);
+            // 7. Crisp HD Mouse Arrow Cursor (via arns_ui)
+            crate::ui::draw_cursor(f, self.mouse_x, self.mouse_y);
         });
 
         self.dirty = false;
@@ -385,36 +380,6 @@ fn parse_search_pattern(s: &str) -> Vec<u8> {
         return out;
     }
     t.as_bytes().to_vec()
-}
-
-fn draw_arrow_cursor(f: &mut Framebuffer, mx: i32, my: i32) {
-    const SHAPE: [&[u8]; 14] = [
-        b"X",
-        b"XX",
-        b"X.X",
-        b"X..X",
-        b"X...X",
-        b"X....X",
-        b"X.....X",
-        b"X......X",
-        b"X.......X",
-        b"X.....XXXX",
-        b"X..X..X",
-        b"X.X X..X",
-        b"XX   X..X",
-        b"X     XX",
-    ];
-    let bx = mx.max(0) as usize;
-    let by = my.max(0) as usize;
-    for (dy, row) in SHAPE.iter().enumerate() {
-        for (dx, &c) in row.iter().enumerate() {
-            match c {
-                b'X' => f.put_pixel(bx + dx, by + dy, 0, 0, 0),
-                b'.' => f.put_pixel(bx + dx, by + dy, 255, 255, 255),
-                _ => {}
-            }
-        }
-    }
 }
 
 static STATE: Mutex<HexState> = Mutex::new(HexState::new_const());

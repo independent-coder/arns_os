@@ -330,14 +330,10 @@ impl SheetState {
         fb::with_fb(|f| {
             f.clear(BG_GRID.0, BG_GRID.1, BG_GRID.2);
 
-            // 1. Top Title Bar
-            f.fill_rect(0, 0, fb_w, TOP_BAR_H, BG_TOP.0, BG_TOP.1, BG_TOP.2);
-            f.fill_rect(0, TOP_BAR_H - 1, fb_w, 1, COL_ACCENT.0, COL_ACCENT.1, COL_ACCENT.2);
+            // 1. Top Title Bar (via arns_ui)
             let fs_tag = if self.fat_path.is_some() { "FAT32" } else { "ArnsFS" };
             let mod_dot = if self.modified { " *" } else { "" };
             let title_l = format!("ArnsSheet | {} [{}]{}", self.filename, fs_tag, mod_dot);
-            f.draw_str_8x8(10, 9, &title_l, COL_TEXT.0, COL_TEXT.1, COL_TEXT.2, 1);
-
             let title_r = format!(
                 "{} cells | {:02}:{:02}:{:02}",
                 self.cells.len(),
@@ -345,8 +341,7 @@ impl SheetState {
                 dt.minute,
                 dt.second
             );
-            let rx = fb_w.saturating_sub(title_r.len() * 8 + 10);
-            f.draw_str_8x8(rx, 9, &title_r, COL_ACCENT.0, COL_ACCENT.1, COL_ACCENT.2, 1);
+            crate::ui::draw_top_bar(f, TOP_BAR_H, &title_l, Some(&title_r), &crate::ui::TOKYO_NIGHT);
 
             // 2. Formula Bar (fx)
             let fy = TOP_BAR_H;
@@ -764,33 +759,7 @@ fn parse_csv_line(line: &str) -> Vec<String> {
 }
 
 fn draw_arrow_cursor(f: &mut crate::fb::Framebuffer, mx: i32, my: i32) {
-    const SHAPE: [&[u8]; 14] = [
-        b"X",
-        b"XX",
-        b"X.X",
-        b"X..X",
-        b"X...X",
-        b"X....X",
-        b"X.....X",
-        b"X......X",
-        b"X.......X",
-        b"X.....XXXX",
-        b"X..X..X",
-        b"X.X X..X",
-        b"XX   X..X",
-        b"X     XX",
-    ];
-    let bx = mx.max(0) as usize;
-    let by = my.max(0) as usize;
-    for (dy, row) in SHAPE.iter().enumerate() {
-        for (dx, &c) in row.iter().enumerate() {
-            match c {
-                b'X' => f.put_pixel(bx + dx, by + dy, 0, 0, 0),
-                b'.' => f.put_pixel(bx + dx, by + dy, 255, 255, 255),
-                _ => {}
-            }
-        }
-    }
+    crate::ui::draw_cursor(f, mx, my);
 }
 
 static STATE: Mutex<SheetState> = Mutex::new(SheetState::new_const());

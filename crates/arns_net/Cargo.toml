@@ -1,0 +1,9 @@
+[package]
+name = "arns_net"
+version = "1.5.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+spin = "0.9"

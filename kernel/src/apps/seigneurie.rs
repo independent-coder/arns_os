@@ -1199,28 +1199,7 @@ pub fn update() {
 }
 
 fn draw_cursor(f: &mut fb::Framebuffer, mx: usize, my: usize) {
-    let shape: [&str; 11] = [
-        "X..........",
-        "XX.........",
-        "X#X........",
-        "X##X.......",
-        "X###X......",
-        "X####X.....",
-        "X#####X....",
-        "X###XXXX...",
-        "X#XX.......",
-        "XX.........",
-        "X..........",
-    ];
-    for (dy, row) in shape.iter().enumerate() {
-        for (dx, ch) in row.bytes().enumerate() {
-            if ch == b'X' {
-                f.put_pixel(mx + dx, my + dy, 15, 18, 28);
-            } else if ch == b'#' {
-                f.put_pixel(mx + dx, my + dy, 255, 255, 255);
-            }
-        }
-    }
+    crate::ui::draw_cursor(f, mx as i32, my as i32);
 }
 
 fn draw_tile(

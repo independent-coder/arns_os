@@ -26,8 +26,11 @@ rusty_flac = { version = "0.5", default-features = false, features = ["libm"] }
 rusty_h264 = { version = "0.16", default-features = false, features = ["libm", "asm"] }
 rusty_h265 = { path = "../crates/rusty_h265", default-features = false, features = ["simd"] }
 rusty_aac = { path = "../crates/rusty_aac", default-features = false }
+arns_ai = { path = "../crates/arns_ai" }
 arns_codecs = { path = "../crates/arns_codecs" }
 arns_css = { path = "../crates/arns_css" }
+arns_media = { path = "../crates/arns_media" }
+arns_net = { path = "../crates/arns_net" }
 arns_render = { path = "../crates/arns_render" }
 arns_ui = { path = "../crates/arns_ui" }
 miniz_oxide = { version = "0.8", default-features = false, features = ["with-alloc"] }

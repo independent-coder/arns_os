@@ -290,10 +290,7 @@ impl EditorState {
             f.fill_rect(0, TOP_BAR_H, gutter_w, fb_h - TOP_BAR_H - BOT_BAR_H, BG_GUTTER.0, BG_GUTTER.1, BG_GUTTER.2);
             f.fill_rect(gutter_w, TOP_BAR_H, 1, fb_h - TOP_BAR_H - BOT_BAR_H, COL_BORDER.0, COL_BORDER.1, COL_BORDER.2);
 
-            // 2. Top Bar
-            f.fill_rect(0, 0, fb_w, TOP_BAR_H, BG_TOP_BAR.0, BG_TOP_BAR.1, BG_TOP_BAR.2);
-            f.fill_rect(0, TOP_BAR_H - 1, fb_w, 1, COL_ACCENT.0, COL_ACCENT.1, COL_ACCENT.2);
-
+            // 2. Top Bar (via arns_ui)
             let fs_tag = if self.fat_path.is_some() { "FAT32" } else { "ArnsFS" };
             let mod_dot = if self.modified { " *" } else { "" };
             let title_left = format!(
@@ -303,8 +300,6 @@ impl EditorState {
                 mod_dot,
                 self.lang.badge()
             );
-            f.draw_str_8x8(10, 10, &title_left, COL_TEXT.0, COL_TEXT.1, COL_TEXT.2, 1);
-
             let title_right = format!(
                 "Ln {}, Col {} | {} lines | {:02}:{:02}:{:02}",
                 self.cy + 1,
@@ -314,8 +309,7 @@ impl EditorState {
                 dt.minute,
                 dt.second
             );
-            let rx = fb_w.saturating_sub(title_right.len() * 8 + 10);
-            f.draw_str_8x8(rx, 10, &title_right, COL_ACCENT.0, COL_ACCENT.1, COL_ACCENT.2, 1);
+            crate::ui::draw_top_bar(f, TOP_BAR_H, &title_left, Some(&title_right), &crate::ui::TOKYO_NIGHT);
 
             // 3. Document Lines
             let q_low = self.search_query.to_ascii_lowercase();
@@ -438,33 +432,7 @@ impl EditorState {
 }
 
 fn draw_arrow_cursor(f: &mut Framebuffer, mx: i32, my: i32) {
-    const SHAPE: [&[u8]; 14] = [
-        b"X",
-        b"XX",
-        b"X.X",
-        b"X..X",
-        b"X...X",
-        b"X....X",
-        b"X.....X",
-        b"X......X",
-        b"X.......X",
-        b"X.....XXXX",
-        b"X..X..X",
-        b"X.X X..X",
-        b"XX   X..X",
-        b"X     XX",
-    ];
-    let bx = mx.max(0) as usize;
-    let by = my.max(0) as usize;
-    for (dy, row) in SHAPE.iter().enumerate() {
-        for (dx, &c) in row.iter().enumerate() {
-            match c {
-                b'X' => f.put_pixel(bx + dx, by + dy, 0, 0, 0),
-                b'.' => f.put_pixel(bx + dx, by + dy, 255, 255, 255),
-                _ => {}
-            }
-        }
-    }
+    crate::ui::draw_cursor(f, mx, my);
 }
 
 #[inline]

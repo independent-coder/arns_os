@@ -741,40 +741,15 @@ pub fn start_in_ntfs(display_name: &str, ntfs_path: &str) {
 
 fn draw_loading_overlay(filename: &str, stage: &str, pct: usize, detail: &str) {
     fb::with_fb(|f| {
-        let fw = f.width();
-        let fh = f.height();
-        let cw = 500usize.min(fw.saturating_sub(32));
-        let ch = 148usize;
-        let cx = (fw.saturating_sub(cw)) / 2;
-        let cy = (fh.saturating_sub(ch)) / 2;
-
-        f.fill_rect(cx + 6, cy + 6, cw, ch, 6, 8, 12);
-        f.fill_rect(cx, cy, cw, ch, 18, 22, 34);
-        f.draw_rect_outline(cx, cy, cw, ch, 88, 166, 255);
-        f.fill_rect(cx + 1, cy + 1, cw.saturating_sub(2), 28, 26, 33, 48);
-        f.draw_str_8x8(cx + 14, cy + 11, "ArnsVideo | Loading Media (not frozen!)", 125, 207, 255, 1);
-
-        let max_c = cw.saturating_sub(28) / 8;
-        let f_line = alloc::format!("File  : {}", filename);
-        let f_trim = if f_line.len() > max_c { &f_line[..max_c] } else { f_line.as_str() };
-        f.draw_str_8x8(cx + 14, cy + 44, f_trim, 230, 236, 250, 1);
-
-        let s_trim = if stage.len() > max_c { &stage[..max_c] } else { stage };
-        f.draw_str_8x8(cx + 14, cy + 64, s_trim, 158, 206, 106, 1);
-
-        let bx = cx + 14;
-        let by = cy + 88;
-        let bw = cw.saturating_sub(28);
-        let bh = 16usize;
-        f.fill_rect(bx, by, bw, bh, 12, 15, 24);
-        f.draw_rect_outline(bx, by, bw, bh, 56, 68, 96);
-        let fill_w = (bw.saturating_sub(4) * pct.min(100)) / 100;
-        if fill_w > 0 {
-            f.fill_rect(bx + 2, by + 2, fill_w, bh - 4, 88, 166, 255);
-        }
-
-        let d_trim = if detail.len() > max_c { &detail[..max_c] } else { detail };
-        f.draw_str_8x8(cx + 14, cy + 116, d_trim, 148, 160, 188, 1);
+        crate::ui::video::draw_loading_card(
+            f,
+            "ArnsVideo | Loading Media (not frozen!)",
+            filename,
+            stage,
+            pct,
+            detail,
+            &crate::ui::TOKYO_NIGHT,
+        );
     });
 }
 
@@ -1621,11 +1596,8 @@ fn render() {
             f.fill_rect(0, 0, fb_w, fb_h, 10, 12, 18);
         }
 
+        let theme = &crate::ui::TOKYO_NIGHT;
         if st.show_hud {
-            // Top bar
-            f.fill_rect(0, 0, fb_w, top_h, 20, 24, 38);
-            f.fill_rect(0, top_h - 1, fb_w, 1, 122, 162, 247);
-
             let aud_lbl = if let Some(ref a) = st.audio {
                 if a.is_aac {
                     format!("AAC {}Hz {}ch", a.sample_rate, a.channels)
@@ -1646,63 +1618,32 @@ fn render() {
             let status = if st.paused { "PAUSED" } else { "PLAYING" };
             let loop_s = if st.looping { "LOOP" } else { "ONCE" };
             let right_hdr = format!("Vol:{}% [{}|{}]", ac97::volume(), status, loop_s);
-            let rx = fb_w.saturating_sub(right_hdr.len() * 8 + 10);
-
-            let max_left_chars = rx.saturating_sub(26) / 8;
             let left_hdr_full = format!(
                 "ArnsVideo | {} | {} {}x{} @ {}fps | {}",
                 st.filename, codec_lbl, st.width, st.height, st.fps_num, aud_lbl
             );
-            let left_hdr = if left_hdr_full.len() > max_left_chars && max_left_chars >= 4 {
-                format!("{}...", &left_hdr_full[..max_left_chars - 3])
-            } else if left_hdr_full.len() > max_left_chars {
-                left_hdr_full[..max_left_chars].to_string()
-            } else {
-                left_hdr_full
-            };
-            f.draw_str_8x8(10, 10, &left_hdr, 125, 207, 255, 1);
-            f.draw_str_8x8(rx, 10, &right_hdr, 158, 206, 106, 1);
+            crate::ui::draw_top_bar(f, top_h, &left_hdr_full, Some(&right_hdr), theme);
 
-            // Bottom progress & controls bar
             let by = fb_h - bot_h;
-            f.fill_rect(0, by, fb_w, bot_h, 20, 24, 38);
-            f.fill_rect(0, by, fb_w, 1, 56, 66, 98);
-
             let cur_secs = (st.cur_frame as u64) / st.fps_num.max(1);
             let tot_secs = (st.frames.len() as u64) / st.fps_num.max(1);
-            let time_s = format!("{} / {}", fmt_mmss(cur_secs), fmt_mmss(tot_secs));
-            f.draw_str_8x8(10, by + 7, &time_s, 225, 232, 250, 1);
-
-            let bar_x = 120usize;
-            let bar_w = fb_w.saturating_sub(240);
-            let bar_y = by + 8;
-            f.fill_rect(bar_x, bar_y, bar_w, 8, 34, 40, 62);
-            f.draw_rect_outline(bar_x, bar_y, bar_w, 8, 66, 78, 114);
-            let fill = ((bar_w.saturating_sub(2) as u64 * (st.cur_frame as u64 + 1))
-                / st.frames.len().max(1) as u64) as usize;
-            if fill > 0 {
-                f.fill_rect(bar_x + 1, bar_y + 1, fill, 6, 122, 162, 247);
-            }
-
-            let fr_s = format!("{}/{}", st.cur_frame + 1, st.frames.len());
-            let fx = fb_w.saturating_sub(fr_s.len() * 8 + 10);
-            f.draw_str_8x8(fx, by + 7, &fr_s, 187, 154, 247, 1);
-
-            let hints = "Space:Play/Pause  <-/->:+/-5s  PgUp/Dn:+/-30s  0-9:Jump%  I:Info  H/F:HUD  L:Loop  Up/Dn:Vol  Esc:Quit";
-            f.draw_str_8x8(10, by + 23, hints, 155, 168, 205, 1);
+            crate::ui::video::draw_transport_bar(
+                f,
+                by,
+                bot_h,
+                &crate::ui::VideoTransportState {
+                    cur_secs,
+                    total_secs: tot_secs,
+                    cur_frame: st.cur_frame,
+                    total_frames: st.frames.len(),
+                    hints: "Space:Play/Pause  <-/->:+/-5s  PgUp/Dn:+/-30s  0-9:Jump%  I:Info  H/F:HUD  L:Loop  Up/Dn:Vol  Esc:Quit",
+                },
+                theme,
+            );
         }
 
         // Extensive toggleable Video & File Info Card (I)
         if st.show_info {
-            let cw = 420usize.min(fb_w.saturating_sub(24));
-            let ch = 224usize;
-            let cx = 14usize;
-            let cy = top_h + 14;
-            f.fill_rect(cx, cy, cw, ch, 18, 22, 34);
-            f.draw_rect_outline(cx, cy, cw, ch, 122, 162, 247);
-            f.fill_rect(cx + 1, cy + 1, cw - 2, 20, 28, 34, 54);
-            f.draw_str_8x8(cx + 10, cy + 7, "ArnsVideo Extensive Info (I to hide)", 125, 207, 255, 1);
-
             let total_secs = ((st.frames.len() as u64) / st.fps_num.max(1)).max(1);
             let file_kib = st.stream_file_len / 1024;
             let file_mib = file_kib / 1024;
@@ -1744,11 +1685,14 @@ fn render() {
                 format!("Decode    : {}.{:01} ms/frame avg", avg_dec_us / 1000, (avg_dec_us % 1000) / 100),
                 format!("Counters  : {} rendered | {} dropped", st.frames_rendered, st.frames_dropped),
             ];
-            let max_c = cw.saturating_sub(20) / 8;
-            for (idx, line) in lines.iter().enumerate() {
-                let trimmed = if line.len() > max_c { &line[..max_c] } else { line.as_str() };
-                f.draw_str_8x8(cx + 10, cy + 28 + idx * 19, trimmed, 214, 222, 248, 1);
-            }
+            crate::ui::video::draw_info_card(
+                f,
+                14,
+                top_h + 14,
+                "ArnsVideo Extensive Info (I to hide)",
+                &lines,
+                theme,
+            );
         }
 
         // Note: fb::with_fb automatically calls f.present() once on closure return!

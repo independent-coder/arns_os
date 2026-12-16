@@ -18,8 +18,11 @@ fn watch_dir(dir: &std::path::Path) {
 
 fn main() {
     watch_dir(std::path::Path::new("kernel/src"));
+    watch_dir(std::path::Path::new("crates/arns_ai/src"));
     watch_dir(std::path::Path::new("crates/arns_codecs/src"));
     watch_dir(std::path::Path::new("crates/arns_css/src"));
+    watch_dir(std::path::Path::new("crates/arns_media/src"));
+    watch_dir(std::path::Path::new("crates/arns_net/src"));
     watch_dir(std::path::Path::new("crates/arns_render/src"));
     watch_dir(std::path::Path::new("crates/arns_ui/src"));
     watch_dir(std::path::Path::new("crates/rusty_h264-accel/src"));

@@ -6,11 +6,17 @@
 
 #![no_std]
 
+extern crate alloc;
+
 pub mod gdi;
+pub mod hud;
 pub mod image;
+pub mod video;
 
 pub use gdi::Rop;
+pub use hud::{PerfHudMetrics, draw_perf_hud};
 pub use image::{ImageFit, ImageView};
+pub use video::{VideoTransportState, VideoViewport};
 
 pub type Rgb = (u8, u8, u8);
 

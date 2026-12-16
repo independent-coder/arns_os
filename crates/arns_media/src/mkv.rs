@@ -7,7 +7,7 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::codecs::mp4::{AudioTrack, ParsedVideo, VideoCodec, parse_avcc, parse_hvcc};
+use crate::mp4::{AudioTrack, ParsedVideo, VideoCodec, parse_avcc, parse_hvcc};
 
 /// Returns `true` if `data` starts with the 4-byte EBML magic (`0x1A 0x45 0xDF 0xA3`).
 #[inline]
@@ -528,13 +528,13 @@ pub fn parse_mkv(data: &[u8]) -> Result<ParsedVideo, &'static str> {
 /// Download an HTTP/HTTPS Matroska (`.mkv`) stream via Range requests (up to 128 MiB buffer)
 /// and demux all complete Clusters for immediate playback.
 pub fn try_open_http_mkv(url: &str) -> Result<(Vec<u8>, ParsedVideo, usize), &'static str> {
-    let (head, total_opt) = crate::http::fetch_range_with_total(url, 0, 65536)
+    let (head, total_opt) = crate::host::http_fetch_range_with_total(url, 0, 65536)
         .map_err(|_| "HTTP Range probe failed")?;
     if !is_mkv(&head) {
         return Err("Remote stream is not MKV/Matroska");
     }
     let total_len = total_opt.unwrap_or(head.len());
-    let (_, free_ram, _) = crate::allocator::stats();
+    let free_ram = crate::host::free_ram_bytes();
     let max_buf = (free_ram / 4).min(128 * 1024 * 1024).max(8 * 1024 * 1024);
     let target_len = total_len.min(max_buf);
 
@@ -544,7 +544,7 @@ pub fn try_open_http_mkv(url: &str) -> Result<(Vec<u8>, ParsedVideo, usize), &'s
     const CHUNK: usize = 2 * 1024 * 1024;
     while raw.len() < target_len {
         let want = (target_len - raw.len()).min(CHUNK);
-        match crate::http::fetch_range_with_total(url, raw.len(), want) {
+        match crate::host::http_fetch_range_with_total(url, raw.len(), want) {
             Ok((seg, _)) if !seg.is_empty() => raw.extend_from_slice(&seg),
             _ => break,
         }

@@ -851,12 +851,11 @@ fn render(
         f.draw_rect_outline(lx, ty, rw, rh, 255, 255, 120);
     }
 
-    // Bottom Status Bar
+    // Bottom Status Bar (via arns_ui)
     let by = fb_h.saturating_sub(BOT_H);
-    f.fill_rect(0, by, fb_w, BOT_H, 16, 22, 34);
-    f.draw_str_8x8(10, by + 8, &s.status, 180, 215, 250, 1);
+    crate::ui::draw_status_bar(f, BOT_H, &s.status, &crate::ui::TOKYO_NIGHT);
     f.draw_str_8x8(
-        fb_w.saturating_sub(340),
+        fb_w.saturating_sub(452),
         by + 8,
         "Molette/[]: Taille | Clic droit: 2e coul | ESC: Quitter",
         130,
@@ -865,14 +864,13 @@ fn render(
         1,
     );
 
-    // Cursor (brush outline on canvas, pointer on UI)
+    // Cursor (brush outline on canvas, crisp arns_ui pointer on UI)
     let cx = mx.clamp(0, fb_w as i32 - 1) as usize;
     let cy = my.clamp(0, fb_h as i32 - 1) as usize;
     if cx >= ox && cx < ox + cw && cy >= oy && cy < oy + ch {
         let rad = (s.brush as usize * scale).max(3);
         f.draw_rect_outline(cx.saturating_sub(rad), cy.saturating_sub(rad), rad * 2, rad * 2, 255, 255, 255);
     } else {
-        f.fill_rect(cx, cy, 2, 12, 255, 255, 255);
-        f.fill_rect(cx, cy, 12, 2, 255, 255, 255);
+        crate::ui::draw_cursor(f, mx, my);
     }
 }

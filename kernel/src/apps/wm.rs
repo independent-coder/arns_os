@@ -1090,17 +1090,7 @@ impl WmState {
 }
 
 fn draw_cursor(f: &mut Framebuffer, cx: usize, cy: usize) {
-    for dy in 0..CURSOR_H {
-        let span = (CURSOR_H - dy).min(dy + 1);
-        for dx in 0..span {
-            let is_edge = dx == 0 || dx + 1 == span || dy == CURSOR_H - 1;
-            if is_edge {
-                f.put_pixel(cx + dx, cy + dy, 0, 0, 0);
-            } else {
-                f.put_pixel(cx + dx, cy + dy, 255, 255, 255);
-            }
-        }
-    }
+    crate::ui::draw_cursor(f, cx as i32, cy as i32);
 }
 
 const EMPTY_WIN: Window = Window {

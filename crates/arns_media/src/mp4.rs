@@ -2,7 +2,7 @@ use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
 
-use crate::ramfs;
+use crate::host;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum VideoCodec {
@@ -32,8 +32,8 @@ pub enum StreamBackend {
 impl StreamBackend {
     pub fn read_slice(&self, offset: usize, len: usize) -> Option<Vec<u8>> {
         match self {
-            StreamBackend::ArnsFs(name) => ramfs::read_slice(name, offset, len),
-            StreamBackend::Http(url) => crate::http::fetch_range_with_total(url, offset, len)
+            StreamBackend::ArnsFs(name) => host::read_file_range(name, offset, len),
+            StreamBackend::Http(url) => host::http_fetch_range_with_total(url, offset, len)
                 .ok()
                 .map(|(b, _)| b),
         }
@@ -602,7 +602,7 @@ fn parse_mp4_moov(moov_payload: &[u8], file_len: usize, container_name: &'static
 }
 
 pub fn try_open_http_mp4(url: &str) -> Result<(ParsedVideo, usize), String> {
-    let (head, total_opt) = crate::http::fetch_range_with_total(url, 0, 16)?;
+    let (head, total_opt) = host::http_fetch_range_with_total(url, 0, 16)?;
     if head.len() < 12 || &head[4..8] != b"ftyp" {
         return Err("Remote stream is not an MP4/MOV container (missing ftyp)".to_string());
     }
@@ -614,7 +614,7 @@ pub fn try_open_http_mp4(url: &str) -> Result<(ParsedVideo, usize), String> {
         let (hdr_bytes, _) = if pos == 0 {
             (head.clone(), Some(file_len))
         } else {
-            crate::http::fetch_range_with_total(url, pos, 16)?
+            host::http_fetch_range_with_total(url, pos, 16)?
         };
         if hdr_bytes.len() < 8 {
             break;
@@ -636,7 +636,7 @@ pub fn try_open_http_mp4(url: &str) -> Result<(ParsedVideo, usize), String> {
             if moov_len > 32 * 1024 * 1024 {
                 return Err("Remote MP4 moov atom exceeds 32 MiB limit".to_string());
             }
-            let (moov_bytes, _) = crate::http::fetch_range_with_total(url, pos + hdr, moov_len)?;
+            let (moov_bytes, _) = host::http_fetch_range_with_total(url, pos + hdr, moov_len)?;
             let parsed = parse_mp4_moov(&moov_bytes, file_len, "MP4 (HTTP Stream)")
                 .map_err(|e| e.to_string())?;
             return Ok((parsed, file_len));
@@ -647,11 +647,11 @@ pub fn try_open_http_mp4(url: &str) -> Result<(ParsedVideo, usize), String> {
 }
 
 pub fn try_open_streaming_mp4(name: &str) -> Option<(ParsedVideo, usize)> {
-    let file_len = ramfs::file_size(name)?;
+    let file_len = host::file_size(name)?;
     if file_len <= 32 * 1024 * 1024 {
         return None;
     }
-    let head = ramfs::read_slice(name, 0, 12)?;
+    let head = host::read_file_range(name, 0, 12)?;
     if head.len() < 12 || &head[4..8] != b"ftyp" {
         return None;
     }
@@ -659,7 +659,7 @@ pub fn try_open_streaming_mp4(name: &str) -> Option<(ParsedVideo, usize)> {
     let mut steps = 0usize;
     while pos + 8 <= file_len && steps < 64 {
         steps += 1;
-        let hdr_bytes = ramfs::read_slice(name, pos, 16)?;
+        let hdr_bytes = host::read_file_range(name, pos, 16)?;
         if hdr_bytes.len() < 8 {
             break;
         }
@@ -680,7 +680,7 @@ pub fn try_open_streaming_mp4(name: &str) -> Option<(ParsedVideo, usize)> {
             if moov_len > 32 * 1024 * 1024 {
                 return None;
             }
-            let moov_bytes = ramfs::read_slice(name, pos + hdr, moov_len)?;
+            let moov_bytes = host::read_file_range(name, pos + hdr, moov_len)?;
             let parsed = parse_mp4_moov(&moov_bytes, file_len, "MP4 (Disk Stream)").ok()?;
             return Some((parsed, file_len));
         }
@@ -816,7 +816,7 @@ pub fn build_wav_from_offset(raw: &[u8], aud: &AudioTrack, byte_offset: usize) -
         return None;
     }
     let rem = aud.total_bytes - aligned_off;
-    let (_, free, _) = crate::allocator::stats();
+    let free = host::free_ram_bytes();
     // Reserve 6 MiB headroom; cap WAV copy to half of remaining free heap (since AC'97 resamples a copy)
     let avail = free.saturating_sub(6 * 1024 * 1024) / 2;
     let take_total = (rem.min(avail) / block_align) * block_align;
@@ -868,7 +868,7 @@ pub fn build_mp3_from_offset(raw: &[u8], aud: &AudioTrack, byte_offset: usize) -
         return None;
     }
     let rem = aud.total_bytes - byte_offset;
-    let (_, free, _) = crate::allocator::stats();
+    let free = host::free_ram_bytes();
     // Cap MP3 buffer to available free heap minus 4 MiB headroom (never silently drop audio!)
     let avail = free.saturating_sub(4 * 1024 * 1024);
     let take_total = rem.min(avail);
@@ -965,7 +965,7 @@ pub fn build_aac_wav_from_chunk_stream(
         return None;
     }
     let mut dec = rusty_aac::AacDecoder::with_config_bytes(&aud.aac_config).ok()?;
-    let (_, free, _) = crate::allocator::stats();
+    let free = host::free_ram_bytes();
     let max_samples = (free.saturating_sub(8 * 1024 * 1024) / 6).min(6 * 1024 * 1024);
     let mut pcm: Vec<i16> = Vec::new();
     let mut out_sr = aud.sample_rate;
