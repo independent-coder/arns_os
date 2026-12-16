@@ -29,6 +29,7 @@ rusty_aac = { path = "../crates/rusty_aac", default-features = false }
 arns_ai = { path = "../crates/arns_ai" }
 arns_codecs = { path = "../crates/arns_codecs" }
 arns_css = { path = "../crates/arns_css" }
+arns_gb = { path = "../crates/arns_gb" }
 arns_media = { path = "../crates/arns_media" }
 arns_net = { path = "../crates/arns_net" }
 arns_render = { path = "../crates/arns_render" }

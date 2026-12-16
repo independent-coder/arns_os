@@ -36,7 +36,7 @@ pub fn fmt_size(bytes: u64) -> String {
 
 const COMMANDS: &[&str] = &[
     "aaz", "about", "ai", "append", "arnsmpeg", "audio", "beep", "bench", "bg", "breakout", "browse", "calc", "cat", "cd", "clear", "color", "cpuid", "crunch", "curl",
-    "date", "df", "dirstat", "windirstat", "dhcp", "echo", "edit", "env", "excel", "explorer", "fat32", "fetch", "ffmpeg", "files", "fire", "fluid", "fm", "font", "fps", "ftpd", "gargantua", "getexif", "gfx", "graph", "grep", "head", "help", "hex", "hexdump", "history", "htop", "httpd", "httpget", "keymap", "kill", "locale", "ls", "lsblk", "lspci", "lsusb", "mandel", "mandelbulb", "bulb", "smoke", "bh", "blackhole", "pathtrace", "pt",
+    "date", "df", "dirstat", "windirstat", "dhcp", "echo", "edit", "env", "excel", "explorer", "fat32", "fetch", "ffmpeg", "files", "fire", "fluid", "fm", "font", "fps", "ftpd", "gameboy", "gargantua", "gb", "getexif", "gfx", "graph", "grep", "head", "help", "hex", "hexdump", "history", "htop", "httpd", "httpget", "keymap", "kill", "locale", "ls", "lsblk", "lspci", "lsusb", "mandel", "mandelbulb", "bulb", "smoke", "bh", "blackhole", "pathtrace", "pt",
     "matrix", "mem", "mkdir", "mkfile", "mute", "mv", "net", "nslookup", "ntfs", "paint", "panic", "piano", "ping", "play", "ps", "pwd", "raster", "raycast", "reboot", "ren", "rename", "res", "rm", "rmdir", "run", "sand", "scale", "seigneurie", "service", "set", "snake", "sort", "sortviz", "sound", "spawn",
     "speedtest", "splash", "ss", "sshd", "sync", "table", "time", "timezone", "top", "torrent", "touch", "tz", "unset", "unzip", "uptime", "video", "view", "wm", "write", "zip",
     "screenshot", "sheet",
@@ -168,7 +168,7 @@ fn prompt_string(shell: &Shell) -> String {
     }
 }
 
-fn resolve_arns_path(arg: &str) -> String {
+pub fn resolve_arns_path(arg: &str) -> String {
     let cwd = SHELL.lock().arns_cwd.clone();
     crate::ramfs::normalize_path(&cwd, arg)
 }
@@ -336,6 +336,7 @@ pub fn handle_key(key: DecodedKey) {
                 && !crate::sortviz::is_active()
                 && !crate::video::is_active()
                 && !crate::seigneurie::is_active()
+                && !crate::gb::is_active()
                 && !crate::explorer::is_active()
                 && !crate::dirstat::is_active()
                 && !crate::player::is_active()
@@ -599,6 +600,8 @@ pub fn exec_remote(line: &str) -> String {
             | "raycast"
             | "sand"
             | "seigneurie"
+            | "gb"
+            | "gameboy"
             | "piano"
             | "edit"
             | "sheet"
@@ -1091,7 +1094,7 @@ fn execute_single(line: &str) {
         if matches!(
             first,
             "wm" | "snake" | "breakout" | "paint" | "mandel" | "fire" | "matrix"
-                | "raycast" | "sand" | "seigneurie" | "piano" | "edit" | "sheet" | "excel"
+                | "raycast" | "sand" | "seigneurie" | "gb" | "gameboy" | "piano" | "edit" | "sheet" | "excel"
                 | "hex" | "hexdump" | "htop" | "top" | "sort" | "sortviz" | "video" | "playvid" | "view" | "raster"
                 | "graph" | "browse" | "web" | "gfx" | "clear" | "reboot" | "panic"
         ) {
@@ -1239,6 +1242,7 @@ fn execute_single(line: &str) {
                         ("raycast", "3D Wolfenstein raycaster (Q16.16 fixed-point)"),
                         ("sand", "HD Falling Sand physics sandbox"),
                         ("seigneurie", "La Seigneurie — Nouvelle-France (1665) sim"),
+                        ("gb / gameboy", "ArnsGB — Pure-Rust Game Boy (DMG) emulator (.gb/.sav)"),
                         ("piano", "HD oscilloscope + 16-bit stereo synth piano"),
                     ],
                 ),
@@ -1277,7 +1281,7 @@ fn execute_single(line: &str) {
                         ],
                         alloc::vec![
                             String::from("games"),
-                            String::from("snake breakout raycast sand seigneurie piano"),
+                            String::from("snake breakout raycast sand seigneurie gb piano"),
                         ],
                     ];
                     print_table(&["Category", "Commands"], &rows);
@@ -3939,6 +3943,9 @@ fn execute_single(line: &str) {
         }
         "seigneurie" => {
             crate::seigneurie::start();
+        }
+        "gb" | "gameboy" => {
+            crate::gb::start(arg);
         }
         "sheet" | "excel" => {
             let (in_fat, cwd) = cwd_is_fat32();

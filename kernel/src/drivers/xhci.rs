@@ -911,6 +911,9 @@ fn hid_usage_to_ps2(usage: u8) -> Option<(bool, u8)> {
         0x4C => (true, 0x53),  // Delete
         0x4D => (true, 0x4F),  // End
         0x4E => (true, 0x51),  // PageDown
+        0x7F => (true, 0x20),  // Keyboard Mute (E0 20)
+        0x80 => (true, 0x30),  // Keyboard Volume Up (E0 30)
+        0x81 => (true, 0x2E),  // Keyboard Volume Down (E0 2E)
         0x4F => (true, 0x4D),  // Right
         0x50 => (true, 0x4B),  // Left
         0x51 => (true, 0x50),  // Down

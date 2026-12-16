@@ -259,18 +259,66 @@ pub fn backend_name() -> &'static str {
     AC97.lock().as_ref().map(|a| a.name()).unwrap_or("None")
 }
 
+static MUTED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+static SAVED_VOL: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(80);
+
 pub fn volume() -> u8 {
     AC97.lock().as_ref().map(|a| a.volume_pct()).unwrap_or(0)
 }
 
+pub fn is_muted() -> bool {
+    MUTED.load(core::sync::atomic::Ordering::Relaxed)
+}
+
 pub fn set_volume(pct: u8) -> bool {
+    let clamped = pct.min(100);
+    if clamped > 0 {
+        MUTED.store(false, core::sync::atomic::Ordering::Relaxed);
+        SAVED_VOL.store(clamped, core::sync::atomic::Ordering::Relaxed);
+    }
     let mut guard = AC97.lock();
     if let Some(a) = guard.as_mut() {
-        a.apply_volume(pct);
+        a.apply_volume(clamped);
         true
     } else {
         false
     }
+}
+
+/// Toggle global master mute (saves & restores previous volume). Returns `(now_muted, current_vol)`.
+pub fn toggle_mute() -> (bool, u8) {
+    if is_muted() {
+        let restore = SAVED_VOL.load(core::sync::atomic::Ordering::Relaxed).max(20);
+        MUTED.store(false, core::sync::atomic::Ordering::Relaxed);
+        set_volume(restore);
+        (false, restore)
+    } else {
+        let cur = volume();
+        if cur > 0 {
+            SAVED_VOL.store(cur, core::sync::atomic::Ordering::Relaxed);
+        }
+        MUTED.store(true, core::sync::atomic::Ordering::Relaxed);
+        let mut guard = AC97.lock();
+        if let Some(a) = guard.as_mut() {
+            a.apply_volume(0);
+        }
+        (true, 0)
+    }
+}
+
+/// Step global master volume by `delta` (-100..=100), automatically unmuting if muted.
+pub fn adjust_volume(delta: i8) -> u8 {
+    let base = if is_muted() {
+        SAVED_VOL.load(core::sync::atomic::Ordering::Relaxed)
+    } else {
+        volume()
+    };
+    let next = (base as i16 + delta as i16).clamp(0, 100) as u8;
+    set_volume(next);
+    if next == 0 {
+        MUTED.store(true, core::sync::atomic::Ordering::Relaxed);
+    }
+    next
 }
 
 /// Stream 16-bit signed stereo 48 kHz PCM samples to AC'97 DMA.
@@ -670,6 +718,9 @@ enum BgTrack {
         voices: [SynthVoice; MAX_SYNTH_VOICES],
         waveform: u8, // 0 = Piano (warm harmonics), 1 = Sine, 2 = Saw
     },
+    LiveStream {
+        queue: alloc::collections::VecDeque<i16>,
+    },
 }
 
 struct BgPlayer {
@@ -711,7 +762,7 @@ pub fn playback_progress() -> Option<(usize, usize, bool)> {
     match &p.track {
         BgTrack::Pcm { samples, offset } => Some((*offset, samples.len().max(1), true)),
         BgTrack::Mp3 { data, pos, .. } => Some((*pos, data.len().max(1), false)),
-        BgTrack::Synth { .. } => None,
+        BgTrack::Synth { .. } | BgTrack::LiveStream { .. } => None,
     }
 }
 
@@ -731,7 +782,7 @@ pub fn seek_ratio(num: usize, den: usize) {
             *pos = target.min(data.len());
             pending.clear();
         }
-        BgTrack::Synth { .. } => {}
+        BgTrack::Synth { .. } | BgTrack::LiveStream { .. } => {}
     }
 }
 
@@ -1316,6 +1367,48 @@ fn start_mp3_bg_opts(name: &str, data: Vec<u8>, quiet: bool) -> Result<(), &'sta
 
 /// Start a continuous real-time 16-bit stereo synth note (used by `piano`).
 /// Start or update an 8-voice polyphonic real-time 16-bit synth stream (zero click on press/release!).
+/// Start a low-latency 48 kHz stereo PCM live stream (used by emulators like ArnsGB).
+pub fn start_live_stream(name: &str) {
+    if !is_present() {
+        return;
+    }
+    stop();
+    if let Some(ac97) = AC97.lock().as_mut() {
+        ac97.reset_pcm_out();
+    }
+    *BG_PLAYER.lock() = Some(BgPlayer {
+        name: String::from(name),
+        track: BgTrack::LiveStream {
+            queue: alloc::collections::VecDeque::with_capacity(16384),
+        },
+        next_idx: 0,
+        started: false,
+    });
+}
+
+/// Push interleaved 16-bit 48 kHz stereo samples into an active live stream.
+pub fn push_live_pcm_48k(pcm: &[i16]) {
+    if pcm.is_empty() || BG_PAUSED.load(core::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    let mut guard = BG_PLAYER.lock();
+    if let Some(BgPlayer {
+        track: BgTrack::LiveStream { queue },
+        ..
+    }) = guard.as_mut()
+    {
+        // Cap backlog to ~250ms so fast-forward never builds huge audio lag
+        const MAX_BACKLOG: usize = 24_000;
+        if queue.len() + pcm.len() > MAX_BACKLOG {
+            let drop_n = (queue.len() + pcm.len()).saturating_sub(MAX_BACKLOG);
+            for _ in 0..drop_n.min(queue.len()) {
+                queue.pop_front();
+            }
+        }
+        queue.extend(pcm.iter().copied());
+    }
+}
+
 pub fn set_synth_voices(freqs: &[u32], waveform: u8) {
     if !is_present() {
         return;
@@ -1516,6 +1609,27 @@ pub fn poll() {
                 ac97.commit_buffer(player.next_idx);
                 pending.drain(..count);
                 player.next_idx = (player.next_idx + 1) % BDL_ENTRIES;
+            }
+            BgTrack::LiveStream { queue } => {
+                if queue.len() < BUF_SAMPLES {
+                    if !player.started && player.next_idx >= 3 {
+                        ac97.start_dma();
+                        player.started = true;
+                    }
+                    break;
+                }
+                let dst = ac97.buf_slice_mut(player.next_idx);
+                for s in dst.iter_mut() {
+                    *s = queue.pop_front().unwrap_or(0);
+                }
+                tap_vis_from_stereo(dst);
+                ac97.commit_buffer(player.next_idx);
+                player.next_idx = (player.next_idx + 1) % BDL_ENTRIES;
+                if !player.started && player.next_idx >= 3 {
+                    ac97.start_dma();
+                    player.started = true;
+                    break;
+                }
             }
             BgTrack::Synth { voices, waveform } => {
                 // Keep only 3 buffers (~64ms) ahead for snappy real-time piano latency

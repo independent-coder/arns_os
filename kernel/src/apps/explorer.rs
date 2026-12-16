@@ -789,6 +789,17 @@ fn open_selected() {
                 RETURN_TO_EXPLORER.store(false, Ordering::Relaxed);
                 resume();
             }
+        } else if lower.ends_with(".gb") || lower.ends_with(".gbc") {
+            let gb_path = match fs {
+                FsKind::ArnsFs => full_arns.clone(),
+                FsKind::Fat32 => format!("/fat/{}", crate::shell::resolve_fat_path(&dir, &name)),
+                FsKind::Ntfs => format!("/ntfs/{}", crate::shell::resolve_fat_path(&dir, &name)),
+            };
+            crate::gb::start(&gb_path);
+            if !crate::gb::is_active() {
+                RETURN_TO_EXPLORER.store(false, Ordering::Relaxed);
+                resume();
+            }
         } else if is_text_ext(&lower) {
             crate::editor::start(&full_arns);
             if !crate::editor::is_active() {

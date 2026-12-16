@@ -97,6 +97,10 @@ name = "arns_css"
 version = "1.5.0"
 
 [[package]]
+name = "arns_gb"
+version = "1.5.0"
+
+[[package]]
 name = "arns_media"
 version = "1.5.0"
 dependencies = [
@@ -121,6 +125,7 @@ dependencies = [
  "arns_ai",
  "arns_codecs",
  "arns_css",
+ "arns_gb",
  "arns_media",
  "arns_net",
  "arns_render",

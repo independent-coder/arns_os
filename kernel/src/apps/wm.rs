@@ -1319,7 +1319,8 @@ pub fn update() {
                         || crate::blackhole::is_active()
                         || crate::mandelbulb::is_active()
                         || crate::fluid::is_active()
-                        || crate::pathtrace::is_active();
+                        || crate::pathtrace::is_active()
+                        || crate::gb::is_active();
 
                     {
                         let mut s = STATE.lock();

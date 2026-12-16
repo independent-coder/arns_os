@@ -12,6 +12,7 @@ pub mod explorer;
 pub mod fire;
 pub mod fluid;
 pub mod fonted;
+pub mod gb;
 pub mod gfx_demo;
 pub mod grapher;
 pub mod hex;

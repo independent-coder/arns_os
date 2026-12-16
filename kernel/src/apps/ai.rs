@@ -38,7 +38,10 @@ fn load_model_bytes(path: &str) -> Result<Vec<u8>, String> {
         let full = crate::shell::resolve_fat_path(&fcwd, path);
         return crate::fat32::read_file(&full).map_err(|e| format!("FAT32 read error ({}): {}", full, e));
     }
-    ramfs::read(path).ok_or_else(|| format!("File not found: '{}'", path))
+    let resolved = crate::shell::resolve_arns_path(path);
+    ramfs::read(&resolved)
+        .or_else(|| ramfs::read(path))
+        .ok_or_else(|| format!("File not found: '{}'", path))
 }
 
 pub fn run(arg: &str) {

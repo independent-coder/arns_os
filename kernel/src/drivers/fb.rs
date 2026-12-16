@@ -1143,3 +1143,35 @@ pub fn flash_screenshot_badge(msg: &str) {
         f.draw_str_8x8(bx + 10, by + 8, msg, 220, 255, 225, 1);
     });
 }
+
+/// Flash a sleek Tokyo Night multimedia / volume OSD pill at the top-center of the screen.
+pub fn flash_media_osd(label: &str, vol_pct: Option<u8>, muted: bool) {
+    with_fb(|f| {
+        let fw = f.width();
+        let bw = 236usize.min(fw.saturating_sub(16));
+        let bh = if vol_pct.is_some() { 38usize } else { 26usize };
+        let bx = (fw.saturating_sub(bw)) / 2;
+        let by = 10usize;
+        let border = if muted {
+            (247, 118, 142)
+        } else {
+            (122, 162, 247)
+        };
+        f.fill_rect(bx, by, bw, bh, 18, 22, 36);
+        f.draw_rect_outline(bx, by, bw, bh, border.0, border.1, border.2);
+        let text_col = if muted { (255, 190, 200) } else { (224, 232, 252) };
+        let tx = bx + (bw.saturating_sub(label.len() * 8)) / 2;
+        f.draw_str_8x8(tx, by + 8, label, text_col.0, text_col.1, text_col.2, 1);
+        if let Some(pct) = vol_pct {
+            let bar_x = bx + 14;
+            let bar_y = by + 23;
+            let bar_w = bw.saturating_sub(28);
+            f.fill_rect(bar_x, bar_y, bar_w, 7, 30, 36, 56);
+            let fill = ((pct.min(100) as usize) * bar_w) / 100;
+            if fill > 0 {
+                let fc = if muted { (247, 118, 142) } else { (125, 207, 255) };
+                f.fill_rect(bar_x, bar_y, fill, 7, fc.0, fc.1, fc.2);
+            }
+        }
+    });
+}

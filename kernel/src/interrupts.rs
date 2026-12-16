@@ -855,6 +855,48 @@ pub fn read_line_blocking() -> String {
     }
 }
 
+fn handle_global_media_action(action: u8) {
+    match action {
+        1 => {
+            // Volume Down (-5%)
+            let v = crate::ac97::adjust_volume(-5);
+            let msg = alloc::format!("VOLUME  {}%", v);
+            crate::fb::flash_media_osd(&msg, Some(v), v == 0);
+        }
+        2 => {
+            // Volume Up (+5%)
+            let v = crate::ac97::adjust_volume(5);
+            let msg = alloc::format!("VOLUME  {}%", v);
+            crate::fb::flash_media_osd(&msg, Some(v), false);
+        }
+        3 => {
+            // Mute Toggle
+            let (muted, v) = crate::ac97::toggle_mute();
+            if muted {
+                crate::fb::flash_media_osd("AUDIO  MUTED", Some(0), true);
+            } else {
+                let msg = alloc::format!("VOLUME  {}%", v);
+                crate::fb::flash_media_osd(&msg, Some(v), false);
+            }
+        }
+        4 => {
+            // Play / Pause Toggle
+            let paused = crate::ac97::toggle_pause();
+            if paused {
+                crate::fb::flash_media_osd("MEDIA  PAUSED", None, false);
+            } else {
+                crate::fb::flash_media_osd("MEDIA  PLAYING", None, false);
+            }
+        }
+        5 => {
+            // Media Stop
+            crate::ac97::stop();
+            crate::fb::flash_media_osd("MEDIA  STOPPED", None, true);
+        }
+        _ => {}
+    }
+}
+
 pub fn process_keyboard_events() {
     static KEYBOARD: Lazy<Mutex<Keyboard<layouts::Us104Key, ScancodeSet1>>> = Lazy::new(|| {
         Mutex::new(Keyboard::new(
@@ -863,10 +905,50 @@ pub fn process_keyboard_events() {
             HandleControl::Ignore,
         ))
     });
+    static E0_PREFIX: AtomicBool = AtomicBool::new(false);
 
     while let Some(scancode) = pop_scancode() {
+        // Intercept PS/2 Set 1 extended multimedia scancodes (0xE0 + code) globally!
+        if E0_PREFIX.swap(false, Ordering::Relaxed) {
+            let media_act = match scancode {
+                0x2E => 1, // Volume Down
+                0x30 => 2, // Volume Up
+                0x20 => 3, // Mute
+                0x22 => 4, // Play / Pause
+                0x24 => 5, // Stop
+                _ => 0,
+            };
+            if media_act != 0 {
+                // Consume the extended code so pc-keyboard doesn't see a dangling E0
+                let _ = KEYBOARD.lock().add_byte(scancode);
+                handle_global_media_action(media_act);
+                continue;
+            }
+            if matches!(scancode, 0xAE | 0xB0 | 0xA0 | 0xA2 | 0xA4) {
+                let _ = KEYBOARD.lock().add_byte(scancode);
+                continue;
+            }
+        } else if scancode == 0xE0 {
+            E0_PREFIX.store(true, Ordering::Relaxed);
+        }
+
         let mut keyboard = KEYBOARD.lock();
         if let Ok(Some(key_event)) = keyboard.add_byte(scancode) {
+            // Global Ctrl+F7/F8/F9/F10 multimedia fallback hotkeys (works in QEMU & any keyboard!)
+            if key_event.state == pc_keyboard::KeyState::Down && ctrl_held() {
+                let fallback_act = match key_event.code {
+                    KeyCode::F7 => 1,  // Vol -5%
+                    KeyCode::F8 => 2,  // Vol +5%
+                    KeyCode::F9 => 3,  // Mute toggle
+                    KeyCode::F10 => 4, // Play / Pause toggle
+                    _ => 0,
+                };
+                if fallback_act != 0 {
+                    drop(keyboard);
+                    handle_global_media_action(fallback_act);
+                    continue;
+                }
+            }
             if crate::piano::is_active() {
                 update_modifiers(&key_event);
                 drop(keyboard);
@@ -875,6 +957,33 @@ pub fn process_keyboard_events() {
                 update_modifiers(&key_event);
                 drop(keyboard);
                 crate::raycast::handle_event(key_event);
+            } else if crate::gb::is_active() {
+                update_modifiers(&key_event);
+                drop(keyboard);
+                if key_event.state == pc_keyboard::KeyState::Down && key_event.code == KeyCode::F11 {
+                    crate::perf_hud::toggle();
+                } else if key_event.state == pc_keyboard::KeyState::Down
+                    && matches!(key_event.code, KeyCode::F12 | KeyCode::PrintScreen)
+                {
+                    let fmt = if shift_held() {
+                        crate::fb::ScreenshotFormat::Jpeg
+                    } else {
+                        crate::fb::screenshot_default_format()
+                    };
+                    if let Ok((path, w, h, sz)) = crate::fb::capture_screenshot(fmt, None) {
+                        crate::sound::play_tone(1400, 35);
+                        let badge = alloc::format!(
+                            "SS saved: {} ({}x{}, {})",
+                            path,
+                            w,
+                            h,
+                            crate::shell::fmt_size(sz as u64)
+                        );
+                        crate::fb::flash_screenshot_badge(&badge);
+                    }
+                } else {
+                    crate::gb::handle_event(key_event);
+                }
             } else if let Some(key) = decode_key_with_locale(&mut keyboard, key_event) {
                 drop(keyboard);
                 if matches!(key, DecodedKey::RawKey(KeyCode::F11)) {
