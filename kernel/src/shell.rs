@@ -10,7 +10,7 @@ use crate::vga_buffer::{self, Color};
 use crate::{print, println};
 
 const PROMPT_LEN: usize = 6;    // "arns> "
-const BUFFER_SIZE: usize = 1024; // Supports long URLs, JWT keys & shell pipelines
+const BUFFER_SIZE: usize = 2048; // Supports long signed HLS/CDN URLs, JWT keys & shell pipelines
 
 /// Format a byte count automatically into human-readable units (`B`, `KiB`, `MiB`, `GiB`).
 pub fn fmt_size(bytes: u64) -> String {

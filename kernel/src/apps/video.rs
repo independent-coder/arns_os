@@ -22,12 +22,20 @@ struct SendH264Decoder(rusty_h264::Decoder);
 unsafe impl Send for SendH264Decoder {}
 
 
+struct HlsLiveState {
+    media_url: String,
+    seen_segments: Vec<String>,
+    is_vod: bool,
+    last_poll_tick: u64,
+}
+
 struct VideoState {
     filename: String,
     container: &'static str,
     codec: VideoCodec,
     raw: Vec<u8>,
     stream_src: Option<StreamBackend>,
+    hls: Option<HlsLiveState>,
     stream_file_len: usize,
     stream_cache_off: usize,
     stream_cache: Vec<u8>,
@@ -753,6 +761,127 @@ fn draw_loading_overlay(filename: &str, stage: &str, pct: usize, detail: &str) {
     });
 }
 
+fn open_hls_live(
+    url: &str,
+    from_gui: bool,
+) -> Result<(Vec<u8>, crate::codecs::mp4::ParsedVideo, HlsLiveState), String> {
+    if !from_gui {
+        crate::println!("ArnsVideo: Fetching HLS playlist '{}'...", url);
+    }
+    let body = crate::http::fetch_body(url).ok_or_else(|| String::from("Failed to fetch HLS playlist"))?;
+    let text = String::from_utf8_lossy(&body).into_owned();
+    let kind = arns_media::hls::parse_m3u8(url, &text).map_err(|e| String::from(e))?;
+
+    let (media_url, segments, is_vod) = match kind {
+        arns_media::hls::M3u8Kind::Master(variants) => {
+            let best = arns_media::hls::pick_best_variant(&variants)
+                .ok_or_else(|| String::from("No usable HLS stream variant"))?;
+            if !from_gui {
+                crate::println!("ArnsVideo: Selected HLS variant '{}' ({} variants)", best, variants.len());
+            }
+            let mb = crate::http::fetch_body(&best)
+                .ok_or_else(|| String::from("Failed to fetch HLS media playlist"))?;
+            let mt = String::from_utf8_lossy(&mb).into_owned();
+            match arns_media::hls::parse_m3u8(&best, &mt).map_err(|e| String::from(e))? {
+                arns_media::hls::M3u8Kind::Media { segments, is_vod, .. } => (best, segments, is_vod),
+                _ => return Err(String::from("Nested master HLS playlist not supported")),
+            }
+        }
+        arns_media::hls::M3u8Kind::Media { segments, is_vod, .. } => (url.to_string(), segments, is_vod),
+    };
+
+    let mut raw = Vec::new();
+    let mut frames = Vec::new();
+    let mut keyframes = Vec::new();
+    let mut seen = Vec::new();
+
+    let start_idx = if is_vod { 0 } else { segments.len().saturating_sub(2) };
+    let end_idx = (start_idx + 2).min(segments.len());
+
+    for seg_url in &segments[start_idx..end_idx] {
+        if !from_gui {
+            crate::println!("ArnsVideo: Buffering HLS segment...");
+        }
+        if let Some(ts_bytes) = crate::http::fetch_body(seg_url) {
+            let n = arns_media::hls::demux_mpeg_ts_append(&ts_bytes, &mut raw, &mut frames, &mut keyframes);
+            if !from_gui {
+                crate::println!("ArnsVideo: Demuxed {} H.264 frames ({} KiB)", n, ts_bytes.len() / 1024);
+            }
+        }
+        seen.push(seg_url.clone());
+    }
+
+    if frames.is_empty() {
+        return Err(String::from("No H.264 video frames found in HLS MPEG-TS segments"));
+    }
+
+    let parsed = arns_media::hls::build_hls_parsed_video(frames, keyframes);
+    let hls_state = HlsLiveState {
+        media_url,
+        seen_segments: seen,
+        is_vod,
+        last_poll_tick: interrupts::ticks(),
+    };
+    Ok((raw, parsed, hls_state))
+}
+
+fn poll_hls_next_segment(st: &mut VideoState) -> bool {
+    let now = interrupts::ticks();
+    let Some(ref mut hls) = st.hls else { return false; };
+    if now.saturating_sub(hls.last_poll_tick) < interrupts::TIMER_HZ {
+        return false;
+    }
+    hls.last_poll_tick = now;
+
+    let media_url = hls.media_url.clone();
+    let Some(body) = crate::http::fetch_body(&media_url) else {
+        return false;
+    };
+    let text = String::from_utf8_lossy(&body).into_owned();
+    let Ok(arns_media::hls::M3u8Kind::Media { segments, is_vod, .. }) =
+        arns_media::hls::parse_m3u8(&media_url, &text)
+    else {
+        return false;
+    };
+    hls.is_vod = is_vod;
+
+    let next_seg = segments
+        .iter()
+        .find(|s| !hls.seen_segments.iter().any(|old| old == *s))
+        .cloned();
+    let Some(seg_url) = next_seg else {
+        return false;
+    };
+    hls.seen_segments.push(seg_url.clone());
+    if hls.seen_segments.len() > 32 {
+        hls.seen_segments.remove(0);
+    }
+
+    let Some(ts_bytes) = crate::http::fetch_body(&seg_url) else {
+        return false;
+    };
+
+    if st.raw.len() > 24 * 1024 * 1024 && st.cur_frame + 4 >= st.frames.len() {
+        st.raw.clear();
+        st.frames.clear();
+        st.h264_keyframes.clear();
+        st.cur_frame = 0;
+        st.play_start_frame = 0;
+        st.play_start_tick = interrupts::ticks();
+        st.h264_decode_idx = 0;
+        st.h264_primed = false;
+        st.h264_reorder.clear();
+    }
+
+    let added = arns_media::hls::demux_mpeg_ts_append(
+        &ts_bytes,
+        &mut st.raw,
+        &mut st.frames,
+        &mut st.h264_keyframes,
+    );
+    added > 0
+}
+
 fn start_internal(display_name: &str, fat_path: Option<&str>, ntfs_path: Option<&str>, from_gui: bool) {
     // Always release any previous video & audio buffers BEFORE allocating a new one!
     ac97::stop();
@@ -774,7 +903,30 @@ fn start_internal(display_name: &str, fat_path: Option<&str>, ntfs_path: Option<
 
     // Fast zero-RAM Streaming path: HTTP/HTTPS Range stream OR large ArnsFS MP4 (> 32 MiB)!
     let is_http = display_name.starts_with("http://") || display_name.starts_with("https://");
-    let (raw, parsed, stream_src, stream_file_len) = if is_http {
+    let mut hls_live_state: Option<HlsLiveState> = None;
+    let (raw, parsed, stream_src, stream_file_len) = if is_http && display_name.to_ascii_lowercase().contains(".m3u8") {
+        if from_gui {
+            draw_loading_overlay(
+                display_name,
+                "[1/3] Connecting to HLS (.m3u8) live stream...",
+                35,
+                "Fetching playlist and initial MPEG-TS segments...",
+            );
+        }
+        match open_hls_live(display_name, from_gui) {
+            Ok((r, p, hs)) => {
+                let flen = r.len();
+                hls_live_state = Some(hs);
+                (r, p, None, flen)
+            }
+            Err(e) => {
+                if !from_gui {
+                    crate::println!("ArnsVideo HLS error: {}", e);
+                }
+                return;
+            }
+        }
+    } else if is_http {
         if from_gui {
             draw_loading_overlay(
                 display_name,
@@ -960,6 +1112,7 @@ fn start_internal(display_name: &str, fat_path: Option<&str>, ntfs_path: Option<
         codec: parsed.codec,
         raw,
         stream_src,
+        hls: hls_live_state,
         stream_file_len,
         stream_cache_off: 0,
         stream_cache: Vec::new(),
@@ -1171,7 +1324,14 @@ pub fn update() {
                 + ((elapsed_ticks * st.fps_num) / (interrupts::TIMER_HZ * st.fps_den)) as usize;
 
             if target >= st.frames.len() {
-                if st.looping {
+                if st.hls.is_some() {
+                    if poll_hls_next_segment(st) {
+                        st.play_start_frame = st.cur_frame;
+                        st.play_start_tick = interrupts::ticks();
+                    } else {
+                        st.cur_frame = st.frames.len().saturating_sub(1);
+                    }
+                } else if st.looping {
                     st.cur_frame = 0;
                     st.play_start_frame = 0;
                     st.play_start_tick = now;
