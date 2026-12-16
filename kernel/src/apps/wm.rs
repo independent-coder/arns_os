@@ -8,12 +8,29 @@ use spin::Mutex;
 use crate::fb::{self, Framebuffer};
 use crate::{allocator, interrupts, mouse, net, ramfs, rtc};
 
-const TOPBAR_H: usize = 24;
-const DOCK_H: usize = 32;
-const TITLE_H: usize = 22;
+const TOPBAR_H: usize = 26;
+const DOCK_H: usize = 36;
+const TITLE_H: usize = 24;
 const NUM_WINS: usize = 6;
-const CURSOR_W: usize = 13;
-const CURSOR_H: usize = 13;
+const CURSOR_W: usize = 14;
+const CURSOR_H: usize = 16;
+
+const LAUNCHER_APPS: [(&str, &str); 14] = [
+    ("PathTrace 3D", "pathtrace"),
+    ("BlackHole", "blackhole"),
+    ("Mandelbulb", "mandelbulb"),
+    ("Fluid Sim", "fluid"),
+    ("ArnsExplorer", "explorer"),
+    ("ArnsDirStat", "dirstat"),
+    ("ArnsPlayer", "player"),
+    ("ArnsWeb 2.0", "browse"),
+    ("ArnsTop htop", "htop"),
+    ("ArnsPaint HD", "paint"),
+    ("ArnsSheet", "sheet"),
+    ("ArnsFont", "fonted"),
+    ("Seigneurie", "seigneurie"),
+    ("Exit Shell", "shell"),
+];
 
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 static RETURN_TO_WM: AtomicBool = AtomicBool::new(false);
@@ -61,6 +78,7 @@ enum PendingLaunch {
     EditFile(String),
     ViewFile(String),
     RunScript(String),
+    ShellCmd(String),
 }
 
 struct WmState {
@@ -74,6 +92,7 @@ struct WmState {
     prev_my: i32,
     last_sec: u64,
     dirty: bool,
+    wallpaper: u8,
     pending_launch: Option<PendingLaunch>,
     frame: u32,
     // Files explorer state
@@ -110,72 +129,72 @@ impl WmState {
         self.windows = [
             Window {
                 kind: WinKind::Launcher,
-                title: "Apps & Games",
+                title: "Apps & Studio",
                 dock_label: "1:Apps",
-                x: 20,
-                y: 38,
-                w: 205,
-                h: 342,
-                min_w: 190,
-                min_h: 260,
+                x: 18,
+                y: 40,
+                w: 292,
+                h: 266,
+                min_w: 260,
+                min_h: 220,
                 open: true,
                 minimized: false,
                 maximized: false,
-                saved_rect: (20, 38, 205, 342),
+                saved_rect: (18, 40, 292, 266),
             },
             Window {
                 kind: WinKind::Files,
-                title: "ArnsFiles (64 MiB)",
+                title: "ArnsFiles (5 GiB)",
                 dock_label: "2:Files",
-                x: 240,
-                y: 38,
+                x: 326,
+                y: 40,
                 w: 320,
-                h: 270,
+                h: 266,
                 min_w: 260,
                 min_h: 180,
                 open: true,
                 minimized: false,
                 maximized: false,
-                saved_rect: (240, 38, 320, 270),
+                saved_rect: (326, 40, 320, 266),
             },
             Window {
                 kind: WinKind::Preview,
                 title: "Image Preview",
                 dock_label: "3:Photo",
-                x: 576,
-                y: 38,
-                w: 350,
-                h: 295,
+                x: 662,
+                y: 40,
+                w: 340,
+                h: 280,
                 min_w: 220,
                 min_h: 180,
                 open: true,
                 minimized: false,
                 maximized: false,
-                saved_rect: (576, 38, 350, 295),
+                saved_rect: (662, 40, 340, 280),
             },
             Window {
                 kind: WinKind::Terminal,
                 title: "Desktop Terminal",
                 dock_label: "4:Term",
-                x: 240,
-                y: 324,
-                w: 500,
+                x: 18,
+                y: 322,
+                w: 520,
                 h: 240,
                 min_w: 300,
                 min_h: 140,
                 open: true,
                 minimized: false,
                 maximized: false,
-                saved_rect: (240, 324, 500, 240),
+                saved_rect: (18, 322, 520, 240),
             },
             Window {
                 kind: WinKind::SysMon,
-                title: "System & Network",
-                dock_label: "5:SysNet",
-                x: 756,
-                y: 348,
-                w: 330,
-                h: 215,
+                title: "System & SMP",
+                dock_label: "5:SysSMP",
+                x: 554,
+                y: 336,
+                w: 360,
+                h: 230,
                 min_w: 280,
                 min_h: 190,
                 open: true,
@@ -306,11 +325,12 @@ impl WmState {
 
     fn push_term(&mut self, line: String) {
         self.term_lines.push(line);
-        if self.term_lines.len() > 64 {
+        while self.term_lines.len() > 160 {
             self.term_lines.remove(0);
         }
     }
 
+    #[allow(dead_code)]
     fn exec_term_cmd(&mut self, raw_cmd: &str) {
         let line = raw_cmd.trim();
         self.push_term(format!("arns> {}", line));
@@ -390,9 +410,20 @@ impl WmState {
             "date" | "time" => {
                 let dt = rtc::read_datetime();
                 self.push_term(format!(
-                    "{:04}-{:02}-{:02} {:02}:{:02}:{:02} UTC",
-                    dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second
+                    "{:04}-{:02}-{:02} {:02}:{:02}:{:02} {} ({})",
+                    dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second,
+                    rtc::tz_label(), rtc::tz_offset_str()
                 ));
+            }
+            "tz" | "timezone" => {
+                if arg.is_empty() {
+                    self.push_term(format!("Timezone: {} ({})", rtc::tz_label(), rtc::tz_offset_str()));
+                } else {
+                    match rtc::set_timezone(arg, true) {
+                        Ok((lbl, _)) => self.push_term(format!("Timezone set: {} ({})", lbl, rtc::tz_offset_str())),
+                        Err(e) => self.push_term(format!("tz: {}", e)),
+                    }
+                }
             }
             "uptime" => {
                 let t = interrupts::ticks();
@@ -491,7 +522,29 @@ impl WmState {
         self.prev_left = left;
 
         if !left {
-            self.dragging = None;
+            if let Some((idx, _, _)) = self.dragging.take() {
+                // Edge window snapping on drag release!
+                let desk_h = (fb_h - TOPBAR_H as i32 - DOCK_H as i32).max(160);
+                if my <= TOPBAR_H as i32 + 4 {
+                    self.toggle_maximize(idx, fb_w, fb_h);
+                } else if mx < 16 {
+                    let w = &mut self.windows[idx];
+                    w.maximized = false;
+                    w.x = 0;
+                    w.y = TOPBAR_H as i32;
+                    w.w = (fb_w / 2).max(w.min_w);
+                    w.h = desk_h;
+                } else if mx > fb_w - 16 {
+                    let w = &mut self.windows[idx];
+                    w.maximized = false;
+                    let half = (fb_w / 2).max(w.min_w);
+                    w.x = fb_w - half;
+                    w.y = TOPBAR_H as i32;
+                    w.w = half;
+                    w.h = desk_h;
+                }
+                self.dirty = true;
+            }
             self.resizing = None;
             return;
         }
@@ -520,6 +573,15 @@ impl WmState {
         }
 
         if !just_pressed {
+            return;
+        }
+
+        // 0. Top bar [WP] wallpaper cycle button
+        if my < TOPBAR_H as i32 {
+            if mx >= 104 && mx < 146 {
+                self.wallpaper = (self.wallpaper + 1) % 3;
+                self.dirty = true;
+            }
             return;
         }
 
@@ -590,24 +652,14 @@ impl WmState {
 
                 match win.kind {
                     WinKind::Launcher => {
-                        let apps: [(&str, &str); 11] = [
-                            ("ArnsWeb Browser", "browse"),
-                            ("ArnsPaint HD", "paint"),
-                            ("Mandelbrot 256b", "mandel"),
-                            ("Breakout HD", "breakout"),
-                            ("Falling Sand", "sand"),
-                            ("3D Raycaster", "raycast"),
-                            ("DOOM Fire", "fire"),
-                            ("Matrix Rain", "matrix"),
-                            ("Snake Game", "snake"),
-                            ("Raster GDI", "raster"),
-                            ("Exit to Shell", "shell"),
-                        ];
+                        let col_w = ((win.w - 28) / 2).max(90);
                         let ry = rel_y - 8;
-                        if rel_x >= 12 && rel_x < win.w - 12 && ry >= 0 {
-                            let slot = (ry / 27) as usize;
-                            if slot < apps.len() && (ry % 27) < 22 {
-                                self.pending_launch = Some(PendingLaunch::App(apps[slot].1));
+                        if rel_x >= 10 && ry >= 0 {
+                            let col = if rel_x >= 10 + col_w + 8 { 1usize } else { 0usize };
+                            let row = (ry / 28) as usize;
+                            let slot = row * 2 + col;
+                            if slot < LAUNCHER_APPS.len() && (ry % 28) < 23 {
+                                self.pending_launch = Some(PendingLaunch::App(LAUNCHER_APPS[slot].1));
                             }
                         }
                     }
@@ -680,49 +732,38 @@ impl WmState {
     }
 
     fn render(&self, f: &mut Framebuffer, fb_w: usize, fb_h: usize, mx: i32, my: i32) {
-        // Desktop background with subtle vertical gradient
-        for y in TOPBAR_H..fb_h.saturating_sub(DOCK_H) {
-            let t = (y - TOPBAR_H) * 20 / fb_h.max(1);
-            f.fill_rect(0, y, fb_w, 1, (12 + t / 2) as u8, (18 + t) as u8, (32 + t * 2) as u8);
-        }
+        let theme = &crate::ui::TOKYO_NIGHT;
 
-        // Subtle cyber grid dots
-        for gy in (TOPBAR_H + 24..fb_h.saturating_sub(DOCK_H)).step_by(32) {
-            for gx in (24..fb_w).step_by(32) {
-                f.put_pixel(gx, gy, 38, 56, 86);
-            }
-        }
+        // 1. Modern HD Gradient Wallpaper + Cyber Dot Grid (via arns_ui::window)
+        crate::ui::draw_desktop_wallpaper(f, TOPBAR_H, DOCK_H, self.wallpaper);
 
-        // Top status bar
-        f.fill_rect(0, 0, fb_w, TOPBAR_H, 18, 25, 42);
-        f.fill_rect(0, TOPBAR_H - 1, fb_w, 1, 56, 189, 248);
-        f.draw_str_8x8(10, 8, "ArnsWM 2.0", 85, 255, 255, 1);
-
+        // 2. Top Status Bar (via arns_ui)
         let (_, net_up, _, ip, _, _) = net::summary();
         let net_badge = if net_up {
-            format!("| NET: {}.{}.{}.{} | DSK: {}", ip[0], ip[1], ip[2], ip[3], ramfs::backend_name())
+            format!("NET:{}.{}.{}.{}", ip[0], ip[1], ip[2], ip[3])
         } else {
-            format!("| NET: DOWN | DSK: {}", ramfs::backend_name())
+            String::from("NET:OFF")
         };
-        f.draw_str_8x8(100, 8, &net_badge, 150, 185, 220, 1);
-
         let dt = rtc::read_datetime();
         let (used, _, total) = allocator::stats();
-        let (d_used, d_total, _) = ramfs::disk_usage();
+        let n_cpus = crate::smp::online_cpus();
         let right_info = format!(
-            "RAM: {}/{}M | FS: {}/{}K | {:02}:{:02}:{:02} UTC",
+            "{} | {}C | RAM {}/{}M | {:02}:{:02}:{:02} {}",
+            net_badge,
+            n_cpus,
             used / (1024 * 1024),
             total / (1024 * 1024),
-            d_used / 1024,
-            d_total / 1024,
             dt.hour,
             dt.minute,
-            dt.second
+            dt.second,
+            rtc::tz_label()
         );
-        let rx = fb_w.saturating_sub(right_info.len() * 8 + 10);
-        f.draw_str_8x8(rx, 8, &right_info, 225, 240, 255, 1);
+        crate::ui::draw_top_bar(f, TOPBAR_H, "ArnsWM 3.0", Some(&right_info), theme);
+        // Clickable [WP] wallpaper cycle pill
+        let wp_btn = crate::ui::Button::new(104, 3, 42, 20);
+        wp_btn.draw(f, "WP", mx >= 104 && mx < 146 && my < TOPBAR_H as i32, theme.header, theme);
 
-        // Draw open windows back-to-front
+        // 3. Draw open windows back-to-front using arns_ui::draw_window_frame
         let focused = self.order[NUM_WINS - 1];
         for &idx in &self.order {
             let win = self.windows[idx];
@@ -733,84 +774,40 @@ impl WmState {
             let y = win.y.max(0) as usize;
             let w = (win.w as usize).min(fb_w.saturating_sub(x));
             let h = (win.h as usize).min(fb_h.saturating_sub(y));
-            if w < 40 || h < 30 {
+            if w < 48 || h < TITLE_H + 10 {
                 continue;
             }
             let is_focus = idx == focused;
 
-            // Drop shadow
-            f.fill_rect(x + 5, y + 5, w, h, 6, 9, 16);
-            // Window body
-            f.fill_rect(x, y, w, h, 22, 30, 46);
-            // Titlebar
-            if is_focus {
-                f.fill_rect(x, y, w, TITLE_H, 26, 92, 148);
-            } else {
-                f.fill_rect(x, y, w, TITLE_H, 36, 46, 66);
-            }
-            // Border
-            let (br, bg, bb) = if is_focus {
-                (85, 220, 255)
-            } else {
-                (64, 80, 108)
-            };
-            f.draw_rect_outline(x, y, w, h, br, bg, bb);
-
-            // Title text & [_] [+] [X] buttons
-            f.draw_str_8x8(x + 8, y + 7, win.title, 255, 255, 255, 1);
-            // Minimize [_]
-            f.fill_rect(x + w - 58, y + 3, 16, 16, 55, 75, 105);
-            f.draw_str_8x8(x + w - 54, y + 7, "_", 235, 245, 255, 1);
-            // Maximize [+]
-            f.fill_rect(x + w - 39, y + 3, 16, 16, 55, 95, 130);
-            f.draw_str_8x8(x + w - 35, y + 7, "+", 235, 245, 255, 1);
-            // Close [X]
-            f.fill_rect(x + w - 20, y + 3, 16, 16, 190, 52, 62);
-            f.draw_str_8x8(x + w - 16, y + 7, "X", 255, 255, 255, 1);
-
-            // Resize grip in bottom-right corner
-            for d in 0..3 {
-                f.put_pixel(x + w - 4 - d * 3, y + h - 4, 130, 160, 200);
-                f.put_pixel(x + w - 4, y + h - 4 - d * 3, 130, 160, 200);
-            }
+            crate::ui::draw_window_frame(f, x, y, w, h, TITLE_H, win.title, is_focus, theme);
 
             let cx = x + 10;
             let cy = y + TITLE_H + 8;
 
             match win.kind {
                 WinKind::Launcher => {
-                    let labels = [
-                        "ArnsWeb Browser",
-                        "ArnsPaint HD",
-                        "Mandelbrot 256b",
-                        "Breakout HD",
-                        "Falling Sand",
-                        "3D Raycaster",
-                        "DOOM Fire",
-                        "Matrix Rain",
-                        "Snake Game",
-                        "Raster GDI",
-                        "Exit to Shell",
-                    ];
-                    for (i, label) in labels.iter().enumerate() {
-                        let by = cy + i * 27;
-                        if by + 22 > y + h - 4 {
-                            break;
+                    let col_w = (w.saturating_sub(28) / 2).max(90);
+                    for (i, (label, _)) in LAUNCHER_APPS.iter().enumerate() {
+                        let col = i % 2;
+                        let row = i / 2;
+                        let bx = x + 10 + col * (col_w + 8);
+                        let by = cy + row * 28;
+                        if by + 23 > y + h - 4 || bx + col_w > x + w - 4 {
+                            continue;
                         }
-                        let hovered = mx >= (x as i32 + 12)
-                            && mx < (x as i32 + w as i32 - 12)
+                        let hovered = mx >= bx as i32
+                            && mx < (bx + col_w) as i32
                             && my >= by as i32
-                            && my < (by + 22) as i32;
-                        let (r, g, b) = if hovered {
-                            (46, 125, 185)
-                        } else if i == 10 {
-                            (70, 36, 48)
+                            && my < (by + 23) as i32;
+                        let bg = if i == LAUNCHER_APPS.len() - 1 {
+                            (78, 32, 44)
+                        } else if i < 4 {
+                            (34, 46, 78) // 3D & Physics tint
                         } else {
-                            (34, 48, 72)
+                            theme.header
                         };
-                        f.fill_rect(x + 12, by, w - 24, 22, r, g, b);
-                        f.draw_rect_outline(x + 12, by, w - 24, 22, 80, 130, 180);
-                        f.draw_str_8x8(x + 22, by + 7, label, 235, 245, 255, 1);
+                        let btn = crate::ui::Button::new(bx, by, col_w, 23);
+                        btn.draw(f, label, hovered, bg, theme);
                     }
                 }
                 WinKind::Files => {
@@ -864,7 +861,7 @@ impl WmState {
                         f.draw_str_8x8(x + 12, ry + 5, tag, tr, tg, tb, 1);
                         let line = format!("{:<16} {:>7} B", fname, fsize);
                         let max_c = (w.saturating_sub(72)) / 8;
-                        let clipped = if line.len() > max_c { &line[..max_c] } else { &line };
+                        let clipped = crate::ui::trunc_str(&line, max_c);
                         f.draw_str_8x8(x + 58, ry + 5, clipped, 235, 242, 250, 1);
                     }
                 }
@@ -894,35 +891,19 @@ impl WmState {
                         f.draw_str_8x8(cx, y + h - 16, &info, 175, 210, 245, 1);
 
                         if avail_w > 16 && avail_h > 16 && img.width > 0 && img.height > 0 {
-                            let (dw, dh) = if img.width * avail_h >= img.height * avail_w {
-                                (
-                                    avail_w,
-                                    (img.height * avail_w / img.width).max(1).min(avail_h),
-                                )
-                            } else {
-                                (
-                                    (img.width * avail_h / img.height).max(1).min(avail_w),
-                                    avail_h,
-                                )
-                            };
-                            let ox = x + 8 + (avail_w - dw) / 2;
-                            let oy = img_top + (avail_h - dh) / 2;
-                            for dy in 0..dh {
-                                let sy = (dy * img.height) / dh;
-                                let row_off = sy * img.width * 3;
-                                for dx in 0..dw {
-                                    let sx = (dx * img.width) / dw;
-                                    let p = row_off + sx * 3;
-                                    f.put_pixel(
-                                        ox + dx,
-                                        oy + dy,
-                                        img.rgb[p],
-                                        img.rgb[p + 1],
-                                        img.rgb[p + 2],
-                                    );
-                                }
-                            }
-                            f.draw_rect_outline(ox, oy, dw, dh, 70, 95, 130);
+                            crate::ui::ImageView::draw_rgb24(
+                                f,
+                                x + 8,
+                                img_top,
+                                avail_w,
+                                avail_h,
+                                img.width,
+                                img.height,
+                                &img.rgb,
+                                crate::ui::ImageFit::Contain,
+                                false,
+                            );
+                            f.draw_rect_outline(x + 8, img_top, avail_w, avail_h, theme.border.0, theme.border.1, theme.border.2);
                         }
                     } else {
                         f.draw_str_8x8(cx, img_top + 20, "Click any image in ArnsFiles", 160, 175, 200, 1);
@@ -936,11 +917,7 @@ impl WmState {
                     let max_chars = (w.saturating_sub(24)) / 8;
                     let start = self.term_lines.len().saturating_sub(max_lines);
                     for (i, line) in self.term_lines[start..].iter().enumerate() {
-                        let clipped = if line.len() > max_chars {
-                            &line[..max_chars]
-                        } else {
-                            line
-                        };
+                        let clipped = crate::ui::trunc_str(line, max_chars);
                         let (r, g, b) = if clipped.starts_with("arns>") {
                             (100, 255, 180)
                         } else {
@@ -951,8 +928,13 @@ impl WmState {
                     let prompt_y = y + TITLE_H + 12 + (self.term_lines.len() - start) * 14;
                     if prompt_y + 12 < y + h - 6 {
                         let input_line = format!("arns> {}_", self.term_input);
-                        let clipped = if input_line.len() > max_chars {
-                            &input_line[input_line.len() - max_chars..]
+                        let char_cnt = input_line.chars().count();
+                        let clipped = if char_cnt > max_chars {
+                            let skip = char_cnt - max_chars;
+                            match input_line.char_indices().nth(skip) {
+                                Some((idx, _)) => &input_line[idx..],
+                                None => &input_line,
+                            }
                         } else {
                             &input_line
                         };
@@ -987,22 +969,31 @@ impl WmState {
                         if cy + i * 16 + 14 > y + h {
                             break;
                         }
-                        let c = if line.len() > max_c { &line[..max_c] } else { line };
+                        let c = crate::ui::trunc_str(line, max_c);
                         f.draw_str_8x8(cx, cy + i * 16, c, 215, 232, 248, 1);
                     }
 
-                    // Heap & Disk bars
+                    // Heap & Disk bars (via arns_ui::draw_progress_bar) + Live SMP Core Strip
                     let bar_w = w.saturating_sub(20);
                     if cy + 126 < y + h && bar_w > 20 {
-                        let h_fill = (used * bar_w) / total.max(1);
-                        f.fill_rect(cx, cy + 102, bar_w, 10, 14, 20, 32);
-                        f.fill_rect(cx, cy + 102, h_fill.max(2), 10, 56, 189, 248);
-                        f.draw_rect_outline(cx, cy + 102, bar_w, 10, 75, 105, 145);
+                        let h_pct = ((used as u128 * 100) / total.max(1) as u128).min(100) as usize;
+                        crate::ui::draw_progress_bar(f, cx, cy + 102, bar_w, 10, h_pct, theme.accent, theme);
+                        f.draw_rect_outline(cx, cy + 102, bar_w, 10, theme.border.0, theme.border.1, theme.border.2);
 
-                        let d_fill = (d_used * bar_w) / d_total.max(1);
-                        f.fill_rect(cx, cy + 118, bar_w, 10, 14, 20, 32);
-                        f.fill_rect(cx, cy + 118, d_fill.max(2), 10, 90, 235, 150);
-                        f.draw_rect_outline(cx, cy + 118, bar_w, 10, 75, 105, 145);
+                        let d_pct = ((d_used as u128 * 100) / d_total.max(1) as u128).min(100) as usize;
+                        crate::ui::draw_progress_bar(f, cx, cy + 118, bar_w, 10, d_pct, theme.success, theme);
+                        f.draw_rect_outline(cx, cy + 118, bar_w, 10, theme.border.0, theme.border.1, theme.border.2);
+
+                        // Live SMP per-core mini bars
+                        let nc = crate::smp::online_cpus().min(12);
+                        if cy + 150 < y + h && nc > 0 {
+                            let cw = (bar_w / nc).max(16);
+                            for ci in 0..nc {
+                                let pct = (crate::smp::cpu_load_permille(ci) / 10).min(100) as usize;
+                                let col = crate::ui::hud::load_color(pct as u64);
+                                crate::ui::draw_progress_bar(f, cx + ci * cw, cy + 136, cw.saturating_sub(3), 8, pct, col, theme);
+                            }
+                        }
                     }
                 }
                 WinKind::Notes => {
@@ -1039,11 +1030,7 @@ impl WmState {
                             .take(max_rows)
                             .enumerate()
                         {
-                            let clipped = if line.len() > max_chars {
-                                &line[..max_chars]
-                            } else {
-                                line
-                            };
+                            let clipped = crate::ui::trunc_str(line, max_chars);
                             f.draw_str_8x8(cx, text_y + i * 15, clipped, 225, 235, 245, 1);
                         }
                     } else {
@@ -1053,15 +1040,26 @@ impl WmState {
             }
         }
 
-        // Bottom Dock / Taskbar
+        // 4. Translucent Window Snap Preview while dragging near screen edge
+        if self.dragging.is_some() {
+            let desk_h = fb_h.saturating_sub(TOPBAR_H + DOCK_H);
+            if my <= TOPBAR_H as i32 + 4 {
+                crate::ui::draw_snap_preview(f, 2, TOPBAR_H + 2, fb_w.saturating_sub(4), desk_h.saturating_sub(4), theme);
+            } else if mx < 16 {
+                crate::ui::draw_snap_preview(f, 2, TOPBAR_H + 2, fb_w / 2 - 4, desk_h.saturating_sub(4), theme);
+            } else if mx > fb_w as i32 - 16 {
+                crate::ui::draw_snap_preview(f, fb_w / 2 + 2, TOPBAR_H + 2, fb_w / 2 - 4, desk_h.saturating_sub(4), theme);
+            }
+        }
+
+        // 5. Floating Translucent Bottom Dock / Taskbar (via arns_ui::gdi)
         let dock_y = fb_h.saturating_sub(DOCK_H);
-        f.fill_rect(0, dock_y, fb_w, DOCK_H, 16, 22, 36);
-        f.fill_rect(0, dock_y, fb_w, 1, 56, 140, 200);
+        crate::ui::gdi::fill_rect_alpha(f, 0, dock_y, fb_w, DOCK_H, theme.bar, 225);
+        f.fill_rect(0, dock_y, fb_w, 1, theme.border_focus.0, theme.border_focus.1, theme.border_focus.2);
 
         // Shell exit button
-        f.fill_rect(8, dock_y + 5, 68, 22, 95, 36, 48);
-        f.draw_rect_outline(8, dock_y + 5, 68, 22, 185, 80, 95);
-        f.draw_str_8x8(22, dock_y + 12, "Shell", 255, 235, 240, 1);
+        let shell_btn = crate::ui::Button::new(8, dock_y + 6, 68, 24);
+        shell_btn.draw(f, "Shell", mx >= 8 && mx < 76 && my >= dock_y as i32, (86, 32, 44), theme);
 
         // Window tabs in dock
         for i in 0..NUM_WINS {
@@ -1071,19 +1069,19 @@ impl WmState {
             }
             let win = self.windows[i];
             let is_focus = win.open && !win.minimized && focused == i;
-            let (r, g, b) = if is_focus {
-                (36, 105, 165)
+            let hovered = mx >= bx as i32 && mx < (bx + 108) as i32 && my >= dock_y as i32;
+            let bg = if is_focus {
+                (38, 82, 146)
             } else if win.open && !win.minimized {
-                (30, 46, 70)
+                theme.header
             } else {
-                (22, 30, 46)
+                theme.panel
             };
-            f.fill_rect(bx, dock_y + 5, 108, 22, r, g, b);
-            f.draw_rect_outline(bx, dock_y + 5, 108, 22, 70, 110, 155);
-            f.draw_str_8x8(bx + 12, dock_y + 12, win.dock_label, 235, 245, 255, 1);
+            let tab_btn = crate::ui::Button::new(bx, dock_y + 6, 108, 24);
+            tab_btn.draw(f, win.dock_label, hovered, bg, theme);
             if win.open {
-                let bar_c = if is_focus { (85, 245, 255) } else { (110, 150, 190) };
-                f.fill_rect(bx + 20, dock_y + 25, 68, 2, bar_c.0, bar_c.1, bar_c.2);
+                let bar_c = if is_focus { theme.border_focus } else { theme.text_dim };
+                f.fill_rect(bx + 22, dock_y + 31, 64, 2, bar_c.0, bar_c.1, bar_c.2);
             }
         }
     }
@@ -1120,6 +1118,7 @@ static STATE: Mutex<WmState> = Mutex::new(WmState {
     prev_my: -1,
     last_sec: u64::MAX,
     dirty: true,
+    wallpaper: 0,
     pending_launch: None,
     frame: 0,
     file_scroll: 0,
@@ -1169,9 +1168,7 @@ pub fn update() {
         return;
     }
 
-    let (raw_x, raw_y, buttons) = mouse::state();
-    let mx = (raw_x * fb_w as i32) / 320;
-    let my = (raw_y * fb_h as i32) / 200;
+    let (mx, my, buttons) = mouse::state_hd();
     let left = (buttons & 0x01) != 0;
 
     let launch = {
@@ -1231,8 +1228,22 @@ pub fn update() {
             PendingLaunch::App(app) => {
                 RETURN_TO_WM.store(true, Ordering::Relaxed);
                 match app {
+                    "pathtrace" => crate::pathtrace::start(),
+                    "blackhole" => crate::blackhole::start(),
+                    "mandelbulb" => crate::mandelbulb::start(),
+                    "fluid" => crate::fluid::start(),
+                    "explorer" => crate::explorer::start(""),
+                    "dirstat" => crate::dirstat::start(""),
+                    "player" => crate::player::start_arns(""),
                     "browse" => crate::browser::start("arns://home"),
+                    "htop" => crate::htop::start(),
                     "paint" => crate::paint::start(""),
+                    "sheet" => crate::sheet::start(""),
+                    "fonted" => {
+                        crate::fonted::run(None);
+                        resume();
+                    }
+                    "seigneurie" => crate::seigneurie::start(),
                     "mandel" => crate::mandel::start(),
                     "breakout" => crate::breakout::start(),
                     "sand" => crate::sand::start(),
@@ -1260,9 +1271,69 @@ pub fn update() {
                 crate::vga_buffer::clear_screen();
                 crate::script::run_file(&f);
                 if !crate::viewer::is_active() {
-                    crate::println!("\n--- Press any key to return to ArnsWM 2.0 ---");
+                    crate::println!("\n--- Press any key to return to ArnsWM 3.0 ---");
                     crate::interrupts::wait_any_key();
                     resume();
+                }
+            }
+            PendingLaunch::ShellCmd(cmd_line) => {
+                let trimmed = cmd_line.trim();
+                if trimmed == "clear" {
+                    let mut s = STATE.lock();
+                    s.term_lines.clear();
+                    s.dirty = true;
+                    ACTIVE.store(true, Ordering::Relaxed);
+                } else if trimmed == "exit" || trimmed == "quit" {
+                    RETURN_TO_WM.store(false, Ordering::Relaxed);
+                } else if trimmed == "wm" {
+                    ACTIVE.store(true, Ordering::Relaxed);
+                } else {
+                    crate::vga_buffer::start_capture();
+                    crate::shell::run_command_line(trimmed);
+                    let out = crate::vga_buffer::stop_capture();
+
+                    let launched_app = crate::matrix::is_active()
+                        || crate::fire::is_active()
+                        || crate::snake::is_active()
+                        || crate::gfx_demo::is_active()
+                        || crate::grapher::is_active()
+                        || crate::editor::is_active()
+                        || crate::sand::is_active()
+                        || crate::mandel::is_active()
+                        || crate::breakout::is_active()
+                        || crate::paint::is_active()
+                        || crate::viewer::is_active()
+                        || crate::browser::is_active()
+                        || crate::raster::is_active()
+                        || crate::raycast::is_active()
+                        || crate::piano::is_active()
+                        || crate::video::is_active()
+                        || crate::htop::is_active()
+                        || crate::sheet::is_active()
+                        || crate::sortviz::is_active()
+                        || crate::hex::is_active()
+                        || crate::seigneurie::is_active()
+                        || crate::explorer::is_active()
+                        || crate::player::is_active()
+                        || crate::dirstat::is_active()
+                        || crate::blackhole::is_active()
+                        || crate::mandelbulb::is_active()
+                        || crate::fluid::is_active()
+                        || crate::pathtrace::is_active();
+
+                    {
+                        let mut s = STATE.lock();
+                        for l in out.lines() {
+                            s.push_term(l.to_string());
+                        }
+                        s.dirty = true;
+                    }
+
+                    if launched_app {
+                        RETURN_TO_WM.store(true, Ordering::Relaxed);
+                    } else {
+                        ACTIVE.store(true, Ordering::Relaxed);
+                    }
                 }
             }
         }
@@ -1291,7 +1362,11 @@ pub fn handle_key(key: DecodedKey) {
         DecodedKey::Unicode('\n') if term_focused => {
             let cmd = s.term_input.clone();
             s.term_input.clear();
-            s.exec_term_cmd(&cmd);
+            let trimmed = cmd.trim();
+            s.push_term(format!("arns> {}", trimmed));
+            if !trimmed.is_empty() {
+                s.pending_launch = Some(PendingLaunch::ShellCmd(cmd));
+            }
             s.dirty = true;
         }
         DecodedKey::Unicode('\x08') if term_focused => {
@@ -1299,7 +1374,7 @@ pub fn handle_key(key: DecodedKey) {
             s.dirty = true;
         }
         DecodedKey::Unicode(c) if term_focused && c.is_ascii() && !c.is_ascii_control() => {
-            if s.term_input.len() < 64 {
+            if s.term_input.len() < 256 {
                 s.term_input.push(c);
                 s.dirty = true;
             }
@@ -1309,6 +1384,10 @@ pub fn handle_key(key: DecodedKey) {
             s.windows[idx].open = true;
             s.windows[idx].minimized = false;
             s.bring_to_front(idx);
+            s.dirty = true;
+        }
+        DecodedKey::Unicode('w') | DecodedKey::Unicode('W') if !term_focused => {
+            s.wallpaper = (s.wallpaper + 1) % 3;
             s.dirty = true;
         }
         DecodedKey::Unicode('q') | DecodedKey::Unicode('Q') if !term_focused => {

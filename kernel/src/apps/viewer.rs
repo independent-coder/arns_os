@@ -2443,7 +2443,7 @@ fn map_rot_flip(
     }
 }
 
-fn render_top_and_bottom_hud(f: &mut Framebuffer, st: &ViewerState, fb_w: usize, fb_h: usize) {
+fn render_top_and_bottom_hud(f: &mut Framebuffer, st: &ViewerState, fb_w: usize, _fb_h: usize) {
     if !st.show_hud {
         return;
     }

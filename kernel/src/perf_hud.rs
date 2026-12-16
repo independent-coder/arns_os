@@ -93,7 +93,7 @@ pub fn tick() {
         let rect = STATE.try_lock().map(|st| (st.last_x, st.last_y, st.last_w, st.last_h));
         if let Some((x, y, w, h)) = rect {
             if w > 0 && h > 0 {
-                crate::fb::with_fb(|f| f.present_rect_raw(x, y, w, h));
+                crate::fb::with_fb_no_present(|f| f.present_rect_raw(x, y, w, h));
             }
         }
         return;
@@ -112,7 +112,7 @@ pub fn tick() {
     if !should_draw {
         return;
     }
-    crate::fb::with_fb(|f| {
+    crate::fb::with_fb_no_present(|f| {
         refresh_and_blit(f, false);
     });
 }

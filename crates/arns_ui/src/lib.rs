@@ -12,11 +12,13 @@ pub mod gdi;
 pub mod hud;
 pub mod image;
 pub mod video;
+pub mod window;
 
 pub use gdi::Rop;
 pub use hud::{PerfHudMetrics, draw_perf_hud};
 pub use image::{ImageFit, ImageView};
 pub use video::{VideoTransportState, VideoViewport};
+pub use window::{SubCanvas, draw_desktop_wallpaper, draw_snap_preview, draw_window_frame};
 
 pub type Rgb = (u8, u8, u8);
 

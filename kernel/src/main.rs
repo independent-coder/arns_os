@@ -509,7 +509,7 @@ fn panic(info: &PanicInfo) -> ! {
     let cr4 = x86_64::registers::control::Cr4::read_raw();
 
     let active_app = if wm::is_active() {
-        "ArnsWM 2.0"
+        "ArnsWM 3.0"
     } else if explorer::is_active() {
         "ArnsExplorer HD"
     } else if dirstat::is_active() {
