@@ -1,0 +1,9 @@
+[package]
+name = "arns_js"
+version = "1.5.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+quickrs-core = { git = "https://github.com/eugenehp/quickjs-rs.git", default-features = false }

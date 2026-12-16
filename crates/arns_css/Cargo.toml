@@ -6,3 +6,5 @@ license = "Apache-2.0"
 publish = false
 
 [dependencies]
+simplecss = { version = "0.2", default-features = false }
+taffy = { version = "0.7", default-features = false, features = ["alloc", "flexbox", "grid", "block_layout", "taffy_tree"] }

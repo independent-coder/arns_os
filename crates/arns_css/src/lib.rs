@@ -1,6 +1,8 @@
 #![no_std]
 extern crate alloc;
 
+pub mod layout;
+
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 

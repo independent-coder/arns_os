@@ -244,6 +244,8 @@ struct Tab {
     page_bg: Option<CssColor>,
     page_fg: Option<CssColor>,
     css_rules: usize,
+    taffy_page: Option<css_lite::layout::LayoutPage>,
+    taffy_imgs: alloc::collections::BTreeMap<String, InlineThumb>,
     items: Vec<DocItem>,
     form_inputs: Vec<FormInputState>,
     scroll_y: usize,
@@ -265,6 +267,8 @@ impl Tab {
             page_bg: None,
             page_fg: None,
             css_rules: 0,
+            taffy_page: None,
+            taffy_imgs: alloc::collections::BTreeMap::new(),
             items: Vec::new(),
             form_inputs: Vec::new(),
             scroll_y: 0,
@@ -319,6 +323,7 @@ const SPEED_DIAL: [(&str, &str, &str, (u8, u8, u8)); 8] = [
 fn default_bookmarks() -> Vec<Bookmark> {
     let mut b = Vec::new();
     b.push(Bookmark { label: "Home".into(), url: "arns://home".into() });
+    b.push(Bookmark { label: "CSS".into(), url: "arns://css".into() });
     b.push(Bookmark { label: "DDG".into(), url: "https://lite.duckduckgo.com/lite/".into() });
     b.push(Bookmark { label: "Wiki".into(), url: "https://en.m.wikipedia.org/wiki/Main_Page".into() });
     b.push(Bookmark { label: "HN".into(), url: "https://news.ycombinator.com/".into() });
@@ -540,6 +545,7 @@ struct ParsedDoc {
     page_bg: Option<CssColor>,
     page_fg: Option<CssColor>,
     css_rules: usize,
+    ext_css: String,
 }
 
 fn push_inline_image(items: &mut Vec<DocItem>, img: InlineImage, max_w: usize) {
@@ -559,8 +565,9 @@ fn push_inline_image(items: &mut Vec<DocItem>, img: InlineImage, max_w: usize) {
     });
 }
 
-fn collect_stylesheet(base_url: &str, html: &str, fetch_external: bool) -> StyleSheet {
+fn collect_stylesheet(base_url: &str, html: &str, fetch_external: bool) -> (StyleSheet, String) {
     let mut sheet = StyleSheet::new();
+    let mut ext_css = String::new();
     let bytes = html.as_bytes();
     let mut i = 0usize;
     let mut ext_fetched = 0usize;
@@ -577,7 +584,7 @@ fn collect_stylesheet(base_url: &str, html: &str, fetch_external: bool) -> Style
                         i = body_start + end_rel + 8;
                         continue;
                     }
-                } else if fetch_external && ext_fetched < 2 && lower.starts_with("link") {
+                } else if fetch_external && ext_fetched < 4 && lower.starts_with("link") {
                     if let Some(rel) = extract_attr(raw_tag, "rel") {
                         if rel.to_ascii_lowercase().contains("stylesheet") {
                             if let Some(href) = extract_attr(raw_tag, "href") {
@@ -596,6 +603,8 @@ fn collect_stylesheet(base_url: &str, html: &str, fetch_external: bool) -> Style
                                         let take = decoded.len().min(131072);
                                         let css_text = String::from_utf8_lossy(&decoded[..take]);
                                         sheet.parse_css(&css_text);
+                                        ext_css.push_str(&css_text);
+                                        ext_css.push('\n');
                                     }
                                 }
                             }
@@ -608,7 +617,7 @@ fn collect_stylesheet(base_url: &str, html: &str, fetch_external: bool) -> Style
         }
         i += 1;
     }
-    sheet
+    (sheet, ext_css)
 }
 
 fn wrap_and_push_styled(
@@ -705,10 +714,10 @@ fn parse_html_document(
     let mut items: Vec<DocItem> = Vec::new();
     let mut form_inputs: Vec<FormInputState> = Vec::new();
 
-    let sheet = if css_enabled {
+    let (sheet, ext_css) = if css_enabled {
         collect_stylesheet(base_url, html, base_url.starts_with("http"))
     } else {
-        StyleSheet::new()
+        (StyleSheet::new(), String::new())
     };
     let body_props = if css_enabled {
         sheet.compute("body", None, &[], None)
@@ -1202,6 +1211,7 @@ fn parse_html_document(
         page_bg,
         page_fg,
         css_rules: sheet.rule_count(),
+        ext_css,
     }
 }
 
@@ -1528,6 +1538,7 @@ impl BrowserState {
         if !is_home && !is_src && !self.tab().raw_source.is_empty() && self.tab().last_raw_img.is_none() {
             let url = self.tab().url.clone();
             let src = self.tab().raw_source.clone();
+            let dark_mode = self.dark_mode;
             let parsed = parse_html_document(&url, &src, vw, load_imgs, css_on);
             let t = self.tab_mut();
             t.title = parsed.title;
@@ -1536,13 +1547,23 @@ impl BrowserState {
             t.page_bg = parsed.page_bg;
             t.page_fg = parsed.page_fg;
             t.css_rules = parsed.css_rules;
+            t.taffy_page = if css_on {
+                let lp = css_lite::layout::layout_html(&src, &parsed.ext_css, vw.saturating_sub(20), dark_mode);
+                t.css_rules = lp.css_rules_count;
+                Some(lp)
+            } else {
+                None
+            };
             t.scroll_y = 0;
             t.status = if css_on {
-                format!("CSS-Lite ON ({} rules)", parsed.css_rules)
+                format!("Taffy CSS ON ({} rules)", t.css_rules)
             } else {
-                String::from("CSS-Lite OFF (Clean Reader Mode)")
+                String::from("CSS OFF (Clean Reader Mode)")
             };
             t.recompute_total_h();
+            if let Some(ref lp) = t.taffy_page {
+                t.total_h = (lp.doc_height.max(0) as usize).max(400);
+            }
             self.recompute_find_matches();
         } else {
             self.tab_mut().status = if css_on {
@@ -1643,9 +1664,88 @@ impl BrowserState {
 
         // 1. Built-in Home Speed-Dial
         if url == "arns://home" {
+            self.tab_mut().taffy_page = None;
             build_home_tab(self.tab_mut(), vw);
             self.recompute_find_matches();
             self.dirty = true;
+            return;
+        }
+
+        // 1b. Built-in ArnsCSS 2.0 (simplecss + taffy Flexbox & Grid) Showcase
+        if url == "arns://css" {
+            const CSS_DEMO_HTML: &str = r#"<!DOCTYPE html>
+<html>
+<head>
+<title>ArnsCSS 2.0 — Flexbox &amp; CSS Grid Engine</title>
+<style>
+:root { --bg: #0f1322; --card: #1a2036; --accent: #7aa2f7; --green: #9ece6a; --gold: #e0af68; --cyan: #7dcfff; }
+body { background: var(--bg); color: #dce4f4; padding: 20px; gap: 16px; }
+.nav { display: flex; flex-direction: row; justify-content: space-between; align-items: center; background: #181d30; border: 1px solid #384468; border-radius: 8px; padding: 14px 20px; }
+.brand { color: var(--cyan); font-size: 20px; }
+.nav-links { display: flex; flex-direction: row; gap: 16px; }
+.pill { background: #263050; border: 1px solid #526898; border-radius: 6px; padding: 6px 12px; color: #c0caf5; }
+.hero { display: flex; flex-direction: column; align-items: center; background: #161b2e; border: 1px solid #415080; border-radius: 10px; padding: 24px; gap: 10px; }
+.hero-title { font-size: 24px; color: #7dcfff; text-align: center; }
+.hero-sub { color: #9aa5ce; text-align: center; }
+.grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; }
+.card { display: flex; flex-direction: column; background: var(--card); border: 1px solid #3b466a; border-radius: 8px; padding: 16px; gap: 8px; }
+.card-h { color: var(--gold); font-size: 18px; }
+.card-g { color: var(--green); font-size: 18px; }
+.card-c { color: var(--cyan); font-size: 18px; }
+.row2 { display: flex; flex-direction: row; gap: 14px; }
+.half { flex: 1; background: #171c2e; border: 1px solid #354064; border-radius: 8px; padding: 16px; gap: 6px; }
+.footer { display: flex; flex-direction: row; justify-content: space-between; background: #141828; border: 1px solid #2e3654; border-radius: 6px; padding: 12px 18px; color: #7884a8; }
+</style>
+</head>
+<body>
+  <div class="nav">
+    <div class="brand">ArnsCSS 2.0 (simplecss + taffy)</div>
+    <div class="nav-links">
+      <a class="pill" href="arns://home">Home</a>
+      <a class="pill" href="https://independent-coder.github.io/arns_os/">ArnsOS Docs</a>
+      <a class="pill" href="https://example.com/">Example.com</a>
+    </div>
+  </div>
+  <div class="hero">
+    <div class="hero-title">Real W3C Flexbox &amp; CSS Grid on Bare-Metal Rust!</div>
+    <div class="hero-sub">100% pure Rust #![no_std] layout engine powered by simplecss + taffy 0.7 inside ArnsWeb 3.0. Toggle the CSS button above to compare with Reader Mode.</div>
+  </div>
+  <div class="grid">
+    <div class="card">
+      <div class="card-h">CSS Grid 3-Col</div>
+      <p>True grid-template-columns: repeat(3, 1fr) computed by Taffy with responsive gaps, padding, and borders.</p>
+    </div>
+    <div class="card">
+      <div class="card-g">Flexbox Layout</div>
+      <p>Supports flex-direction, justify-content: space-between, align-items, flex-grow, and nested flex containers.</p>
+    </div>
+    <div class="card">
+      <div class="card-c">CSS Variables</div>
+      <p>Resolves :root --custom-properties, rounded borders, hex/rgb/named colors, and clickable links natively.</p>
+    </div>
+  </div>
+  <div class="row2">
+    <div class="half">
+      <div class="card-g">Flex: 1 Left Pane</div>
+      <p>Side-by-side equal-width flex panels automatically sized to the exact framebuffer viewport width.</p>
+    </div>
+    <div class="half">
+      <div class="card-h">QuickJS-rs Live JS</div>
+      <p id="js-live">Waiting for JS...</p>
+    </div>
+  </div>
+  <div class="footer">
+    <div>ArnsOS v1.5.0 | Pure Rust x86_64</div>
+    <div>Click CSS in toolbar to toggle Taffy / Reader Mode</div>
+  </div>
+  <script>
+    const sq = [2, 4, 8, 16].map(x => x * x).join(", ");
+    document.getElementById("js-live").textContent = "ES2023 QuickJS-rs LIVE! Squares: " + sq + " | UA: " + navigator.userAgent;
+  </script>
+</body>
+</html>"#;
+            self.load_payload(&url, "css_demo", "text/html", CSS_DEMO_HTML.as_bytes(), vw, load_imgs);
+            self.recompute_find_matches();
             return;
         }
 
@@ -1707,11 +1807,14 @@ impl BrowserState {
             || (body.len() >= 2 && &body[0..2] == b"P6");
 
         let css_on = self.css_enabled;
+        let dark_mode = self.dark_mode;
         let t = self.tab_mut();
         t.raw_bytes = body.to_vec();
         t.page_bg = None;
         t.page_fg = None;
         t.css_rules = 0;
+        t.taffy_page = None;
+        t.taffy_imgs.clear();
 
         if is_img {
             if let Some((ow, oh, tw, th, fmt, rgb)) = crate::viewer::decode_thumbnail(body, 480) {
@@ -1772,11 +1875,71 @@ impl BrowserState {
             t.page_bg = parsed.page_bg;
             t.page_fg = parsed.page_fg;
             t.css_rules = parsed.css_rules;
-            t.status = if css_on {
-                format!("Loaded {} ({} B, {} CSS rules)", url, body.len(), parsed.css_rules)
+            if css_on {
+                let (js_html, _js_logs, js_count) = arns_js::run_page_scripts(&text);
+                let lp = css_lite::layout::layout_html(&js_html, &parsed.ext_css, vw.saturating_sub(20), dark_mode);
+                if !lp.title.is_empty() {
+                    t.title = lp.title.clone();
+                }
+                t.css_rules = lp.css_rules_count;
+                t.total_h = (lp.doc_height.max(0) as usize).max(400);
+                // Decode real <img> elements for Taffy layout boxes!
+                let mut imgs_map = alloc::collections::BTreeMap::new();
+                if load_imgs {
+                    let mut fetched = 0usize;
+                    for b in &lp.boxes {
+                        if fetched >= MAX_REMOTE_IMGS_PER_PAGE {
+                            break;
+                        }
+                        if let Some(ref raw_src) = b.img_src {
+                            if imgs_map.contains_key(raw_src) || raw_src.starts_with("data:") {
+                                continue;
+                            }
+                            let full = resolve_url(url, raw_src);
+                            let raw_bytes: Option<Vec<u8>> = if full.starts_with("http://") || full.starts_with("https://") {
+                                fetched += 1;
+                                vga_buffer::start_capture();
+                                let res = http::fetch_url_full(&full);
+                                let _ = vga_buffer::stop_capture();
+                                if let Ok((_, hdrs, body)) = res {
+                                    if hdrs.to_ascii_lowercase().contains("transfer-encoding: chunked") {
+                                        Some(decode_chunked_body(&body).unwrap_or(body))
+                                    } else {
+                                        Some(body)
+                                    }
+                                } else {
+                                    None
+                                }
+                            } else {
+                                ramfs::read(raw_src)
+                            };
+                            if let Some(bytes) = raw_bytes {
+                                if let Some((ow, oh, tw, th, fmt, rgb)) = crate::viewer::decode_thumbnail(&bytes, 320) {
+                                    imgs_map.insert(
+                                        raw_src.clone(),
+                                        InlineThumb { orig_w: ow, orig_h: oh, w: tw, h: th, fmt, rgb },
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+                t.status = format!(
+                    "Taffy CSS ({} rules, {} nodes, {} imgs, {} js)",
+                    lp.css_rules_count,
+                    lp.dom_nodes_count,
+                    imgs_map.len(),
+                    js_count
+                );
+                t.taffy_imgs = imgs_map;
+                t.taffy_page = Some(lp);
             } else {
-                format!("Loaded {} ({} B)", url, body.len())
-            };
+                t.taffy_page = None;
+                t.status = String::from("Loaded (Reader Mode)");
+                t.recompute_total_h();
+            }
+            self.dirty = true;
+            return;
         } else {
             t.title = label.to_string();
             t.items.clear();
@@ -2089,7 +2252,13 @@ impl BrowserState {
         let view_h = view_bot.saturating_sub(view_top);
 
         let tab_idx = self.active_tab;
-        let canvas_bg = if self.css_enabled {
+        let use_taffy = self.css_enabled
+            && !self.tabs[tab_idx].view_source
+            && self.tabs[tab_idx].taffy_page.is_some();
+
+        let canvas_bg = if use_taffy {
+            self.tabs[tab_idx].taffy_page.as_ref().unwrap().bg
+        } else if self.css_enabled {
             self.tabs[tab_idx].page_bg.unwrap_or(t.bg)
         } else {
             t.bg
@@ -2112,6 +2281,127 @@ impl BrowserState {
         self.hit_links.clear();
         self.hit_forms.clear();
 
+        let scroll_y = self.tabs[tab_idx].scroll_y;
+
+        if use_taffy {
+            if let Some(ref lp) = self.tabs[tab_idx].taffy_page {
+                let sb_x = fb_w.saturating_sub(14) as i32;
+                for b in &lp.boxes {
+                    let sx = b.x;
+                    let sy = view_top as i32 + b.y - scroll_y as i32;
+                    let bw = b.w.max(0);
+                    let bh = b.h.max(0);
+                    if sy + bh < view_top as i32 || sy >= view_bot as i32 || bw <= 0 || bh <= 0 {
+                        continue;
+                    }
+                    // Clip vertical bounds to viewport
+                    let cy0 = sy.max(view_top as i32);
+                    let cy1 = (sy + bh).min(view_bot as i32);
+                    let cx0 = sx.max(0);
+                    let cx1 = (sx + bw).min(sb_x);
+                    if cx1 <= cx0 || cy1 <= cy0 {
+                        continue;
+                    }
+                    let draw_x = cx0 as usize;
+                    let draw_y = cy0 as usize;
+                    let draw_w = (cx1 - cx0) as usize;
+                    let draw_h = (cy1 - cy0) as usize;
+
+                    let is_hovered_link = b.href.is_some()
+                        && mx >= cx0 && mx < cx1 && my >= cy0 && my < cy1;
+
+                    if let Some(bg) = b.bg {
+                        let bg_col = if is_hovered_link {
+                            (bg.0.saturating_add(16), bg.1.saturating_add(20), bg.2.saturating_add(28))
+                        } else {
+                            bg
+                        };
+                        if b.radius > 0 && sy >= view_top as i32 && sy + bh <= view_bot as i32 {
+                            crate::ui::gdi::fill_rounded_rect(f, draw_x, draw_y, draw_w, draw_h, b.radius as usize, bg_col);
+                        } else {
+                            f.fill_rect(draw_x, draw_y, draw_w, draw_h, bg_col.0, bg_col.1, bg_col.2);
+                        }
+                    }
+
+                    if let Some(bc) = b.border {
+                        let bc_col = if is_hovered_link { t.link_hover } else { bc };
+                        if b.radius > 0 && sy >= view_top as i32 && sy + bh <= view_bot as i32 {
+                            crate::ui::gdi::draw_rounded_rect_outline(f, draw_x, draw_y, draw_w, draw_h, b.radius as usize, bc_col);
+                        } else {
+                            f.draw_rect_outline(draw_x, draw_y, draw_w, draw_h, bc_col.0, bc_col.1, bc_col.2);
+                        }
+                    }
+
+                    let mut drew_img = false;
+                    if let Some(ref src) = b.img_src {
+                        if let Some(thumb) = self.tabs[tab_idx].taffy_imgs.get(src) {
+                            // Blit decoded RGB image scaled into the Taffy box (preserving aspect ratio)
+                            let tw = thumb.w.max(1);
+                            let th = thumb.h.max(1);
+                            let scale_w = (bw as f32) / (tw as f32);
+                            let scale_h = (bh as f32) / (th as f32);
+                            let sc = if scale_w < scale_h { scale_w } else { scale_h };
+                            let rw = ((tw as f32 * sc) as i32).max(1);
+                            let rh = ((th as f32 * sc) as i32).max(1);
+                            let ox = sx + (bw - rw) / 2;
+                            let oy = sy + (bh - rh) / 2;
+                            for py in 0..rh {
+                                let fy = oy + py;
+                                if fy < view_top as i32 || fy >= view_bot as i32 {
+                                    continue;
+                                }
+                                let img_y = ((py as usize) * th / (rh as usize)).min(th - 1);
+                                for px in 0..rw {
+                                    let fx = ox + px;
+                                    if fx < 0 || fx >= sb_x {
+                                        continue;
+                                    }
+                                    let img_x = ((px as usize) * tw / (rw as usize)).min(tw - 1);
+                                    let i = (img_y * tw + img_x) * 3;
+                                    if i + 2 < thumb.rgb.len() {
+                                        f.put_pixel(fx as usize, fy as usize, thumb.rgb[i], thumb.rgb[i + 1], thumb.rgb[i + 2]);
+                                    }
+                                }
+                            }
+                            drew_img = true;
+                        }
+                    }
+
+                    if !drew_img && !b.text_lines.is_empty() {
+                        let scale = b.font_scale.max(1);
+                        let line_h = (10 * scale + 4) as i32;
+                        let fg = if is_hovered_link { t.link_hover } else { b.text_color };
+                        for (li, line) in b.text_lines.iter().enumerate() {
+                            let ly = sy + (li as i32) * line_h + 2;
+                            if ly < view_top as i32 || ly + (8 * scale as i32) > view_bot as i32 {
+                                continue;
+                            }
+                            let tw = (line.chars().count() * 8 * scale) as i32;
+                            let lx = match b.align {
+                                TextAlign::Center => sx + ((bw - tw) / 2).max(0),
+                                TextAlign::Right => sx + (bw - tw).max(0),
+                                TextAlign::Left => sx,
+                            };
+                            if lx >= 0 && lx < sb_x {
+                                let max_c = ((sb_x - lx) as usize) / (8 * scale);
+                                let clipped = crate::ui::trunc_str(line, max_c);
+                                f.draw_str_8x8(lx as usize, ly as usize, clipped, fg.0, fg.1, fg.2, scale);
+                            }
+                        }
+                    }
+
+                    if let Some(ref href) = b.href {
+                        self.hit_links.push(HitLink {
+                            x0: cx0,
+                            y0: cy0,
+                            x1: cx1,
+                            y1: cy1,
+                            href: href.clone(),
+                        });
+                    }
+                }
+            }
+        } else {
         let q_lower = if self.find_open {
             String::from_utf8_lossy(&self.find_editor.buf).to_ascii_lowercase()
         } else {
@@ -2119,7 +2409,6 @@ impl BrowserState {
         };
         let active_match_item = self.find_matches.get(self.find_cursor).copied();
 
-        let scroll_y = self.tabs[tab_idx].scroll_y;
         let mut doc_y: isize = (view_top as isize) + 14 - (scroll_y as isize);
 
         for item_i in 0..self.tabs[tab_idx].items.len() {
@@ -2374,6 +2663,7 @@ impl BrowserState {
             }
 
             doc_y += ih;
+        }
         }
 
         // Right scrollbar track & thumb

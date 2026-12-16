@@ -36,7 +36,7 @@ pub fn fmt_size(bytes: u64) -> String {
 
 const COMMANDS: &[&str] = &[
     "aaz", "about", "ai", "append", "arnsmpeg", "audio", "bb", "beep", "bench", "bg", "breakout", "browse", "btc", "bytebeat", "calc", "cat", "cd", "clear", "color", "cpuid", "crunch", "curl",
-    "date", "df", "dirstat", "dither", "ditherboy", "windirstat", "dhcp", "echo", "edit", "env", "excel", "explorer", "fat32", "fetch", "ffmpeg", "files", "fire", "fluid", "fm", "font", "fps", "ftpd", "gameboy", "gargantua", "gb", "getexif", "gfx", "graph", "grep", "hash", "hasher", "checksum", "head", "help", "hex", "hexdump", "history", "htop", "httpd", "httpget", "keymap", "kill", "locale", "ls", "lsblk", "lspci", "lsusb", "mandel", "mandelbulb", "bulb", "smoke", "bh", "blackhole", "pathtrace", "pt",
+    "date", "df", "dirstat", "dither", "ditherboy", "windirstat", "dhcp", "echo", "edit", "env", "excel", "explorer", "fat32", "fetch", "ffmpeg", "files", "fire", "fluid", "fm", "font", "fps", "ftpd", "gameboy", "gargantua", "gb", "getexif", "gfx", "graph", "grep", "hash", "hasher", "checksum", "head", "help", "hex", "hexdump", "history", "htop", "httpd", "httpget", "js", "keymap", "kill", "locale", "ls", "lsblk", "lspci", "lsusb", "mandel", "mandelbulb", "bulb", "smoke", "bh", "blackhole", "pathtrace", "pt",
     "matrix", "mem", "miner", "mkdir", "mkfile", "mute", "mv", "net", "nslookup", "ntfs", "paint", "panic", "piano", "ping", "play", "ps", "pwd", "raster", "raycast", "reboot", "ren", "rename", "res", "rm", "rmdir", "run", "sand", "scale", "seigneurie", "service", "set", "snake", "sort", "sortviz", "sound", "spawn",
     "speedtest", "splash", "ss", "sshd", "sync", "table", "time", "timezone", "top", "torrent", "touch", "tz", "unset", "unzip", "uptime", "video", "view", "wm", "write", "zip",
     "screenshot", "sheet",
@@ -1260,6 +1260,7 @@ fn execute_single(line: &str) {
                         ("dither / ditherboy", "ArnsDither — DitherBoy retro dithering & palette studio"),
                         ("miner / btc", "ArnsMiner — Multi-core SMP Bitcoin SHA-256d & Stratum miner"),
                         ("hasher / hash", "ArnsHasher — 8-algorithm file hasher, comparator & verifier"),
+                        ("js <code|file.js>", "ArnsJS — Pure-Rust QuickJS ES2023+ JavaScript engine"),
                         ("piano", "HD oscilloscope + 16-bit stereo synth piano"),
                     ],
                 ),
@@ -3976,6 +3977,41 @@ fn execute_single(line: &str) {
         }
         "hasher" | "hash" | "checksum" => {
             crate::hasher::start(arg);
+        }
+        "js" => {
+            if arg.is_empty() {
+                println!("Usage: js <expression | file.js>");
+                println!("Example: js \"[1,2,3,4].map(x => x * x).join(', ')\"");
+            } else {
+                let code = if arg.ends_with(".js") {
+                    let resolved = resolve_arns_path(arg);
+                    match crate::ramfs::read(&resolved).or_else(|| crate::ramfs::read(arg)) {
+                        Some(b) => String::from_utf8_lossy(&b).into_owned(),
+                        None => {
+                            println!("js: file not found '{}'", arg);
+                            return;
+                        }
+                    }
+                } else {
+                    arg.trim_matches('"').to_string()
+                };
+                let (res, logs) = arns_js::eval_with_logs(&code);
+                for l in logs {
+                    println!("{}", l);
+                }
+                match res {
+                    Ok(v) => {
+                        vga_buffer::set_color(Color::LightGreen, Color::Black);
+                        println!("=> {}", v);
+                        vga_buffer::clear_color();
+                    }
+                    Err(e) => {
+                        vga_buffer::set_color(Color::LightRed, Color::Black);
+                        println!("JS Error: {}", e);
+                        vga_buffer::clear_color();
+                    }
+                }
+            }
         }
         "sheet" | "excel" => {
             let (in_fat, cwd) = cwd_is_fat32();
