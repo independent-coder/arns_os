@@ -1320,7 +1320,10 @@ pub fn update() {
                         || crate::mandelbulb::is_active()
                         || crate::fluid::is_active()
                         || crate::pathtrace::is_active()
-                        || crate::gb::is_active();
+                        || crate::gb::is_active()
+                        || crate::bytebeat::is_active()
+                        || crate::dither::is_active()
+                        || crate::miner::is_active();
 
                     {
                         let mut s = STATE.lock();

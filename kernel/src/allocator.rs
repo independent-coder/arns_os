@@ -77,6 +77,16 @@ pub fn stats() -> (usize, usize, usize) {
     })
 }
 
+/// Non-blocking heap stats for panic/OOM handlers (never deadlocks if heap lock is held).
+pub fn try_stats() -> (usize, usize, usize) {
+    let total = HEAP_TOTAL.load(Ordering::Relaxed);
+    if let Some(alloc) = ALLOCATOR.0.try_lock() {
+        (alloc.used(), alloc.free(), total)
+    } else {
+        (total, 0, total)
+    }
+}
+
 /// Returns total usable physical RAM detected at boot (in bytes).
 pub fn phys_ram_bytes() -> u64 {
     PHYS_RAM_TOTAL.load(Ordering::Relaxed)

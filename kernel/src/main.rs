@@ -26,7 +26,7 @@ pub use arns_ui as ui;
 mod vga_buffer;
 
 pub use apps::{
-    ai, arnsmpeg, blackhole, breakout, browser, crunch, dirstat, editor, exif, explorer, fire, fluid, fonted, gb, gfx_demo, grapher, hex, htop, mandel, mandelbulb, matrix, paint, pathtrace, piano, player, raster, raycast, sand,
+    ai, arnsmpeg, blackhole, breakout, browser, bytebeat, crunch, dirstat, dither, editor, exif, explorer, fire, fluid, fonted, gb, gfx_demo, grapher, hex, htop, mandel, mandelbulb, matrix, miner, paint, pathtrace, piano, player, raster, raycast, sand,
     seigneurie, sheet, snake, sortviz, video, viewer, wm,
 };
 pub use codecs::{archive, arnsaaz, arnszip};
@@ -185,6 +185,9 @@ pub fn print_splash() {
 pub static BOOTLOADER_CONFIG: BootloaderConfig = {
     let mut config = BootloaderConfig::new_default();
     config.mappings.physical_memory = Some(bootloader_api::config::Mapping::Dynamic);
+    // Default bootloader_api stack is only 80 KiB — too small for TLS/HTTP video streaming
+    // and large PNG/JPEG decoders (miniz_oxide / zune-jpeg), causing silent Triple Faults!
+    config.kernel_stack_size = 512 * 1024;
     config
 };
 
@@ -359,11 +362,20 @@ pub fn hlt_loop() -> ! {
             let pt_on = pathtrace::is_active();
             let ds_on = dirstat::is_active();
             let gb_on = gb::is_active();
+            let bb_on = bytebeat::is_active();
+            let dith_on = dither::is_active();
+            let miner_on = miner::is_active();
 
-            if matrix_on || fire_on || snake_on || piano_on || gfx_on || raycast_on || grapher_on || editor_on || sand_on || wm_on || mandel_on || breakout_on || paint_on || viewer_on || browser_on || raster_on || sheet_on || hex_on || htop_on || sort_on || video_on || seig_on || exp_on || player_on || bh_on || bulb_on || fluid_on || pt_on || ds_on || gb_on {
+            if matrix_on || fire_on || snake_on || piano_on || gfx_on || raycast_on || grapher_on || editor_on || sand_on || wm_on || mandel_on || breakout_on || paint_on || viewer_on || browser_on || raster_on || sheet_on || hex_on || htop_on || sort_on || video_on || seig_on || exp_on || player_on || bh_on || bulb_on || fluid_on || pt_on || ds_on || gb_on || bb_on || dith_on || miner_on {
                 was_active = true;
                 if gb_on {
                     gb::update();
+                } else if bb_on {
+                    bytebeat::update();
+                } else if dith_on {
+                    dither::update();
+                } else if miner_on {
+                    miner::update();
                 } else if bh_on {
                     blackhole::update();
                 } else if bulb_on {
@@ -446,9 +458,50 @@ pub fn hlt_loop() -> ! {
     }
 }
 
+/// Zero-allocation fixed-capacity UTF-8 buffer for `#[panic_handler]` (safe during OOM!).
+struct PanicBuf<const N: usize> {
+    buf: [u8; N],
+    len: usize,
+}
+
+impl<const N: usize> PanicBuf<N> {
+    const fn new() -> Self {
+        Self { buf: [0; N], len: 0 }
+    }
+    fn as_str(&self) -> &str {
+        core::str::from_utf8(&self.buf[..self.len]).unwrap_or("")
+    }
+}
+
+impl<const N: usize> core::fmt::Write for PanicBuf<N> {
+    fn write_str(&mut self, s: &str) -> core::fmt::Result {
+        for ch in s.chars() {
+            let mut tmp = [0u8; 4];
+            let bytes = ch.encode_utf8(&mut tmp).as_bytes();
+            if self.len + bytes.len() > N {
+                break;
+            }
+            self.buf[self.len..self.len + bytes.len()].copy_from_slice(bytes);
+            self.len += bytes.len();
+        }
+        Ok(())
+    }
+}
+
 #[panic_handler]
 fn panic(info: &PanicInfo) -> ! {
+    use core::fmt::Write;
+    use core::sync::atomic::{AtomicBool, Ordering};
+
     x86_64::instructions::interrupts::disable();
+
+    // Prevent recursive OOM panic -> stack overflow -> Triple Fault (WHPX exit code 4)
+    static IN_PANIC: AtomicBool = AtomicBool::new(false);
+    if IN_PANIC.swap(true, Ordering::SeqCst) {
+        loop {
+            x86_64::instructions::hlt();
+        }
+    }
 
     // Retro descending glitch siren on PC speaker
     for freq in [880u32, 660, 440, 220, 140] {
@@ -468,20 +521,22 @@ fn panic(info: &PanicInfo) -> ! {
         }
     }
 
-    let loc = match info.location() {
+    let mut msg = PanicBuf::<512>::new();
+    match info.location() {
         Some(l) => {
             let file = l.file();
             let short = file
                 .rsplit(|c| c == '\\' || c == '/')
                 .next()
                 .unwrap_or(file);
-            alloc::format!("{}:{}:{}", short, l.line(), l.column())
+            let _ = write!(msg, "Location: {}:{}:{}  |  {}", short, l.line(), l.column(), info.message());
         }
-        None => alloc::string::String::from("unknown"),
-    };
-    let msg = alloc::format!("Location: {}  |  {}", loc, info.message());
+        None => {
+            let _ = write!(msg, "Location: unknown  |  {}", info.message());
+        }
+    }
     let secs = interrupts::ticks() / interrupts::TIMER_HZ;
-    let (used, free, total) = allocator::stats();
+    let (used, free, total) = allocator::try_stats();
     let pct = (used * 100) / total.max(1);
     let dt = rtc::read_datetime();
 
@@ -516,7 +571,13 @@ fn panic(info: &PanicInfo) -> ! {
     } else if explorer::is_active() {
         "ArnsExplorer HD"
     } else if dirstat::is_active() {
-        "ArnsDirStat (Disk Usage Treemap)"
+        "ArnsDirStat"
+    } else if dither::is_active() {
+        "ArnsDither 2.0"
+    } else if bytebeat::is_active() {
+        "ArnsByteBeat 2.0"
+    } else if gb::is_active() {
+        "ArnsGB Studio"
     } else if player::is_active() {
         "ArnsPlayer HD"
     } else if video::is_active() {
@@ -543,51 +604,45 @@ fn panic(info: &PanicInfo) -> ! {
         "Shell / Kernel"
     };
 
-    let stats1 = alloc::format!(
-        "ArnsOS v{} | Uptime: {}s | RTC: {:04}-{:02}-{:02} {:02}:{:02}:{:02} UTC | Ctx: {}",
+    let mut stats1 = PanicBuf::<160>::new();
+    let _ = write!(
+        stats1,
+        "ArnsOS v{} | Uptime: {}s | RTC: {:04}-{:02}-{:02} {:02}:{:02}:{:02} | Ctx: {}",
         env!("CARGO_PKG_VERSION"), secs, dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second, active_app
     );
-    let stats2 = alloc::format!(
+    let mut stats2 = PanicBuf::<160>::new();
+    let _ = write!(
+        stats2,
         "Heap   : {} / {} KiB ({}% used, {} KiB free) | Cores: {} | SIMD: {} | {}x{}",
         used / 1024, total / 1024, pct, free / 1024,
         smp::online_cpus(), ai::detect_simd_tier().name(), fb_w, fb_h
     );
-    let stats3 = alloc::format!(
+    let mut stats3 = PanicBuf::<160>::new();
+    let _ = write!(
+        stats3,
         "IRQ/IO : kbd={} mouse={} ticks={} | Audio: {} | FS: {}",
         interrupts::kbd_irqs(), interrupts::mouse_irqs(), interrupts::ticks(),
         ac97::backend_name(), ramfs::backend_name()
     );
-    let regs1 = alloc::format!(
-        "CPU    : RIP=0x{:016X}  RSP=0x{:016X}  RBP=0x{:016X}",
-        rip, rsp, rbp
-    );
-    let regs2 = alloc::format!(
-        "CTRL   : CR0=0x{:08X}  CR2=0x{:016X}  CR3=0x{:016X}  CR4=0x{:08X}",
-        cr0, cr2, cr3, cr4
-    );
-    let regs3 = alloc::format!(
-        "FLAGS  : RFLAGS=0x{:016X}  CS=0x{:04X}  SS=0x{:04X}",
-        rflags, cs, ss
-    );
+    let mut regs1 = PanicBuf::<128>::new();
+    let _ = write!(regs1, "CPU    : RIP=0x{:016X}  RSP=0x{:016X}  RBP=0x{:016X}", rip, rsp, rbp);
+    let mut regs2 = PanicBuf::<128>::new();
+    let _ = write!(regs2, "CTRL   : CR0=0x{:08X}  CR2=0x{:016X}  CR3=0x{:016X}  CR4=0x{:08X}", cr0, cr2, cr3, cr4);
+    let mut regs3 = PanicBuf::<128>::new();
+    let _ = write!(regs3, "FLAGS  : RFLAGS=0x{:016X}  CS=0x{:04X}  SS=0x{:04X}", rflags, cs, ss);
 
-    // Safe stack hex dump (3 rows of 16 bytes from RSP)
-    let mut stack_lines: [alloc::string::String; 3] = [
-        alloc::string::String::new(),
-        alloc::string::String::new(),
-        alloc::string::String::new(),
-    ];
+    let mut stack_lines = [PanicBuf::<96>::new(), PanicBuf::<96>::new(), PanicBuf::<96>::new()];
     for r in 0..3usize {
         let addr = rsp.wrapping_add((r * 16) as u64);
-        let mut s = alloc::format!("STACK  0x{:016X}: ", addr);
+        let _ = write!(stack_lines[r], "STACK  0x{:016X}: ", addr);
         for k in 0..16usize {
             let b = unsafe { *((addr + k as u64) as *const u8) };
-            s.push_str(&alloc::format!("{:02X} ", b));
+            let _ = write!(stack_lines[r], "{:02X} ", b);
         }
-        stack_lines[r] = s;
     }
 
-    // Best-effort RBP frame-pointer backtrace (up to 4 return addresses)
-    let mut bt_line = alloc::string::String::from("TRACE  : ");
+    let mut bt_line = PanicBuf::<160>::new();
+    let _ = write!(bt_line, "TRACE  : ");
     let mut cur_rbp = rbp;
     let mut frames_found = 0usize;
     for depth in 0..4usize {
@@ -600,9 +655,9 @@ fn panic(info: &PanicInfo) -> ! {
             break;
         }
         if depth > 0 {
-            bt_line.push_str(" -> ");
+            let _ = write!(bt_line, " -> ");
         }
-        bt_line.push_str(&alloc::format!("#{}:0x{:X}", depth, ret_rip));
+        let _ = write!(bt_line, "#{}:0x{:X}", depth, ret_rip);
         frames_found += 1;
         if next_rbp <= cur_rbp {
             break;
@@ -610,7 +665,7 @@ fn panic(info: &PanicInfo) -> ! {
         cur_rbp = next_rbp;
     }
     if frames_found == 0 {
-        bt_line.push_str("(frame pointers omitted in release LTO)");
+        let _ = write!(bt_line, "(frame pointers omitted in release LTO)");
     }
 
     let mut t: u32 = 0;
@@ -680,7 +735,7 @@ fn panic(info: &PanicInfo) -> ! {
 
             let max_chars = (box_w.saturating_sub(24)) / 8;
             let mut row = 0usize;
-            let bytes = msg.as_bytes();
+            let bytes = msg.as_str().as_bytes();
             let mut pos = 0usize;
             while pos < bytes.len() && row < 6 {
                 let end = (pos + max_chars).min(bytes.len());
@@ -691,17 +746,17 @@ fn panic(info: &PanicInfo) -> ! {
                 row += 1;
             }
 
-            f.draw_str_8x8(box_x, box_y + box_h + 16, &stats1, 160, 240, 255, 1);
-            f.draw_str_8x8(box_x, box_y + box_h + 34, &stats2, 130, 255, 180, 1);
-            f.draw_str_8x8(box_x, box_y + box_h + 52, &stats3, 185, 200, 245, 1);
-            f.draw_str_8x8(box_x, box_y + box_h + 76, &regs1, 255, 195, 110, 1);
-            f.draw_str_8x8(box_x, box_y + box_h + 94, &regs2, 255, 195, 110, 1);
-            f.draw_str_8x8(box_x, box_y + box_h + 112, &regs3, 255, 195, 110, 1);
-            f.draw_str_8x8(box_x, box_y + box_h + 136, &bt_line, 240, 150, 255, 1);
+            f.draw_str_8x8(box_x, box_y + box_h + 16, stats1.as_str(), 160, 240, 255, 1);
+            f.draw_str_8x8(box_x, box_y + box_h + 34, stats2.as_str(), 130, 255, 180, 1);
+            f.draw_str_8x8(box_x, box_y + box_h + 52, stats3.as_str(), 185, 200, 245, 1);
+            f.draw_str_8x8(box_x, box_y + box_h + 76, regs1.as_str(), 255, 195, 110, 1);
+            f.draw_str_8x8(box_x, box_y + box_h + 94, regs2.as_str(), 255, 195, 110, 1);
+            f.draw_str_8x8(box_x, box_y + box_h + 112, regs3.as_str(), 255, 195, 110, 1);
+            f.draw_str_8x8(box_x, box_y + box_h + 136, bt_line.as_str(), 240, 150, 255, 1);
             for r in 0..3usize {
                 let sy = box_y + box_h + 158 + r * 16;
                 if sy + 18 < oy + ch.saturating_sub(36) {
-                    f.draw_str_8x8(box_x, sy, &stack_lines[r], 150, 175, 210, 1);
+                    f.draw_str_8x8(box_x, sy, stack_lines[r].as_str(), 150, 175, 210, 1);
                 }
             }
             f.draw_str_8x8(

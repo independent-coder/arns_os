@@ -1061,6 +1061,12 @@ pub fn process_keyboard_events() {
                     crate::explorer::handle_key(key);
                 } else if crate::dirstat::is_active() {
                     crate::dirstat::handle_key(key);
+                } else if crate::bytebeat::is_active() {
+                    crate::bytebeat::handle_key(key);
+                } else if crate::dither::is_active() {
+                    crate::dither::handle_key(key);
+                } else if crate::miner::is_active() {
+                    crate::miner::handle_key(key);
                 } else if crate::player::is_active() {
                     crate::player::handle_key(key);
                 } else {

@@ -35,9 +35,9 @@ pub fn fmt_size(bytes: u64) -> String {
 }
 
 const COMMANDS: &[&str] = &[
-    "aaz", "about", "ai", "append", "arnsmpeg", "audio", "beep", "bench", "bg", "breakout", "browse", "calc", "cat", "cd", "clear", "color", "cpuid", "crunch", "curl",
-    "date", "df", "dirstat", "windirstat", "dhcp", "echo", "edit", "env", "excel", "explorer", "fat32", "fetch", "ffmpeg", "files", "fire", "fluid", "fm", "font", "fps", "ftpd", "gameboy", "gargantua", "gb", "getexif", "gfx", "graph", "grep", "head", "help", "hex", "hexdump", "history", "htop", "httpd", "httpget", "keymap", "kill", "locale", "ls", "lsblk", "lspci", "lsusb", "mandel", "mandelbulb", "bulb", "smoke", "bh", "blackhole", "pathtrace", "pt",
-    "matrix", "mem", "mkdir", "mkfile", "mute", "mv", "net", "nslookup", "ntfs", "paint", "panic", "piano", "ping", "play", "ps", "pwd", "raster", "raycast", "reboot", "ren", "rename", "res", "rm", "rmdir", "run", "sand", "scale", "seigneurie", "service", "set", "snake", "sort", "sortviz", "sound", "spawn",
+    "aaz", "about", "ai", "append", "arnsmpeg", "audio", "bb", "beep", "bench", "bg", "breakout", "browse", "btc", "bytebeat", "calc", "cat", "cd", "clear", "color", "cpuid", "crunch", "curl",
+    "date", "df", "dirstat", "dither", "ditherboy", "windirstat", "dhcp", "echo", "edit", "env", "excel", "explorer", "fat32", "fetch", "ffmpeg", "files", "fire", "fluid", "fm", "font", "fps", "ftpd", "gameboy", "gargantua", "gb", "getexif", "gfx", "graph", "grep", "head", "help", "hex", "hexdump", "history", "htop", "httpd", "httpget", "keymap", "kill", "locale", "ls", "lsblk", "lspci", "lsusb", "mandel", "mandelbulb", "bulb", "smoke", "bh", "blackhole", "pathtrace", "pt",
+    "matrix", "mem", "miner", "mkdir", "mkfile", "mute", "mv", "net", "nslookup", "ntfs", "paint", "panic", "piano", "ping", "play", "ps", "pwd", "raster", "raycast", "reboot", "ren", "rename", "res", "rm", "rmdir", "run", "sand", "scale", "seigneurie", "service", "set", "snake", "sort", "sortviz", "sound", "spawn",
     "speedtest", "splash", "ss", "sshd", "sync", "table", "time", "timezone", "top", "torrent", "touch", "tz", "unset", "unzip", "uptime", "video", "view", "wm", "write", "zip",
     "screenshot", "sheet",
 ];
@@ -337,6 +337,9 @@ pub fn handle_key(key: DecodedKey) {
                 && !crate::video::is_active()
                 && !crate::seigneurie::is_active()
                 && !crate::gb::is_active()
+                && !crate::bytebeat::is_active()
+                && !crate::dither::is_active()
+                && !crate::miner::is_active()
                 && !crate::explorer::is_active()
                 && !crate::dirstat::is_active()
                 && !crate::player::is_active()
@@ -602,6 +605,12 @@ pub fn exec_remote(line: &str) -> String {
             | "seigneurie"
             | "gb"
             | "gameboy"
+            | "bytebeat"
+            | "bb"
+            | "dither"
+            | "ditherboy"
+            | "miner"
+            | "btc"
             | "piano"
             | "edit"
             | "sheet"
@@ -1094,7 +1103,7 @@ fn execute_single(line: &str) {
         if matches!(
             first,
             "wm" | "snake" | "breakout" | "paint" | "mandel" | "fire" | "matrix"
-                | "raycast" | "sand" | "seigneurie" | "gb" | "gameboy" | "piano" | "edit" | "sheet" | "excel"
+                | "raycast" | "sand" | "seigneurie" | "gb" | "gameboy" | "bytebeat" | "bb" | "dither" | "ditherboy" | "miner" | "btc" | "piano" | "edit" | "sheet" | "excel"
                 | "hex" | "hexdump" | "htop" | "top" | "sort" | "sortviz" | "video" | "playvid" | "view" | "raster"
                 | "graph" | "browse" | "web" | "gfx" | "clear" | "reboot" | "panic"
         ) {
@@ -1243,6 +1252,9 @@ fn execute_single(line: &str) {
                         ("sand", "HD Falling Sand physics sandbox"),
                         ("seigneurie", "La Seigneurie — Nouvelle-France (1665) sim"),
                         ("gb / gameboy", "ArnsGB — Pure-Rust Game Boy (DMG) emulator (.gb/.sav)"),
+                        ("bytebeat / bb", "ArnsByteBeat Studio — Real-time ByteBeat synth & fractal"),
+                        ("dither / ditherboy", "ArnsDither — DitherBoy retro dithering & palette studio"),
+                        ("miner / btc", "ArnsMiner — Multi-core SMP Bitcoin SHA-256d & Stratum miner"),
                         ("piano", "HD oscilloscope + 16-bit stereo synth piano"),
                     ],
                 ),
@@ -3946,6 +3958,16 @@ fn execute_single(line: &str) {
         }
         "gb" | "gameboy" => {
             crate::gb::start(arg);
+        }
+        "bytebeat" | "bb" => {
+            crate::bytebeat::start(arg);
+        }
+        "dither" | "ditherboy" => {
+            let opt = if arg.is_empty() { None } else { Some(arg) };
+            crate::dither::start(opt);
+        }
+        "miner" | "btc" => {
+            crate::miner::start(arg);
         }
         "sheet" | "excel" => {
             let (in_fat, cwd) = cwd_is_fat32();
