@@ -328,7 +328,9 @@ pub fn hlt_loop() -> ! {
             sound::tick();
             perf_hud::tick();
 
-            services::poll();
+            if !miner::uses_net() {
+                services::poll();
+            }
             ac97::poll();
             sched::reap_finished();
 

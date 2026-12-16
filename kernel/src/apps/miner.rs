@@ -30,6 +30,12 @@ const TOP_H: usize = 36;
 const BOT_H: usize = 24;
 
 static ACTIVE: AtomicBool = AtomicBool::new(false);
+static STRATUM_NET_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+/// True while ArnsMiner owns the NIC for Stratum TCP so background `services::poll()` doesn't steal packets.
+pub fn uses_net() -> bool {
+    ACTIVE.load(Ordering::Relaxed) && STRATUM_NET_ACTIVE.load(Ordering::Relaxed)
+}
 
 // ============================================================================
 // Pure-Rust SHA-256 + Bitcoin Midstate Double-SHA256 Engine
@@ -363,9 +369,11 @@ impl StratumClient {
 
         if !send_tcp_segment(self.dst_ip, self.src_port, self.port, self.seq, 0, 0x02, &[]) {
             self.phase = StratumPhase::Error;
+            STRATUM_NET_ACTIVE.store(false, Ordering::SeqCst);
             push_log(logs, String::from("Stratum: TCP SYN failed"), (247, 118, 142));
             return;
         }
+        STRATUM_NET_ACTIVE.store(true, Ordering::SeqCst);
         self.phase = StratumPhase::Connecting;
         self.last_rx_tick = interrupts::ticks();
         push_log(
@@ -401,9 +409,11 @@ impl StratumClient {
             if et != ETHERTYPE_IPV4 || len < 34 {
                 continue;
             }
-            let ip = &buf[14..len];
-            let ihl = ((ip[0] & 0x0F) as usize) * 4;
-            if ip[9] != IP_PROTO_TCP || ip.len() < ihl + 20 {
+            let ip_raw = &buf[14..len];
+            let ihl = ((ip_raw[0] & 0x0F) as usize) * 4;
+            let ip_total = u16::from_be_bytes([ip_raw[2], ip_raw[3]]) as usize;
+            let ip = &ip_raw[..ip_total.min(ip_raw.len())];
+            if ip.len() < ihl + 20 || ip[9] != IP_PROTO_TCP {
                 continue;
             }
             if ip[12..16] != self.dst_ip {
@@ -439,6 +449,7 @@ impl StratumClient {
             if (flags & 0x05) != 0 {
                 // RST or FIN
                 self.phase = StratumPhase::Error;
+                STRATUM_NET_ACTIVE.store(false, Ordering::SeqCst);
                 push_log(logs, String::from("Stratum: Pool closed connection"), (247, 118, 142));
                 break;
             }
@@ -477,65 +488,106 @@ impl StratumClient {
             push_log(logs, format!("Stratum: Subscribed (en1={})", self.extranonce1), (158, 206, 106));
         } else if line.contains("\"id\":2") && line.contains("true") {
             push_log(logs, format!("Stratum: Authorized worker {}", ui::trunc_str(&self.wallet, 18)), (158, 206, 106));
-        } else if line.contains("mining.notify") {
-            let quotes = extract_quoted_strings(line);
-            // Typical Stratum notify strings: [method, job_id, prevhash, coinb1, coinb2, ...merkle..., version, nbits, ntime]
-            if let Some(m_idx) = quotes.iter().position(|s| s == "mining.notify") {
-                let rem = &quotes[m_idx + 1..];
-                if rem.len() >= 7 {
-                    self.job_id = rem[0].clone();
-                    let prev_hex = &rem[1];
-                    let coinb1 = &rem[2];
-                    let coinb2 = &rem[3];
-                    let n = rem.len();
-                    let ver_hex = &rem[n - 3];
-                    let nbits_hex = &rem[n - 2];
-                    let ntime_hex = &rem[n - 1];
-                    self.ntime_hex = ntime_hex.clone();
-
-                    // Build coinbase & merkle root
-                    let en2 = "00000001";
-                    let cb_hex = format!("{}{}{}{}", coinb1, self.extranonce1, en2, coinb2);
-                    let mut merkle = sha256d_bytes(&hex_to_bytes(&cb_hex));
-                    for br in &rem[4..n - 3] {
-                        let br_bytes = hex_to_bytes(br);
-                        if br_bytes.len() == 32 {
-                            let mut pair = [0u8; 64];
-                            pair[..32].copy_from_slice(&merkle);
-                            pair[32..].copy_from_slice(&br_bytes);
-                            merkle = sha256d_bytes(&pair);
+        } else if line.contains("mining.set_difficulty") {
+            // Parse difficulty number inside `"params":[10000]`
+            if let Some(p) = line.find("\"params\"") {
+                if let Some(lb) = line[p..].find('[') {
+                    let rest = &line[p + lb + 1..];
+                    let num_str: String = rest
+                        .chars()
+                        .skip_while(|c| !c.is_ascii_digit())
+                        .take_while(|c| c.is_ascii_digit())
+                        .collect();
+                    if let Ok(diff) = num_str.parse::<u64>() {
+                        if diff > 0 {
+                            // Pool diff 1 = 32 leading zero bits; diff D = 32 + floor(log2(D))
+                            let extra = 63 - diff.leading_zeros();
+                            self.pool_diff_bits = (32 + extra).min(64);
                         }
                     }
-
-                    let mut hdr = [0u8; 80];
-                    let ver_b = hex_to_bytes(ver_hex);
-                    if ver_b.len() == 4 {
-                        hdr[0..4].copy_from_slice(&[ver_b[3], ver_b[2], ver_b[1], ver_b[0]]);
-                    }
-                    let prev_b = hex_to_bytes(prev_hex);
-                    if prev_b.len() == 32 {
-                        for chunk in 0..8 {
-                            let o = chunk * 4;
-                            hdr[4 + o] = prev_b[o + 3];
-                            hdr[4 + o + 1] = prev_b[o + 2];
-                            hdr[4 + o + 2] = prev_b[o + 1];
-                            hdr[4 + o + 3] = prev_b[o];
-                        }
-                    }
-                    hdr[36..68].copy_from_slice(&merkle);
-                    let nt_b = hex_to_bytes(ntime_hex);
-                    if nt_b.len() == 4 {
-                        hdr[68..72].copy_from_slice(&[nt_b[3], nt_b[2], nt_b[1], nt_b[0]]);
-                    }
-                    let nb_b = hex_to_bytes(nbits_hex);
-                    if nb_b.len() == 4 {
-                        hdr[72..76].copy_from_slice(&[nb_b[3], nb_b[2], nb_b[1], nb_b[0]]);
-                    }
-
-                    self.phase = StratumPhase::Mining;
-                    push_log(logs, format!("Stratum: New Job #{} (ntime={})", ui::trunc_str(&self.job_id, 10), ntime_hex), (247, 178, 56));
-                    return Some(hdr);
                 }
+            }
+            push_log(logs, format!("Stratum: Pool diff set (target >= {}z)", self.pool_diff_bits), (125, 207, 255));
+        } else if line.contains("mining.notify") {
+            // Extract ONLY inside `"params":[...]` (matching outer bracket depth) so trailing `"id"/"method"` aren't included!
+            let params_slice = if let Some(p) = line.find("\"params\"") {
+                if let Some(lb) = line[p..].find('[') {
+                    let s = &line[p + lb..];
+                    let mut depth = 0i32;
+                    let mut end = s.len();
+                    for (idx, b) in s.bytes().enumerate() {
+                        if b == b'[' {
+                            depth += 1;
+                        } else if b == b']' {
+                            depth -= 1;
+                            if depth == 0 {
+                                end = idx + 1;
+                                break;
+                            }
+                        }
+                    }
+                    &s[..end]
+                } else {
+                    line
+                }
+            } else {
+                line
+            };
+            let rem = extract_quoted_strings(params_slice);
+            // Stratum notify params: [job_id, prevhash, coinb1, coinb2, ...merkle..., version, nbits, ntime]
+            if rem.len() >= 7 {
+                self.job_id = rem[0].clone();
+                let prev_hex = &rem[1];
+                let coinb1 = &rem[2];
+                let coinb2 = &rem[3];
+                let n = rem.len();
+                let ver_hex = &rem[n - 3];
+                let nbits_hex = &rem[n - 2];
+                let ntime_hex = &rem[n - 1];
+                self.ntime_hex = ntime_hex.clone();
+
+                // Build coinbase & merkle root
+                let en2 = "00000001";
+                let cb_hex = format!("{}{}{}{}", coinb1, self.extranonce1, en2, coinb2);
+                let mut merkle = sha256d_bytes(&hex_to_bytes(&cb_hex));
+                for br in &rem[4..n - 3] {
+                    let br_bytes = hex_to_bytes(br);
+                    if br_bytes.len() == 32 {
+                        let mut pair = [0u8; 64];
+                        pair[..32].copy_from_slice(&merkle);
+                        pair[32..].copy_from_slice(&br_bytes);
+                        merkle = sha256d_bytes(&pair);
+                    }
+                }
+
+                let mut hdr = [0u8; 80];
+                let ver_b = hex_to_bytes(ver_hex);
+                if ver_b.len() == 4 {
+                    hdr[0..4].copy_from_slice(&[ver_b[3], ver_b[2], ver_b[1], ver_b[0]]);
+                }
+                let prev_b = hex_to_bytes(prev_hex);
+                if prev_b.len() == 32 {
+                    for chunk in 0..8 {
+                        let o = chunk * 4;
+                        hdr[4 + o] = prev_b[o + 3];
+                        hdr[4 + o + 1] = prev_b[o + 2];
+                        hdr[4 + o + 2] = prev_b[o + 1];
+                        hdr[4 + o + 3] = prev_b[o];
+                    }
+                }
+                hdr[36..68].copy_from_slice(&merkle);
+                let nt_b = hex_to_bytes(ntime_hex);
+                if nt_b.len() == 4 {
+                    hdr[68..72].copy_from_slice(&[nt_b[3], nt_b[2], nt_b[1], nt_b[0]]);
+                }
+                let nb_b = hex_to_bytes(nbits_hex);
+                if nb_b.len() == 4 {
+                    hdr[72..76].copy_from_slice(&[nb_b[3], nb_b[2], nb_b[1], nb_b[0]]);
+                }
+
+                self.phase = StratumPhase::Mining;
+                push_log(logs, format!("Stratum: New Job #{} (ntime={})", ui::trunc_str(&self.job_id, 10), ntime_hex), (247, 178, 56));
+                return Some(hdr);
             }
         } else if line.contains("\"id\":4") && line.contains("true") {
             self.shares_accepted += 1;
@@ -656,6 +708,7 @@ fn setup_mode(st: &mut MinerState, mode: MinerMode) {
 
     match mode {
         MinerMode::SoloLocal => {
+            STRATUM_NET_ACTIVE.store(false, Ordering::SeqCst);
             let prev = [0u8; 32];
             st.block_height = 1;
             st.header = build_local_header(st.block_height, &prev, st.difficulty_bits);
@@ -667,6 +720,7 @@ fn setup_mode(st: &mut MinerState, mode: MinerMode) {
             push_log(&mut st.logs, format!("Solo Local started (target: {} leading zero bits)", st.difficulty_bits), (247, 178, 56));
         }
         MinerMode::GenesisVerify => {
+            STRATUM_NET_ACTIVE.store(false, Ordering::SeqCst);
             st.header = satoshi_genesis_header();
             let (m, t) = compute_midstate(&st.header);
             st.midstate = m;
@@ -765,6 +819,7 @@ pub fn start(arg: &str) {
 
 pub fn close_silent() {
     ACTIVE.store(false, Ordering::SeqCst);
+    STRATUM_NET_ACTIVE.store(false, Ordering::SeqCst);
     *STATE.lock() = None;
 }
 
@@ -1000,6 +1055,7 @@ pub fn update() {
                     st.best_zeros = 0;
                 }
                 MinerMode::GenesisVerify => {
+            STRATUM_NET_ACTIVE.store(false, Ordering::SeqCst);
                     st.genesis_verified = true;
                     st.blocks_found += 1;
                     push_log(
