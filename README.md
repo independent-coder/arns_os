@@ -8,7 +8,7 @@
 /_/  |_/_/  /_/ /_/____/\____//____/
 ```
 
-# ArnsOS `v1.5.0`
+# ArnsOS `v1.6.0`
 
 **A freestanding 64-bit (`x86_64`) operating system written 100% in pure Rust (`#![no_std]`, 0% C)**  
 Booting natively on **QEMU (BIOS & UEFI OVMF)** and **real bare-metal PCs** — from a 2010 4 GB laptop to a 12-core UEFI desktop — in a **~12 MiB** image.
@@ -34,7 +34,7 @@ Booting natively on **QEMU (BIOS & UEFI OVMF)** and **real bare-metal PCs** — 
 
 ## 📸 Screenshots
 
-*All screenshots below were captured natively inside ArnsOS (`v1.3.0`–`v1.5.0`, December 2026) using the built-in pure-Rust screenshot engine (`F12` / `screenshot`). Visuals and UI are subject to change as development progresses.*
+*All screenshots below were captured natively inside ArnsOS (`v1.3.0`–`v1.6.0`, December 2026) using the built-in pure-Rust screenshot engine (`F12` / `screenshot`). Visuals and UI are subject to change as development progresses.*
 
 ### Real-Time 3D, Raytracing & Physics (`arns_render`)
 
@@ -206,7 +206,7 @@ Booting natively on **QEMU (BIOS & UEFI OVMF)** and **real bare-metal PCs** — 
   - *Audio (8 decode → 6 encode)*: **FLAC, QOA, AAZ1, WAV, AIFF, AU** + **AAC-LC/HE-AAC** decode (`rusty_aac`).
   - *Video*: **H.264/AVC encoding**, audio extraction (`-vn`), frame thumbnails (`-ss`), AVI trim/remux.
   - *Archives*: **ZIP, RAR4 & RAR5 extract, Bzip2, Zstd, XZ/LZMA, Brotli, LZ4, Snappy, GZIP, TAR, ArnsZip**.
-- **ArnsScript 2.0** (`run`, `arns` REPL): interpreted language with lists, functions, 40+ OS/file/shell builtins, and a **60 FPS HD 2D Game API** (`bounce.as`) — see [ARNSSCRIPT.md](ARNSSCRIPT.md).
+- **ArnsScript 3.0** (`run`, `arns` REPL): interpreted language with lists, functions, 40+ OS/file/shell builtins, and a **60 FPS HD 2D Game API** (`bounce.as`) — see [ARNSSCRIPT.md](ARNSSCRIPT.md).
 - **UNIX Shell Pipelines, Chaining & Redirections** (`shell.rs`): quote-aware command chaining (`;`, `&&`), multi-stage pipelines (`|`), file redirections (`>`, `>>`), and built-in pipe filters (`grep`, `head`, `tail`, `wc`, `sort`, `cat`, `tee`).
 - **ArnsEdit 2.0 (`edit`)**, **ArnsHex (`hex`)**, **ArnsSheet (`sheet`)**, **ArnsExif (`getexif`)** (streaming anti-OOM metadata inspector for MP4/H.264/AAC/EXIF/PNG/WebP/FLAC/archives), and **HD Console** (`scale 1|1.5|2`, 512-line scrollback, `fetch`, `help`).
 

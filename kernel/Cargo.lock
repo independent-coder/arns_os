@@ -78,7 +78,7 @@ checksum = "57b212daf2e827b1ccdd778b7eb48ba433e58cb0e4f27b43cd6b7a608425a014"
 
 [[package]]
 name = "arns_ai"
-version = "1.5.0"
+version = "1.6.0"
 dependencies = [
  "libm",
  "spin",
@@ -86,7 +86,7 @@ dependencies = [
 
 [[package]]
 name = "arns_codecs"
-version = "1.5.0"
+version = "1.6.0"
 dependencies = [
  "compcol",
  "miniz_oxide",
@@ -94,7 +94,7 @@ dependencies = [
 
 [[package]]
 name = "arns_css"
-version = "1.5.0"
+version = "1.6.0"
 dependencies = [
  "simplecss",
  "taffy",
@@ -102,18 +102,18 @@ dependencies = [
 
 [[package]]
 name = "arns_gb"
-version = "1.5.0"
+version = "1.6.0"
 
 [[package]]
 name = "arns_js"
-version = "1.5.0"
+version = "1.6.0"
 dependencies = [
  "quickrs-core",
 ]
 
 [[package]]
 name = "arns_media"
-version = "1.5.0"
+version = "1.6.0"
 dependencies = [
  "rusty_aac",
  "spin",
@@ -122,14 +122,14 @@ dependencies = [
 
 [[package]]
 name = "arns_net"
-version = "1.5.0"
+version = "1.6.0"
 dependencies = [
  "spin",
 ]
 
 [[package]]
 name = "arns_os"
-version = "1.5.0"
+version = "1.6.0"
 dependencies = [
  "aes",
  "aes-gcm",
@@ -175,14 +175,14 @@ dependencies = [
 
 [[package]]
 name = "arns_render"
-version = "1.5.0"
+version = "1.6.0"
 dependencies = [
  "libm",
 ]
 
 [[package]]
 name = "arns_ui"
-version = "1.5.0"
+version = "1.6.0"
 
 [[package]]
 name = "arrayvec"
