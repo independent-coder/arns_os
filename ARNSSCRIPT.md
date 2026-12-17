@@ -1,6 +1,6 @@
-# ArnsScript 2.0 Reference (`.as`)
+# ArnsScript 3.0 Reference (`.as`)
 
-**ArnsScript 2.0** is a full-featured interpreted scripting language built directly into **ArnsOS** (`kernel/src/script.rs`).
+**ArnsScript 3.0** is a full-featured interpreted scripting language built directly into **ArnsOS** (`kernel/src/script.rs`).
 You can run scripts from the shell (`run myprog.as [args...]`), execute one-liners (`run -e "print 2 ** 10"`), code interactively in the **REPL** (`arns` or `script`), or develop inside **ArnsEdit 2.0** (`edit myprog.as`, press **`F5`** to Save & Run).
 
 Scripts work seamlessly on both **ArnsFS** and **FAT32 / USB** (`/fat/...`), and console loops can be aborted cleanly at any time with **`Esc`**.
@@ -11,9 +11,10 @@ Scripts work seamlessly on both **ArnsFS** and **FAT32 / USB** (`/fat/...`), and
 
 Comments start with `#` or `//`. Variables are dynamically typed and support:
 - **`num`** — 64-bit floating point (`42`, `3.14`, hex `0xFF`)
-- **`str`** — UTF-8 strings (`"hello"`, `'world'`, escapes `\n`, `\r`, `\t`, `\"`, `\'`, `\\`)
+- **`str`** — UTF-8 strings (`"hello"`, `'world'`, escapes `\n`, `\r`, `\t`, `\"`, `\'`, `\\`, and **`${expr}` string interpolation**!)
 - **`bool`** — `true`, `false`
 - **`list`** — heterogeneous dynamic arrays (`[1, "two", [3, 4]]`, negative indexing `arr[-1]`)
+- **`map`** — key-value dictionaries (`{ name: "ArnsOS", cores: 4 }`, dot & bracket indexing `m.name`, `m["cores"]`)
 - **`null`** — empty value
 
 ```text
@@ -23,10 +24,15 @@ let price = 19.99
 let name = "ArnsOS"
 let active = true
 let items = [10, 20, 30]
+let cfg = { host: "example.com", port: 443 }
+
+# String interpolation `${expr}`
+print "Welcome to ${name} (${cfg.host}:${cfg.port}) — total: ${qty * price}"
 
 # Reassign & compound operators (=, +=, -=, *=, /=, %=)
 qty += 2
 items[0] = 99
+cfg.port = 8443
 push items 40
 pop items
 ```
@@ -83,6 +89,19 @@ while true
 end
 ```
 
+### `try` / `catch` / `end` & `import`
+```text
+import "utils.as"
+
+try
+    let body = http_get("https://httpbin.org/json")
+    let obj = json_parse(body)
+    print "Loaded: ${obj.slideshow.title}"
+catch err
+    print "Caught error: ${err}"
+end
+```
+
 ---
 
 ## 4. Functions (Parameters, Local Scope, Recursion & `return`)
@@ -107,8 +126,10 @@ print "fib(10) = " fib(10)
 ### Math
 `abs(x)`, `min(a, b)`, `max(a, b)`, `clamp(x, lo, hi)`, `floor(x)`, `ceil(x)`, `round(x)`, `sqrt(x)`, `sin(x)`, `cos(x)`, `tan(x)`, `atan2(y, x)`, `pow(a, b)`, `log(x)` / `ln(x)`, `exp(x)`, `pi()`, `rand(n)` / `rand(min, max)`
 
-### Strings, Lists & Types
-`len(x)`, `upper(s)`, `lower(s)`, `trim(s)`, `contains(x, sub)`, `replace(s, from, to)`, `substr(s, start, count)`, `split(s, sep)`, `join(list, sep)`, `slice(x, start, end)`, `range(n)` / `range(a, b, step)`, `chr(code)`, `ord(str)`, `int(x)`, `num(x)`, `str(x)`, `bool(x)`, `type(x)`
+### Strings, Lists, Maps, JSON & Types
+- **Strings & Lists:** `len(x)`, `upper(s)`, `lower(s)`, `trim(s)`, `contains(x, sub)`, `replace(s, from, to)`, `substr(s, start, count)`, `split(s, sep)`, `join(list, sep)`, `slice(x, start, end)`, `range(n)` / `range(a, b, step)`, `chr(code)`, `ord(str)`, `int(x)`, `num(x)`, `str(x)`, `bool(x)`, `type(x)`
+- **Maps & JSON:** `keys(m)`, `values(m)`, `has_key(m, k)`, `del_key(m, k)`, `json_parse(str)`, `json_stringify(val)`
+- **System, Crypto & Clipboard:** `date()`, `time()`, `cores()`, `ram_free()`, `clipboard()`, `set_clipboard(str)`, `sha256(str)`, `http_get(url)`, `dns(host)`
 
 ### Console, Audio & Timing
 | Statement / Function | Description |
@@ -159,10 +180,13 @@ Write full 60 FPS double-buffered HD graphical apps and games directly in `.as` 
 | `gfx_clear(r, g, b)` | Clear the backbuffer to RGB color |
 | `gfx_pixel(x, y, r, g, b)` | Plot a single pixel |
 | `gfx_rect(x, y, w, h, r, g, b)` | Draw a filled rectangle |
+| `gfx_rounded_rect(x, y, w, h, rad, r, g, b)` | Draw a filled rounded rectangle |
 | `gfx_box(x, y, w, h, r, g, b)` | Draw a rectangle outline |
 | `gfx_line(x0, y0, x1, y1, r, g, b)` | Draw a Bresenham line |
 | `gfx_circle(cx, cy, rad, r, g, b)` | Draw a filled circle |
 | `gfx_text(x, y, txt, r, g, b [, scale])` | Draw crisp 8×8 scaled bitmap text |
+| `gfx_image(path, x, y, w, h)` | Decode & draw a PNG/JPEG/BMP/IAZ/WebP image onto the framebuffer |
+| `gfx_cursor(x, y)` | Draw the native OS HD mouse cursor |
 | `gfx_present()` | Blit the RAM backbuffer to VRAM (flicker-free) |
 | `key()` | Non-blocking key read (`"esc"`, `"up"`, `"down"`, `"left"`, `"right"`, `"space"`, `"enter"`, `"a"`–`"z"`, `"0"`–`"9"`, or `""`) |
 | `mouse_x()`, `mouse_y()`, `mouse_btn()` | Native HD mouse coordinates & button bitmask (bit 0=L, 1=R, 2=M) |
