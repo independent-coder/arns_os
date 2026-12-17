@@ -48,9 +48,10 @@
       <a class="nav-item" href="#storage">Filesystems &amp; Storage</a>
 
       <div class="nav-section">Developer Manual</div>
-      <a class="nav-item" href="#arnsscript">ArnsScript 2.0 Reference</a>
+      <a class="nav-item" href="#arnsscript">ArnsScript 3.0 Reference</a>
       <a class="nav-item" href="#ring3">Ring 3 ELF &amp; Syscall ABI</a>
       <a class="nav-item" href="#internals">Kernel, Drivers &amp; Hardware</a>
+      <a class="nav-item" href="#credits">Credits &amp; Licenses</a>
     </aside>
 
     <!-- MAIN ARTICLE -->
@@ -310,8 +311,8 @@ cargo run --release -- --uefi --xhci-hid</code></pre>
                 <tr data-cat="files"><td><code>edit</code></td><td><span class="cat-badge cat-files">Files</span></td><td><code>edit &lt;file&gt;</code></td><td>ArnsEdit 2.0 Tokyo Night code editor (<code>F2</code> Save, <code>F5</code> Save &amp; Run ArnsScript).</td></tr>
                 <tr data-cat="files"><td><code>hex</code></td><td><span class="cat-badge cat-files">Files</span></td><td><code>hex &lt;file&gt;</code> / <code>hexdump</code></td><td>Interactive 3-pane HD binary hex &amp; ASCII viewer.</td></tr>
                 <tr data-cat="files"><td><code>sheet</code></td><td><span class="cat-badge cat-files">Files</span></td><td><code>sheet [file]</code> / <code>excel</code></td><td>Interactive HD spreadsheet application with formulas.</td></tr>
-                <tr data-cat="files"><td><code>run</code></td><td><span class="cat-badge cat-files">Files</span></td><td><code>run &lt;file.as&gt; [args]</code> / <code>run -e "&lt;code&gt;"</code></td><td>Execute an ArnsScript 2.0 script file or inline one-liner.</td></tr>
-                <tr data-cat="files"><td><code>arns</code></td><td><span class="cat-badge cat-files">Files</span></td><td><code>arns</code> / <code>script</code></td><td>Launch the interactive ArnsScript 2.0 REPL (<code>as&gt;</code>).</td></tr>
+                <tr data-cat="files"><td><code>run</code></td><td><span class="cat-badge cat-files">Files</span></td><td><code>run &lt;file.as&gt; [args]</code> / <code>run -e "&lt;code&gt;"</code></td><td>Execute an ArnsScript 3.0 script file or inline one-liner.</td></tr>
+                <tr data-cat="files"><td><code>arns</code></td><td><span class="cat-badge cat-files">Files</span></td><td><code>arns</code> / <code>script</code></td><td>Launch the interactive ArnsScript 3.0 REPL (<code>as&gt;</code>).</td></tr>
                 <tr data-cat="files"><td><code>exec</code></td><td><span class="cat-badge cat-files">Files</span></td><td><code>exec &lt;file.elf&gt;</code> / <code>./&lt;file.elf&gt;</code></td><td>Load and execute an isolated Ring 3 ELF64 userspace binary.</td></tr>
 
                 <!-- NETWORKING -->
@@ -499,20 +500,32 @@ ss mode raw            # Set default F12 / PrintScreen hotkey format to BMP</cod
 
         <!-- ARNSSCRIPT -->
         <section id="arnsscript">
-          <h2>ArnsScript 2.0 Reference (<code>.as</code>)</h2>
+          <h2>ArnsScript 3.0 Reference (<code>.as</code>)</h2>
           <p>
-            Built-in interpreted language with dynamic types (<code>num</code>, <code>str</code>, <code>bool</code>, <code>list</code>, <code>null</code>), recursive functions (up to 64 levels), 40+ OS/math/string/network built-ins, and a 60 FPS double-buffered HD 2D Game API. Run with <code>run file.as</code>, <code>run -e "code"</code>, the <code>arns</code> REPL, or <code>F5</code> in <code>edit</code>.
+            Built-in interpreted language with dynamic types (<code>num</code>, <code>str</code>, <code>bool</code>, <code>list</code>, <code>map</code>, <code>null</code>), <code>${expr}</code> string interpolation, <code>import "mod.as"</code> modules, <code>try</code>/<code>catch</code>/<code>end</code> error handling, recursive functions (up to 64 levels), 65+ OS/JSON/HTTP/crypto/math built-ins, and a 60 FPS double-buffered HD 2D Game API. Run with <code>run file.as</code>, <code>run -e "code"</code>, the <code>arns</code> REPL, or <code>F5</code> in <code>edit</code>.
           </p>
           <h3>Standard Library Built-ins</h3>
           <ul>
+            <li><strong>Maps &amp; JSON:</strong> <code>{ key: val }</code> map literals, dot/bracket indexing (<code>obj.key</code>, <code>obj["k"]</code>), <code>keys</code>, <code>values</code>, <code>has_key</code>, <code>del_key</code>, <code>json_parse</code>, <code>json_stringify</code>.</li>
+            <li><strong>Network &amp; Crypto:</strong> <code>http_get</code> (HTTP/HTTPS TLS 1.3), <code>dns</code>, <code>sha256</code>.</li>
             <li><strong>Math:</strong> <code>abs</code>, <code>min</code>, <code>max</code>, <code>clamp</code>, <code>floor</code>, <code>ceil</code>, <code>round</code>, <code>sqrt</code>, <code>sin</code>, <code>cos</code>, <code>tan</code>, <code>atan2</code>, <code>pow</code>, <code>log</code>/<code>ln</code>, <code>exp</code>, <code>pi</code>, <code>rand</code>.</li>
-            <li><strong>Strings &amp; Lists:</strong> <code>len</code>, <code>upper</code>, <code>lower</code>, <code>trim</code>, <code>contains</code>, <code>replace</code>, <code>substr</code>, <code>split</code>, <code>join</code>, <code>slice</code>, <code>range</code>, <code>push</code>, <code>pop</code>, <code>chr</code>, <code>ord</code>, <code>int</code>, <code>num</code>, <code>str</code>, <code>bool</code>, <code>type</code>.</li>
-            <li><strong>OS &amp; Files:</strong> <code>shell</code>, <code>exec</code>, <code>exists</code>, <code>read_file</code>, <code>write_file</code>, <code>append_file</code>, <code>ls</code>, <code>mkdir</code>, <code>rm</code>, <code>args</code>, <code>ticks</code>, <code>ms</code>, <code>uptime</code>, <code>sleep_ms</code>, <code>tone</code>.</li>
-            <li><strong>2D Game &amp; GDI API:</strong> <code>fb_w</code>, <code>fb_h</code>, <code>gfx_clear</code>, <code>gfx_pixel</code>, <code>gfx_rect</code>, <code>gfx_box</code>, <code>gfx_line</code>, <code>gfx_circle</code>, <code>gfx_text</code>, <code>gfx_present</code>, <code>key</code>, <code>mouse_x</code>, <code>mouse_y</code>, <code>mouse_btn</code>, plus <code>patblt</code>, <code>bitblt</code>, <code>stretchblt</code>.</li>
+            <li><strong>Strings &amp; Lists:</strong> <code>"${expr}"</code> interpolation, <code>len</code>, <code>upper</code>, <code>lower</code>, <code>trim</code>, <code>contains</code>, <code>replace</code>, <code>substr</code>, <code>split</code>, <code>join</code>, <code>slice</code>, <code>range</code>, <code>push</code>, <code>pop</code>, <code>chr</code>, <code>ord</code>, <code>int</code>, <code>num</code>, <code>str</code>, <code>bool</code>, <code>type</code>.</li>
+            <li><strong>OS, System &amp; Files:</strong> <code>shell</code>, <code>exec</code>, <code>import</code>, <code>exists</code>, <code>read_file</code>, <code>write_file</code>, <code>append_file</code>, <code>ls</code>, <code>mkdir</code>, <code>rm</code>, <code>args</code>, <code>date</code>, <code>time</code>, <code>cores</code>, <code>ram_free</code>, <code>clipboard</code>, <code>set_clipboard</code>, <code>ticks</code>, <code>ms</code>, <code>uptime</code>, <code>sleep_ms</code>, <code>tone</code>.</li>
+            <li><strong>2D Game &amp; GDI API:</strong> <code>fb_w</code>, <code>fb_h</code>, <code>gfx_clear</code>, <code>gfx_pixel</code>, <code>gfx_rect</code>, <code>gfx_rounded_rect</code>, <code>gfx_box</code>, <code>gfx_line</code>, <code>gfx_circle</code>, <code>gfx_text</code>, <code>gfx_image</code>, <code>gfx_cursor</code>, <code>gfx_present</code>, <code>key</code>, <code>mouse_x</code>, <code>mouse_y</code>, <code>mouse_btn</code>, plus <code>patblt</code>, <code>bitblt</code>, <code>stretchblt</code>.</li>
           </ul>
           <div class="code-block">
             <div class="code-bar"><span>arnsscript</span><button class="copy-btn" type="button">Copy</button></div>
-            <pre><code>let w = fb_w()
+            <pre><code># ArnsScript 3.0 — Maps, JSON, HTTPS TLS 1.3, Interpolation &amp; try/catch
+try
+    let raw = http_get("https://httpbin.org/json")
+    let data = json_parse(raw)
+    print("Title: ${data.slideshow.title} | Cores: ${cores()} | Free RAM: ${ram_free() / 1048576} MiB")
+catch err
+    print("Network error: ${err}")
+end
+
+# 60 FPS HD 2D Game API
+let w = fb_w()
 let h = fb_h()
 let x = w / 2
 let y = h / 2
@@ -530,7 +543,7 @@ while key() != "esc"
         vy = -vy
     end
     gfx_clear(14, 18, 32)
-    gfx_rect(px, h - 36, 120, 14, 80, 220, 140)
+    gfx_rounded_rect(px, h - 36, 120, 14, 6, 80, 220, 140)
     gfx_circle(x, y, 18, 255, 180, 60)
     gfx_present()
     sleep_ms(16)
@@ -598,6 +611,32 @@ end</code></pre>
               </tbody>
             </table>
           </div>
+
+          <!-- CREDITS & THIRD-PARTY LICENSES -->
+          <section id="credits">
+            <h2>Credits &amp; Third-Party Licenses</h2>
+            <p>
+              <strong>ArnsOS</strong> and its first-party workspace crates (<code>arns_ai</code>, <code>arns_codecs</code>, <code>arns_css</code>, <code>arns_gb</code>, <code>arns_js</code>, <code>arns_media</code>, <code>arns_net</code>, <code>arns_render</code>, <code>arns_std</code>, <code>arns_ui</code>) are licensed under the <a href="https://github.com/independent-coder/arns_os/blob/master/LICENSE" target="_blank" rel="noopener">Apache-2.0 License</a>. ArnsOS is built in 100% pure Rust (<code>#![no_std]</code>, 0% C) thanks to these open-source crates:
+            </p>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>Crate / Project</th><th>License</th><th>Role in ArnsOS</th></tr></thead>
+                <tbody>
+                  <tr><td><code>rusty_h265</code> &amp; <code>rusty_h265-accel</code> (v1.0.0)</td><td>Apache-2.0</td><td>Vendored <code>#![no_std]</code> H.265/HEVC decoder with bare-metal SSE4.1/AVX2 SIMD.</td></tr>
+                  <tr><td><code>rusty_aac</code> (v2.3.0)</td><td>Apache-2.0</td><td>Vendored <code>#![no_std]</code> AAC-LC / HE-AAC audio decoder (MP4, M4A &amp; live HLS).</td></tr>
+                  <tr><td><code>rusty_h264</code> &amp; <code>rusty_h264-accel</code> (v0.16)</td><td>BSD-2-Clause</td><td>H.264/AVC video decoder with vendored <code>#![no_std]</code> SIMD acceleration.</td></tr>
+                  <tr><td><code>quickrs-core</code> (<a href="https://github.com/eugenehp/quickjs-rs" target="_blank" rel="noopener">quickjs-rs</a>)</td><td>MIT</td><td>Pure-Rust <code>#![no_std]</code> ES2023+ JavaScript engine powering <code>ArnsJS</code> &amp; <code>ArnsWeb</code>.</td></tr>
+                  <tr><td><code>taffy</code> (v0.7) &amp; <code>simplecss</code> (v0.2)</td><td>MIT</td><td>W3C CSS Flexbox/Grid layout engine &amp; stylesheet parser in <code>arns_css</code>.</td></tr>
+                  <tr><td><code>x25519-dalek</code> (v2)</td><td>BSD-3-Clause</td><td>X25519 Elliptic-Curve Diffie-Hellman key exchange for hand-rolled <code>ArnsTLS 1.3</code>.</td></tr>
+                  <tr><td><strong>RustCrypto</strong> (<code>aes-gcm</code>, <code>chacha20poly1305</code>, <code>hkdf</code>, <code>hmac</code>, <code>sha2</code>, <code>aes</code>, <code>ctr</code>, <code>p256</code>)</td><td>MIT / Apache-2.0</td><td>Pure-Rust AEAD ciphers, HKDF/SHA-2 &amp; P-256 primitives for TLS 1.3, SSH-2 &amp; ArnsHasher.</td></tr>
+                  <tr><td><code>rusty_flac</code>, <code>nanomp3</code>, <code>plmpeg</code></td><td>Apache-2.0 / MIT</td><td>FLAC lossless audio, MP3 audio, and MPEG-1 video decoders.</td></tr>
+                  <tr><td><code>zune-jpeg</code>, <code>minipng</code>, <code>ai-image-webp</code></td><td>MIT / Apache-2.0</td><td>JPEG, PNG, and WebP image decoders for ArnsView, ArnsWeb &amp; ArnsMPEG.</td></tr>
+                  <tr><td><code>compcol</code> &amp; <code>miniz_oxide</code></td><td>MIT / Apache-2.0 / Zlib</td><td>Pure-Rust Deflate, Gzip, Bzip2, Zstd, XZ/LZMA, Brotli, LZ4, Snappy &amp; RAR decompression.</td></tr>
+                  <tr><td><code>bootloader_api</code>, <code>x86_64</code>, <code>pic8259</code>, <code>pc-keyboard</code>, <code>spin</code>, <code>libm</code></td><td>MIT / Apache-2.0</td><td>BIOS/UEFI boot protocol, x86_64 paging/IDT abstractions, spinlocks &amp; <code>no_std</code> math.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </section>
 
           <footer>
             <strong>ArnsOS v1.5.0</strong> — Licensed under <a href="https://github.com/independent-coder/arns_os/blob/master/LICENSE" target="_blank" rel="noopener">Apache-2.0</a>.
