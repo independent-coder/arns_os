@@ -279,12 +279,12 @@ Flash to a USB drive using **Rufus** (*DD Image* mode) or **balenaEtcher**, then
 
 | Category | Commands |
 | :--- | :--- |
-| **System & Net** | `about`, `fetch`, `cpuid`, `lspci`, `lsblk`, `lsusb`, `service`, `keymap` / `locale`, `tz` / `timezone`, `net`, `dhcp`, `ping`, `nslookup`, `curl`, `browse`, `torrent`, `httpd`, `ftpd`, `sshd`, `speedtest`, `bench`, `mem`, `uptime`, `date`, `time`, `audio`, `play`, `aaz`, `beep`, `mute`, `clear`, `panic`, `reboot` |
+| **System & Net** | `about`, `fetch`, `cpuid`, `lspci`, `lsblk`, `lsusb`, `service`, `keymap` / `locale`, `tz` / `timezone`, `net`, `dhcp`, `ping`, `nslookup`, `curl`, `browse`, `torrent`, `miner` / `btc`, `hasher` / `checksum`, `httpd`, `ftpd`, `sshd`, `speedtest`, `bench`, `mem`, `uptime`, `date`, `time`, `audio`, `play`, `bytebeat` / `bb`, `aaz`, `beep`, `mute`, `clear`, `panic`, `reboot` |
 | **AI & Local LLM** | `ai <model.gguf>`, `ai info <model.gguf>`, `llm` |
-| **Shell & Math** | `help [cat]`, `echo`, `table`, `set`, `unset`, `env`, `history`, `color`, `scale <1\|1.5\|2>`, `head`, `tail`, `wc`, `tee`, `\|` / `;` / `&&` / `>` / `>>`, `calc`, `crunch`, `graph` |
+| **Shell & Math** | `help [cat]`, `echo`, `table`, `set`, `unset`, `env`, `history`, `color`, `scale <1\|1.5\|2>`, `head`, `tail`, `wc`, `tee`, `\|` / `;` / `&&` / `>` / `>>`, `calc`, `crunch`, `graph`, `js` |
 | **Files & Scripts** | `explorer` / `fm`, `df` / `dirstat` / `windirstat`, `cd`, `pwd`, `mkdir`, `ls`, `fat32`, `ntfs`, `grep`, `cat`, `touch`, `write`, `append`, `rm`, `mv`, `sync`, `arnsmpeg` / `ffmpeg`, `zip`, `unzip`, `getexif`, `hex`, `edit`, `run`, `arns`, `exec` / `./<app.elf>` |
-| **GFX & Desktop** | `wm`, `explorer` / `fm`, `play`, `htop`, `F11` (ArnsHUD), `video`, `blackhole` / `gargantua`, `pathtrace` / `pt`, `mandelbulb` / `bulb`, `fluid` / `smoke`, `sort`, `sheet`, `raster`, `paint`, `font` / `fonted`, `res`, `view`, `screenshot` / `ss` (`F12` / `Shift+F12`), `mandel`, `matrix`, `fire`, `gfx`, `fps` |
-| **Games** | `seigneurie`, `sand`, `breakout`, `raycast`, `snake`, `piano` |
+| **GFX & Desktop** | `wm`, `explorer` / `fm`, `play`, `htop`, `F11` (ArnsHUD), `video`, `blackhole` / `gargantua`, `galaxy` / `space` / `nebula`, `pathtrace` / `pt`, `mandelbulb` / `bulb`, `fluid` / `smoke`, `dither` / `ditherboy`, `sort`, `sheet`, `raster`, `paint`, `font` / `fonted`, `res`, `view`, `screenshot` / `ss` (`F12` / `Shift+F12`), `mandel`, `matrix`, `fire`, `gfx`, `fps` |
+| **Games** | `gb` / `gameboy`, `seigneurie`, `sand`, `breakout`, `raycast`, `snake`, `piano` |
 
 ---
 
@@ -319,4 +319,6 @@ ArnsOS is licensed under the **[Apache-2.0 License](LICENSE)** and built in 100%
 - **`rusty_h265` & `rusty_h265-accel`** (Apache-2.0, [Remade-With-Rust/rusty_h265](https://github.com/Remade-With-Rust/rusty_h265), v1.0.0): vendored & ported to `#![no_std]` with bare-metal CPUID + `XGETBV` SSE4.1/AVX2 SIMD detection in [`crates/rusty_h265`](crates/rusty_h265) & [`crates/rusty_h265-accel`](crates/rusty_h265-accel).
 - **`rusty_aac`** (Apache-2.0, [Remade-With-Rust/remade_ffmpeg_rs](https://github.com/Remade-With-Rust/remade_ffmpeg_rs), v2.3.0): vendored & ported to `#![no_std]` in [`crates/rusty_aac`](crates/rusty_aac) ([`LICENSE`](crates/rusty_aac/LICENSE), [`NOTICE`](crates/rusty_aac/NOTICE)).
 - **`rusty_h264-accel`** (BSD-2-Clause, [remade-with-rust/rusty_h264](https://github.com/remade-with-rust/rusty_h264), v0.16.1): vendored & ported to `#![no_std]` with bare-metal CPUID + `XGETBV` SIMD detection in [`crates/rusty_h264-accel`](crates/rusty_h264-accel) ([`LICENSE.openh264`](crates/rusty_h264-accel/LICENSE.openh264)).
-- **`rusty_h264`**, **`rusty_flac`**, **`compcol`**, **`miniz_oxide`**, **`plmpeg`**, **`nanomp3`**, **`zune-jpeg`**, **`minipng`**, **`ai-image-webp`**, **`embedded-tls`**, **`bootloader_api`**, and **`x86_64`**.
+- **Web & Scripting**: **`quickrs-core`** (MIT, [eugenehp/quickjs-rs](https://github.com/eugenehp/quickjs-rs)), **`taffy`** (MIT, v0.7), **`simplecss`** (MIT, v0.2).
+- **Cryptography & TLS 1.3**: **`x25519-dalek`** (BSD-3-Clause, v2), **RustCrypto** (`aes-gcm`, `chacha20poly1305`, `hkdf`, `hmac`, `sha2`, `aes`, `ctr`, `p256` — MIT / Apache-2.0).
+- **Core, Media & Drivers**: **`rusty_h264`** (BSD-2-Clause), **`rusty_flac`** (Apache-2.0), **`compcol`** (MIT/Apache-2.0), **`miniz_oxide`** (MIT/Zlib/Apache-2.0), **`plmpeg`** (MIT), **`nanomp3`** (MIT/Apache-2.0), **`zune-jpeg`** (MIT/Apache-2.0/Zlib), **`minipng`** (MIT), **`ai-image-webp`** (MIT/Apache-2.0), **`embedded-tls`** (Apache-2.0), **`bootloader_api`** (MIT/Apache-2.0), and **`x86_64`** (MIT/Apache-2.0).
