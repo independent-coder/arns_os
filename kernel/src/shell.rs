@@ -1689,22 +1689,61 @@ fn execute_single(line: &str) {
         }
         "video" | "playvid" => {
             if arg.is_empty() {
-                println!("Usage: video <file.mp4 | .mov | .m4v | .h265 | .hevc | .avi | .mpg | http(s)://url>");
+                println!("Usage: video <file.mp4 | .m3u8 | http(s)://url> [-j <json_field>] [-r <referer>] [--origin <origin>]");
                 println!("Codecs: H.265/HEVC (8/10-bit SIMD), H.264/AVC (4K & 1080p30), MPEG-1, MJPEG + AAC/MP3/PCM");
-            } else if arg.starts_with("http://") || arg.starts_with("https://") {
-                crate::video::start(arg);
             } else {
-                let (in_ntfs, ncwd) = cwd_is_ntfs();
-                let (in_fat, cwd) = cwd_is_fat32();
-                if in_ntfs {
-                    let p = resolve_fat_path(&ncwd, arg);
-                    crate::video::start_in_ntfs(arg, &p);
-                } else if in_fat {
-                    let p = resolve_fat_path(&cwd, arg);
-                    crate::video::start_in_fat32(arg, &p);
+                let toks: Vec<&str> = arg.split_whitespace().collect();
+                let mut target: Option<&str> = None;
+                let mut json_field: Option<&str> = None;
+                let mut referer: Option<&str> = None;
+                let mut origin: Option<&str> = None;
+                let mut ti = 0;
+                while ti < toks.len() {
+                    if (toks[ti] == "-j" || toks[ti] == "--json") && ti + 1 < toks.len() {
+                        json_field = Some(toks[ti + 1]);
+                        ti += 2;
+                    } else if (toks[ti] == "-r" || toks[ti] == "--referer") && ti + 1 < toks.len() {
+                        referer = Some(toks[ti + 1]);
+                        ti += 2;
+                    } else if toks[ti] == "--origin" && ti + 1 < toks.len() {
+                        origin = Some(toks[ti + 1]);
+                        ti += 2;
+                    } else if target.is_none() {
+                        target = Some(toks[ti]);
+                        ti += 1;
+                    } else {
+                        ti += 1;
+                    }
+                }
+                let t = target.unwrap_or(arg);
+                if let Some(jkey) = json_field {
+                    if let Some(body) = crate::http::fetch_body_with_headers(t, origin, referer) {
+                        if let Some(val) = crate::http::extract_json_field(&body, jkey) {
+                            let ref_owned = referer
+                                .map(|s| s.to_string())
+                                .or_else(|| crate::http::origin_from_url(t).map(|o| alloc::format!("{}/", o)));
+                            crate::video::start_with_headers(&val, origin, ref_owned.as_deref());
+                        } else {
+                            println!("ArnsVideo: JSON field '{}' not found.", jkey);
+                        }
+                    } else {
+                        println!("ArnsVideo: Failed to fetch JSON from '{}'.", t);
+                    }
+                } else if t.starts_with("http://") || t.starts_with("https://") {
+                    crate::video::start_with_headers(t, origin, referer);
                 } else {
-                    let p = resolve_arns_path(arg);
-                    crate::video::start(&p);
+                    let (in_ntfs, ncwd) = cwd_is_ntfs();
+                    let (in_fat, cwd) = cwd_is_fat32();
+                    if in_ntfs {
+                        let p = resolve_fat_path(&ncwd, t);
+                        crate::video::start_in_ntfs(t, &p);
+                    } else if in_fat {
+                        let p = resolve_fat_path(&cwd, t);
+                        crate::video::start_in_fat32(t, &p);
+                    } else {
+                        let p = resolve_arns_path(t);
+                        crate::video::start(&p);
+                    }
                 }
             }
         }

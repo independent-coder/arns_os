@@ -2,6 +2,7 @@ pub mod ftpd;
 pub mod http;
 pub mod httpd;
 pub mod sshd;
+pub mod tls13;
 pub mod torrent;
 
 use alloc::boxed::Box;

@@ -22,11 +22,27 @@ struct SendH264Decoder(rusty_h264::Decoder);
 unsafe impl Send for SendH264Decoder {}
 
 
+enum HlsBgFetch {
+    Idle,
+    VideoPl(crate::http::IncrementalHttpsFetch),
+    VideoSeg(crate::http::IncrementalHttpsFetch),
+    AudioPl(crate::http::IncrementalHttpsFetch),
+    AudioSeg(crate::http::IncrementalHttpsFetch),
+}
+
 struct HlsLiveState {
     media_url: String,
+    audio_playlist_url: Option<String>,
+    origin: Option<String>,
+    referer: Option<String>,
+    video_fmp4: Option<arns_media::hls::Fmp4Init>,
+    audio_fmp4: Option<arns_media::hls::Fmp4Init>,
     seen_segments: Vec<String>,
+    seen_audio_segments: Vec<String>,
     is_vod: bool,
     last_poll_tick: u64,
+    audio_started: bool,
+    bg_fetch: HlsBgFetch,
 }
 
 struct VideoState {
@@ -90,6 +106,10 @@ pub fn is_active() -> bool {
     ACTIVE.load(Ordering::Relaxed)
 }
 
+pub fn uses_net() -> bool {
+    is_active()
+}
+
 /// Public helper: decode `.aac` (ADTS) or `.m4a`/`.mp4` AAC audio and start background AC'97 playback.
 pub fn start_aac_bg(name: &str, data: &[u8]) -> Result<(), &'static str> {
     let (sr, ch, pcm) = decode_aac_to_pcm(data)?;
@@ -98,6 +118,9 @@ pub fn start_aac_bg(name: &str, data: &[u8]) -> Result<(), &'static str> {
 }
 
 fn sync_audio_to_frame(st: &VideoState, frame_idx: usize) {
+    if st.hls.is_some() {
+        return;
+    }
     ac97::stop();
     if st.paused || !ac97::is_present() {
         return;
@@ -732,19 +755,23 @@ pub fn decode_video_frame_rgb(data: &[u8], frame_idx: usize) -> Result<(usize, u
 
 
 pub fn start(path: &str) {
-    start_internal(path, None, None, false);
+    start_internal(path, None, None, None, None, false);
+}
+
+pub fn start_with_headers(path: &str, origin: Option<&str>, referer: Option<&str>) {
+    start_internal(path, None, None, origin, referer, false);
 }
 
 pub fn start_from_gui(path: &str) {
-    start_internal(path, None, None, true);
+    start_internal(path, None, None, None, None, true);
 }
 
 pub fn start_in_fat32(display_name: &str, fat_path: &str) {
-    start_internal(display_name, Some(fat_path), None, false);
+    start_internal(display_name, Some(fat_path), None, None, None, false);
 }
 
 pub fn start_in_ntfs(display_name: &str, ntfs_path: &str) {
-    start_internal(display_name, None, Some(ntfs_path), false);
+    start_internal(display_name, None, Some(ntfs_path), None, None, false);
 }
 
 fn draw_loading_overlay(filename: &str, stage: &str, pct: usize, detail: &str) {
@@ -761,68 +788,364 @@ fn draw_loading_overlay(filename: &str, stage: &str, pct: usize, detail: &str) {
     });
 }
 
+fn push_hls_audio_pcm(pcm: &[i16], started: &mut bool) {
+    if pcm.is_empty() {
+        return;
+    }
+    if !*started {
+        ac97::start_live_stream("HLS Live Audio");
+        *started = true;
+    }
+    // 12 seconds @ 48 kHz stereo = 1,152,000 samples (prevents dropping multi-second HLS segments!)
+    ac97::push_live_pcm_48k_capped(pcm, 1_152_000);
+    ac97::poll();
+}
+
 fn open_hls_live(
     url: &str,
+    origin: Option<&str>,
+    referer: Option<&str>,
     from_gui: bool,
 ) -> Result<(Vec<u8>, crate::codecs::mp4::ParsedVideo, HlsLiveState), String> {
     if !from_gui {
         crate::println!("ArnsVideo: Fetching HLS playlist '{}'...", url);
     }
-    let body = crate::http::fetch_body(url).ok_or_else(|| String::from("Failed to fetch HLS playlist"))?;
+    let body = crate::http::fetch_body_with_headers(url, origin, referer)
+        .ok_or_else(|| String::from("Failed to fetch HLS playlist"))?;
     let text = String::from_utf8_lossy(&body).into_owned();
     let kind = arns_media::hls::parse_m3u8(url, &text).map_err(|e| String::from(e))?;
 
-    let (media_url, segments, is_vod) = match kind {
-        arns_media::hls::M3u8Kind::Master(variants) => {
-            let best = arns_media::hls::pick_best_variant(&variants)
+    let (media_url, audio_playlist_url, chosen_w, init_url, segments, is_vod) = match kind {
+        arns_media::hls::M3u8Kind::Master { variants, audio_url } => {
+            let (vw, best) = arns_media::hls::pick_best_variant(&variants)
                 .ok_or_else(|| String::from("No usable HLS stream variant"))?;
             if !from_gui {
-                crate::println!("ArnsVideo: Selected HLS variant '{}' ({} variants)", best, variants.len());
+                crate::println!(
+                    "ArnsVideo: Selected {}p HLS variant ({} variants, audio={})",
+                    if vw > 0 { (vw * 9) / 16 } else { 1080 },
+                    variants.len(),
+                    if audio_url.is_some() { "demuxed AAC" } else { "muxed" }
+                );
             }
-            let mb = crate::http::fetch_body(&best)
+            let mb = crate::http::fetch_body_with_headers(&best, origin, referer)
                 .ok_or_else(|| String::from("Failed to fetch HLS media playlist"))?;
             let mt = String::from_utf8_lossy(&mb).into_owned();
             match arns_media::hls::parse_m3u8(&best, &mt).map_err(|e| String::from(e))? {
-                arns_media::hls::M3u8Kind::Media { segments, is_vod, .. } => (best, segments, is_vod),
+                arns_media::hls::M3u8Kind::Media { init_url, segments, is_vod, .. } => {
+                    (best, audio_url, vw, init_url, segments, is_vod)
+                }
                 _ => return Err(String::from("Nested master HLS playlist not supported")),
             }
         }
-        arns_media::hls::M3u8Kind::Media { segments, is_vod, .. } => (url.to_string(), segments, is_vod),
+        arns_media::hls::M3u8Kind::Media { init_url, segments, is_vod, .. } => {
+            (url.to_string(), None, 1920, init_url, segments, is_vod)
+        }
     };
+
+    // Fetch fMP4/CMAF initialization segment (#EXT-X-MAP) if present
+    let mut video_fmp4: Option<arns_media::hls::Fmp4Init> = None;
+    if let Some(ref map_url) = init_url {
+        if !from_gui {
+            crate::println!("ArnsVideo: Fetching fMP4 init segment (#EXT-X-MAP)...");
+        }
+        if let Some(init_bytes) = crate::http::fetch_body_with_headers(map_url, origin, referer) {
+            let parsed_init = arns_media::hls::parse_fmp4_init(&init_bytes);
+            if !from_gui {
+                crate::println!(
+                    "ArnsVideo: fMP4 video init {}x{} (avcC={} B)",
+                    parsed_init.width,
+                    parsed_init.height,
+                    parsed_init.avcc_extradata.len()
+                );
+            }
+            video_fmp4 = Some(parsed_init);
+        }
+    }
 
     let mut raw = Vec::new();
     let mut frames = Vec::new();
     let mut keyframes = Vec::new();
     let mut seen = Vec::new();
+    let mut seen_aud = Vec::new();
+    let mut muxed_adts = Vec::new();
+    let mut audio_started = false;
+    let mut audio_fmp4: Option<arns_media::hls::Fmp4Init> = None;
+    let mut detected_fps: u64 = 30;
 
     let start_idx = if is_vod { 0 } else { segments.len().saturating_sub(2) };
     let end_idx = (start_idx + 2).min(segments.len());
 
+    // Mark all earlier live segments as seen so poll_hls_next_segment never rolls back in time!
+    for old_seg in &segments[..start_idx] {
+        seen.push(old_seg.clone());
+    }
+
     for seg_url in &segments[start_idx..end_idx] {
         if !from_gui {
-            crate::println!("ArnsVideo: Buffering HLS segment...");
+            crate::println!("ArnsVideo: Buffering HLS video segment...");
         }
-        if let Some(ts_bytes) = crate::http::fetch_body(seg_url) {
-            let n = arns_media::hls::demux_mpeg_ts_append(&ts_bytes, &mut raw, &mut frames, &mut keyframes);
+        if let Some(seg_bytes) = crate::http::fetch_body_with_headers(seg_url, origin, referer) {
+            let n = if let Some(ref finit) = video_fmp4 {
+                if let Some(fps) = arns_media::hls::detect_fmp4_fps(&seg_bytes, finit) {
+                    detected_fps = fps;
+                }
+                arns_media::hls::demux_fmp4_video_append(
+                    &seg_bytes,
+                    finit,
+                    &mut raw,
+                    &mut frames,
+                    &mut keyframes,
+                )
+            } else if arns_media::hls::is_fmp4_segment(&seg_bytes) {
+                let finit = arns_media::hls::parse_fmp4_init(&seg_bytes);
+                let cnt = arns_media::hls::demux_fmp4_video_append(
+                    &seg_bytes,
+                    &finit,
+                    &mut raw,
+                    &mut frames,
+                    &mut keyframes,
+                );
+                video_fmp4 = Some(finit);
+                cnt
+            } else {
+                arns_media::hls::demux_mpeg_ts_append(
+                    &seg_bytes,
+                    &mut raw,
+                    &mut frames,
+                    &mut keyframes,
+                    &mut muxed_adts,
+                )
+            };
             if !from_gui {
-                crate::println!("ArnsVideo: Demuxed {} H.264 frames ({} KiB)", n, ts_bytes.len() / 1024);
+                crate::println!("ArnsVideo: Demuxed {} H.264 frames ({} KiB)", n, seg_bytes.len() / 1024);
             }
         }
         seen.push(seg_url.clone());
     }
 
-    if frames.is_empty() {
-        return Err(String::from("No H.264 video frames found in HLS MPEG-TS segments"));
+    if !muxed_adts.is_empty() {
+        let pcm = arns_media::hls::decode_hls_audio_to_48k_stereo(&muxed_adts);
+        push_hls_audio_pcm(&pcm, &mut audio_started);
+    } else if let Some(ref aud_pl_url) = audio_playlist_url {
+        // Fetch matching segments from separate HLS audio playlist (MPEG-TS or fMP4/CMAF AAC)
+        if let Some(ab) = crate::http::fetch_body_with_headers(aud_pl_url, origin, referer) {
+            let at = String::from_utf8_lossy(&ab).into_owned();
+            if let Ok(arns_media::hls::M3u8Kind::Media {
+                init_url: ainit_url,
+                segments: aseg,
+                is_vod: avod,
+                ..
+            }) = arns_media::hls::parse_m3u8(aud_pl_url, &at)
+            {
+                if let Some(ref amap) = ainit_url {
+                    if let Some(ib) = crate::http::fetch_body_with_headers(amap, origin, referer) {
+                        audio_fmp4 = Some(arns_media::hls::parse_fmp4_init(&ib));
+                    }
+                }
+                let a_start = if avod { 0 } else { aseg.len().saturating_sub(2) };
+                let a_end = (a_start + 2).min(aseg.len());
+                // Mark earlier live audio segments as seen to prevent audio rollback
+                for old_a in &aseg[..a_start] {
+                    seen_aud.push(old_a.clone());
+                }
+                for aurl in &aseg[a_start..a_end] {
+                    if let Some(abytes) = crate::http::fetch_body_with_headers(aurl, origin, referer) {
+                        let pcm = if let Some(ref af) = audio_fmp4 {
+                            arns_media::hls::decode_fmp4_audio_to_48k_stereo(&abytes, af)
+                        } else {
+                            arns_media::hls::decode_hls_audio_to_48k_stereo(&abytes)
+                        };
+                        push_hls_audio_pcm(&pcm, &mut audio_started);
+                    }
+                    seen_aud.push(aurl.clone());
+                }
+            }
+        }
     }
 
-    let parsed = arns_media::hls::build_hls_parsed_video(frames, keyframes);
+    if frames.is_empty() {
+        return Err(String::from("No H.264 video frames found in HLS segments"));
+    }
+
+    let (eff_w, eff_h) = if let Some(ref vf) = video_fmp4 {
+        (
+            if vf.width > 0 { vf.width } else { chosen_w },
+            vf.height,
+        )
+    } else {
+        (chosen_w, 0)
+    };
+    let parsed = arns_media::hls::build_hls_parsed_video(
+        frames,
+        keyframes,
+        eff_w,
+        eff_h,
+        detected_fps,
+        video_fmp4.is_some(),
+    );
     let hls_state = HlsLiveState {
         media_url,
+        audio_playlist_url,
+        origin: origin.map(|s| s.to_string()),
+        referer: referer.map(|s| s.to_string()),
+        video_fmp4,
+        audio_fmp4,
         seen_segments: seen,
+        seen_audio_segments: seen_aud,
         is_vod,
         last_poll_tick: interrupts::ticks(),
+        audio_started,
+        bg_fetch: HlsBgFetch::Idle,
     };
     Ok((raw, parsed, hls_state))
+}
+
+/// Advance non-blocking background HLS prefetching by `max_reads` TLS chunks (~2-5 ms)
+/// between rendered video frames so multi-megabyte segments download invisibly at 30 FPS!
+fn step_hls_bg_fetch(st: &mut VideoState, max_reads: usize) {
+    let Some(ref mut hls) = st.hls else { return; };
+    let now = interrupts::ticks();
+    let low_buf = st.frames.len().saturating_sub(st.h264_decode_idx) < 120;
+
+    let mut cur = core::mem::replace(&mut hls.bg_fetch, HlsBgFetch::Idle);
+    match cur {
+        HlsBgFetch::Idle => {
+            if low_buf && now.saturating_sub(hls.last_poll_tick) >= (interrupts::TIMER_HZ / 4).max(1) {
+                hls.last_poll_tick = now;
+                if let Some(f) = crate::http::IncrementalHttpsFetch::start(
+                    &hls.media_url,
+                    hls.origin.as_deref(),
+                    hls.referer.as_deref(),
+                ) {
+                    hls.bg_fetch = HlsBgFetch::VideoPl(f);
+                }
+            }
+        }
+        HlsBgFetch::VideoPl(mut f) => match f.step(max_reads) {
+            crate::http::FetchStep::Pending => {
+                hls.bg_fetch = HlsBgFetch::VideoPl(f);
+            }
+            crate::http::FetchStep::Done(body) => {
+                let text = String::from_utf8_lossy(&body).into_owned();
+                if let Ok(arns_media::hls::M3u8Kind::Media { segments, is_vod, .. }) =
+                    arns_media::hls::parse_m3u8(&hls.media_url, &text)
+                {
+                    hls.is_vod = is_vod;
+                    if let Some(seg_url) = segments
+                        .iter()
+                        .find(|s| !hls.seen_segments.iter().any(|old| old == *s))
+                        .cloned()
+                    {
+                        hls.seen_segments.push(seg_url.clone());
+                        if hls.seen_segments.len() > 48 {
+                            hls.seen_segments.remove(0);
+                        }
+                        if let Some(sf) = crate::http::IncrementalHttpsFetch::start(
+                            &seg_url,
+                            hls.origin.as_deref(),
+                            hls.referer.as_deref(),
+                        ) {
+                            hls.bg_fetch = HlsBgFetch::VideoSeg(sf);
+                        }
+                    }
+                }
+            }
+            crate::http::FetchStep::Failed => {}
+        },
+        HlsBgFetch::VideoSeg(mut f) => match f.step(max_reads) {
+            crate::http::FetchStep::Pending => {
+                hls.bg_fetch = HlsBgFetch::VideoSeg(f);
+            }
+            crate::http::FetchStep::Done(seg_bytes) => {
+                let video_fmp4 = hls.video_fmp4.clone();
+                let audio_pl_url = hls.audio_playlist_url.clone();
+                let origin = hls.origin.clone();
+                let referer = hls.referer.clone();
+
+                let mut muxed_adts = Vec::new();
+                if let Some(ref vf) = video_fmp4 {
+                    arns_media::hls::demux_fmp4_video_append(
+                        &seg_bytes,
+                        vf,
+                        &mut st.raw,
+                        &mut st.frames,
+                        &mut st.h264_keyframes,
+                    );
+                } else {
+                    arns_media::hls::demux_mpeg_ts_append(
+                        &seg_bytes,
+                        &mut st.raw,
+                        &mut st.frames,
+                        &mut st.h264_keyframes,
+                        &mut muxed_adts,
+                    );
+                }
+                ac97::poll();
+
+                if let Some(ref mut hls2) = st.hls {
+                    if !muxed_adts.is_empty() {
+                        let pcm = arns_media::hls::decode_hls_audio_to_48k_stereo(&muxed_adts);
+                        push_hls_audio_pcm(&pcm, &mut hls2.audio_started);
+                    } else if let Some(ref a_pl) = audio_pl_url {
+                        if let Some(af) = crate::http::IncrementalHttpsFetch::start(
+                            a_pl,
+                            origin.as_deref(),
+                            referer.as_deref(),
+                        ) {
+                            hls2.bg_fetch = HlsBgFetch::AudioPl(af);
+                        }
+                    }
+                }
+            }
+            crate::http::FetchStep::Failed => {}
+        },
+        HlsBgFetch::AudioPl(mut f) => match f.step(max_reads) {
+            crate::http::FetchStep::Pending => {
+                hls.bg_fetch = HlsBgFetch::AudioPl(f);
+            }
+            crate::http::FetchStep::Done(ab) => {
+                if let Some(ref a_pl) = hls.audio_playlist_url {
+                    let at = String::from_utf8_lossy(&ab).into_owned();
+                    if let Ok(arns_media::hls::M3u8Kind::Media { segments: aseg, .. }) =
+                        arns_media::hls::parse_m3u8(a_pl, &at)
+                    {
+                        if let Some(next_a) = aseg
+                            .iter()
+                            .find(|s| !hls.seen_audio_segments.iter().any(|old| old == *s))
+                            .cloned()
+                        {
+                            hls.seen_audio_segments.push(next_a.clone());
+                            if hls.seen_audio_segments.len() > 48 {
+                                hls.seen_audio_segments.remove(0);
+                            }
+                            if let Some(af) = crate::http::IncrementalHttpsFetch::start(
+                                &next_a,
+                                hls.origin.as_deref(),
+                                hls.referer.as_deref(),
+                            ) {
+                                hls.bg_fetch = HlsBgFetch::AudioSeg(af);
+                            }
+                        }
+                    }
+                }
+            }
+            crate::http::FetchStep::Failed => {}
+        },
+        HlsBgFetch::AudioSeg(mut f) => match f.step(max_reads) {
+            crate::http::FetchStep::Pending => {
+                hls.bg_fetch = HlsBgFetch::AudioSeg(f);
+            }
+            crate::http::FetchStep::Done(abytes) => {
+                let pcm = if let Some(ref af) = hls.audio_fmp4 {
+                    arns_media::hls::decode_fmp4_audio_to_48k_stereo(&abytes, af)
+                } else {
+                    arns_media::hls::decode_hls_audio_to_48k_stereo(&abytes)
+                };
+                push_hls_audio_pcm(&pcm, &mut hls.audio_started);
+            }
+            crate::http::FetchStep::Failed => {}
+        },
+    }
 }
 
 fn poll_hls_next_segment(st: &mut VideoState) -> bool {
@@ -834,7 +1157,13 @@ fn poll_hls_next_segment(st: &mut VideoState) -> bool {
     hls.last_poll_tick = now;
 
     let media_url = hls.media_url.clone();
-    let Some(body) = crate::http::fetch_body(&media_url) else {
+    let audio_pl_url = hls.audio_playlist_url.clone();
+    let origin = hls.origin.clone();
+    let referer = hls.referer.clone();
+    let video_fmp4 = hls.video_fmp4.clone();
+    let audio_fmp4 = hls.audio_fmp4.clone();
+
+    let Some(body) = crate::http::fetch_body_quiet(&media_url, origin.as_deref(), referer.as_deref()) else {
         return false;
     };
     let text = String::from_utf8_lossy(&body).into_owned();
@@ -857,9 +1186,10 @@ fn poll_hls_next_segment(st: &mut VideoState) -> bool {
         hls.seen_segments.remove(0);
     }
 
-    let Some(ts_bytes) = crate::http::fetch_body(&seg_url) else {
+    let Some(seg_bytes) = crate::http::fetch_body_quiet(&seg_url, origin.as_deref(), referer.as_deref()) else {
         return false;
     };
+    ac97::poll();
 
     if st.raw.len() > 24 * 1024 * 1024 && st.cur_frame + 4 >= st.frames.len() {
         st.raw.clear();
@@ -873,16 +1203,71 @@ fn poll_hls_next_segment(st: &mut VideoState) -> bool {
         st.h264_reorder.clear();
     }
 
-    let added = arns_media::hls::demux_mpeg_ts_append(
-        &ts_bytes,
-        &mut st.raw,
-        &mut st.frames,
-        &mut st.h264_keyframes,
-    );
+    let mut muxed_adts = Vec::new();
+    let added = if let Some(ref vf) = video_fmp4 {
+        arns_media::hls::demux_fmp4_video_append(
+            &seg_bytes,
+            vf,
+            &mut st.raw,
+            &mut st.frames,
+            &mut st.h264_keyframes,
+        )
+    } else {
+        arns_media::hls::demux_mpeg_ts_append(
+            &seg_bytes,
+            &mut st.raw,
+            &mut st.frames,
+            &mut st.h264_keyframes,
+            &mut muxed_adts,
+        )
+    };
+    ac97::poll();
+
+    // Push live AAC audio for this segment (muxed TS or separate TS/fMP4 audio playlist)
+    if let Some(ref mut hls) = st.hls {
+        if !muxed_adts.is_empty() {
+            let pcm = arns_media::hls::decode_hls_audio_to_48k_stereo(&muxed_adts);
+            push_hls_audio_pcm(&pcm, &mut hls.audio_started);
+        } else if let Some(ref a_pl) = audio_pl_url {
+            if let Some(ab) = crate::http::fetch_body_quiet(a_pl, origin.as_deref(), referer.as_deref()) {
+                let at = String::from_utf8_lossy(&ab).into_owned();
+                if let Ok(arns_media::hls::M3u8Kind::Media { segments: aseg, .. }) =
+                    arns_media::hls::parse_m3u8(a_pl, &at)
+                {
+                    if let Some(next_a) = aseg
+                        .iter()
+                        .find(|s| !hls.seen_audio_segments.iter().any(|old| old == *s))
+                        .cloned()
+                    {
+                        hls.seen_audio_segments.push(next_a.clone());
+                        if hls.seen_audio_segments.len() > 32 {
+                            hls.seen_audio_segments.remove(0);
+                        }
+                        if let Some(abytes) = crate::http::fetch_body_quiet(&next_a, origin.as_deref(), referer.as_deref()) {
+                            let pcm = if let Some(ref af) = audio_fmp4 {
+                                arns_media::hls::decode_fmp4_audio_to_48k_stereo(&abytes, af)
+                            } else {
+                                arns_media::hls::decode_hls_audio_to_48k_stereo(&abytes)
+                            };
+                            push_hls_audio_pcm(&pcm, &mut hls.audio_started);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     added > 0
 }
 
-fn start_internal(display_name: &str, fat_path: Option<&str>, ntfs_path: Option<&str>, from_gui: bool) {
+fn start_internal(
+    display_name: &str,
+    fat_path: Option<&str>,
+    ntfs_path: Option<&str>,
+    origin: Option<&str>,
+    referer: Option<&str>,
+    from_gui: bool,
+) {
     // Always release any previous video & audio buffers BEFORE allocating a new one!
     ac97::stop();
     ACTIVE.store(false, Ordering::Relaxed);
@@ -913,7 +1298,7 @@ fn start_internal(display_name: &str, fat_path: Option<&str>, ntfs_path: Option<
                 "Fetching playlist and initial MPEG-TS segments...",
             );
         }
-        match open_hls_live(display_name, from_gui) {
+        match open_hls_live(display_name, origin, referer, from_gui) {
             Ok((r, p, hs)) => {
                 let flen = r.len();
                 hls_live_state = Some(hs);
@@ -1325,7 +1710,17 @@ pub fn update() {
 
             if target >= st.frames.len() {
                 if st.hls.is_some() {
-                    if poll_hls_next_segment(st) {
+                    // For HTTPS streams, advance background fetch; for plain HTTP fallback to sync poll
+                    let is_https = st.hls.as_ref().map(|h| h.media_url.starts_with("https://")).unwrap_or(false);
+                    if is_https {
+                        step_hls_bg_fetch(st, 8);
+                        if target < st.frames.len() {
+                            st.play_start_frame = st.cur_frame;
+                            st.play_start_tick = interrupts::ticks();
+                        } else {
+                            st.cur_frame = st.frames.len().saturating_sub(1);
+                        }
+                    } else if poll_hls_next_segment(st) {
                         st.play_start_frame = st.cur_frame;
                         st.play_start_tick = interrupts::ticks();
                     } else {
@@ -1402,24 +1797,30 @@ pub fn update() {
                     let behind = st.cur_frame.saturating_sub(prev);
                     let mut skip_budget = behind.saturating_sub(1);
                     let mut final_f = None;
-                    if let Some(f) = pop_next_h264_yuv(st, &mut skip_budget) {
-                        final_f = Some(f);
-                        decoded_in_step += 1;
-                    }
-                    ac97::poll();
-                    // If still behind and no disposable B-frames were available, advance 1 extra frame
-                    if skip_budget > 0 {
+                    let max_catchup = if st.hls.is_some() { behind.clamp(1, 4) } else { behind.clamp(1, 2) };
+                    for _ in 0..max_catchup {
                         if let Some(f) = pop_next_h264_yuv(st, &mut skip_budget) {
                             final_f = Some(f);
                             decoded_in_step += 1;
+                        } else {
+                            break;
                         }
                         ac97::poll();
+                        if skip_budget == 0 && decoded_in_step >= 1 {
+                            break;
+                        }
                     }
                     if let Some(f) = final_f {
                         st.last_w = f.width;
                         st.last_h = f.height;
                         st.last_yuv = Some(f);
                         decoded_ok = true;
+                    }
+                    // Keep HLS cur_frame locked near actual decoder position so we never drift
+                    if st.hls.is_some() && st.cur_frame > st.h264_decode_idx + 12 {
+                        st.cur_frame = st.h264_decode_idx;
+                        st.play_start_frame = st.cur_frame;
+                        st.play_start_tick = interrupts::ticks();
                     }
                 }
             } else if st.codec == VideoCodec::H265 {
@@ -1476,6 +1877,11 @@ pub fn update() {
         if st.dirty {
             st.dirty = false;
             should_render = true;
+        }
+
+        // Between rendered frames (idle time!), advance truly non-blocking HLS background download (0 ms wait!)
+        if !should_render && !st.paused && st.hls.as_ref().map(|h| h.media_url.starts_with("https://")).unwrap_or(false) {
+            step_hls_bg_fetch(st, 12);
         }
     }
 
@@ -1766,6 +2172,8 @@ fn render() {
                 } else {
                     format!("PCM {}Hz {}ch {}b", a.sample_rate, a.channels, a.bits_per_sample)
                 }
+            } else if st.hls.as_ref().map(|h| h.audio_started).unwrap_or(false) {
+                String::from("HLS AAC 48kHz")
             } else {
                 String::from("No Audio")
             };
@@ -1778,9 +2186,14 @@ fn render() {
             let status = if st.paused { "PAUSED" } else { "PLAYING" };
             let loop_s = if st.looping { "LOOP" } else { "ONCE" };
             let right_hdr = format!("Vol:{}% [{}|{}]", ac97::volume(), status, loop_s);
+            let short_name = if st.filename.len() > 36 {
+                format!("{}...", &st.filename[..33])
+            } else {
+                st.filename.clone()
+            };
             let left_hdr_full = format!(
                 "ArnsVideo | {} | {} {}x{} @ {}fps | {}",
-                st.filename, codec_lbl, st.width, st.height, st.fps_num, aud_lbl
+                short_name, codec_lbl, st.width, st.height, st.fps_num, aud_lbl
             );
             crate::ui::draw_top_bar(f, top_h, &left_hdr_full, Some(&right_hdr), theme);
 
@@ -1816,6 +2229,8 @@ fn render() {
                     a.total_bytes,
                     kbps,
                 )
+            } else if st.hls.as_ref().map(|h| h.audio_started).unwrap_or(false) {
+                (String::from("HLS AAC 48kHz 2ch (live)"), 0usize, 0u64)
             } else {
                 (String::from("None"), 0usize, 0u64)
             };

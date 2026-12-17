@@ -1386,8 +1386,13 @@ pub fn start_live_stream(name: &str) {
     });
 }
 
-/// Push interleaved 16-bit 48 kHz stereo samples into an active live stream.
+/// Push interleaved 16-bit 48 kHz stereo samples into an active live stream (low-latency 250ms cap).
 pub fn push_live_pcm_48k(pcm: &[i16]) {
+    push_live_pcm_48k_capped(pcm, 24_000);
+}
+
+/// Push interleaved 16-bit 48 kHz stereo samples with a custom backlog cap (e.g. HLS multi-second segments).
+pub fn push_live_pcm_48k_capped(pcm: &[i16], max_backlog: usize) {
     if pcm.is_empty() || BG_PAUSED.load(core::sync::atomic::Ordering::Relaxed) {
         return;
     }
@@ -1397,10 +1402,8 @@ pub fn push_live_pcm_48k(pcm: &[i16]) {
         ..
     }) = guard.as_mut()
     {
-        // Cap backlog to ~250ms so fast-forward never builds huge audio lag
-        const MAX_BACKLOG: usize = 24_000;
-        if queue.len() + pcm.len() > MAX_BACKLOG {
-            let drop_n = (queue.len() + pcm.len()).saturating_sub(MAX_BACKLOG);
+        if queue.len() + pcm.len() > max_backlog {
+            let drop_n = (queue.len() + pcm.len()).saturating_sub(max_backlog);
             for _ in 0..drop_n.min(queue.len()) {
                 queue.pop_front();
             }

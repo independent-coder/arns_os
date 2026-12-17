@@ -328,7 +328,7 @@ pub fn hlt_loop() -> ! {
             sound::tick();
             perf_hud::tick();
 
-            if !miner::uses_net() {
+            if !miner::uses_net() && !video::uses_net() {
                 services::poll();
             }
             ac97::poll();

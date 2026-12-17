@@ -185,7 +185,7 @@ impl Mp4Track {
 
 /// Parse ISO 14496-1 `esds` payload (after the 4-byte `"esds"` fourcc) to extract
 /// `(objectTypeIndication, DecoderSpecificInfo bytes)`.
-fn parse_esds_audio(es: &[u8]) -> Option<(u8, Vec<u8>)> {
+pub(crate) fn parse_esds_audio(es: &[u8]) -> Option<(u8, Vec<u8>)> {
     // Skip 4-byte FullBox version+flags
     let mut pos = 4usize;
     let read_desc_len = |b: &[u8], p: &mut usize| -> Option<usize> {
@@ -904,7 +904,7 @@ pub fn build_mp3_from_offset(raw: &[u8], aud: &AudioTrack, byte_offset: usize) -
     if mp3.is_empty() { None } else { Some(mp3) }
 }
 
-fn aac_f32_to_i16_interleaved(samples: &[f32], src_ch: u16, dst_ch: u16, out: &mut Vec<i16>) {
+pub(crate) fn aac_f32_to_i16_interleaved(samples: &[f32], src_ch: u16, dst_ch: u16, out: &mut Vec<i16>) {
     let sc = src_ch.max(1) as usize;
     let dc = dst_ch.max(1) as usize;
     let frames = samples.len() / sc;
