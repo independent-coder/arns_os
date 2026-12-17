@@ -14,6 +14,7 @@ pub mod explorer;
 pub mod fire;
 pub mod fluid;
 pub mod fonted;
+pub mod galaxy;
 pub mod gb;
 pub mod gfx_demo;
 pub mod grapher;

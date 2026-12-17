@@ -8,7 +8,9 @@
 extern crate alloc;
 
 pub mod denoise;
+pub mod galaxy;
 pub mod math;
 
 pub use denoise::atrous_pass_band;
+pub use galaxy::{GalaxyParams, GalaxyPreset, render_galaxy_pixel};
 pub use math::{Camera3D, Vec3, Xorshift64, aces_tonemap, sqrt_f32, srgb_u8};

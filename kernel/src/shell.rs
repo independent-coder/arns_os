@@ -36,7 +36,7 @@ pub fn fmt_size(bytes: u64) -> String {
 
 const COMMANDS: &[&str] = &[
     "aaz", "about", "ai", "append", "arnsmpeg", "audio", "bb", "beep", "bench", "bg", "breakout", "browse", "btc", "bytebeat", "calc", "cat", "cd", "clear", "color", "cpuid", "crunch", "curl",
-    "date", "df", "dirstat", "dither", "ditherboy", "windirstat", "dhcp", "echo", "edit", "env", "excel", "explorer", "fat32", "fetch", "ffmpeg", "files", "fire", "fluid", "fm", "font", "fps", "ftpd", "gameboy", "gargantua", "gb", "getexif", "gfx", "graph", "grep", "hash", "hasher", "checksum", "head", "help", "hex", "hexdump", "history", "htop", "httpd", "httpget", "js", "keymap", "kill", "locale", "ls", "lsblk", "lspci", "lsusb", "mandel", "mandelbulb", "bulb", "smoke", "bh", "blackhole", "pathtrace", "pt",
+    "date", "df", "dirstat", "dither", "ditherboy", "windirstat", "dhcp", "echo", "edit", "env", "excel", "explorer", "fat32", "fetch", "ffmpeg", "files", "fire", "fluid", "fm", "font", "fps", "ftpd", "galaxy", "space", "nebula", "gameboy", "gargantua", "gb", "getexif", "gfx", "graph", "grep", "hash", "hasher", "checksum", "head", "help", "hex", "hexdump", "history", "htop", "httpd", "httpget", "js", "keymap", "kill", "locale", "ls", "lsblk", "lspci", "lsusb", "mandel", "mandelbulb", "bulb", "smoke", "bh", "blackhole", "pathtrace", "pt",
     "matrix", "mem", "miner", "mkdir", "mkfile", "mute", "mv", "net", "nslookup", "ntfs", "paint", "panic", "piano", "ping", "play", "ps", "pwd", "raster", "raycast", "reboot", "ren", "rename", "res", "rm", "rmdir", "run", "sand", "scale", "seigneurie", "service", "set", "snake", "sort", "sortviz", "sound", "spawn",
     "speedtest", "splash", "ss", "sshd", "sync", "table", "time", "timezone", "top", "torrent", "touch", "tz", "unset", "unzip", "uptime", "video", "view", "wm", "write", "zip",
     "screenshot", "sheet",
@@ -592,6 +592,9 @@ pub fn exec_remote(line: &str) -> String {
             | "blackhole"
             | "bh"
             | "gargantua"
+            | "galaxy"
+            | "space"
+            | "nebula"
             | "mandelbulb"
             | "bulb"
             | "fluid"
@@ -1239,6 +1242,7 @@ fn execute_single(line: &str) {
                         ("browse [url]", "ArnsWeb HD HTML/HTTPS browser"),
                         ("raster", "ArnsRasterPlayground GDI BitBlt/PatBlt 60 FPS"),
                         ("blackhole", "General Relativity Schwarzschild Black Hole (bh / gargantua)"),
+                        ("galaxy", "3D Volumetric Spiral Galaxy & Nebula Raymarcher (space / nebula)"),
                         ("mandelbulb", "3D Mandelbulb SDF Fractal Raymarcher (bulb)"),
                         ("fluid", "Real-Time Navier-Stokes Neon Fluid Simulator (smoke)"),
                         ("pathtrace", "Progressive SMP Path Tracer w/ Volumetric Godrays (pt)"),
@@ -1665,6 +1669,9 @@ fn execute_single(line: &str) {
         }
         "blackhole" | "bh" | "gargantua" => {
             crate::blackhole::start();
+        }
+        "galaxy" | "space" | "nebula" => {
+            crate::galaxy::start(arg);
         }
         "mandelbulb" | "bulb" => {
             crate::mandelbulb::start();

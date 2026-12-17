@@ -26,7 +26,7 @@ pub use arns_ui as ui;
 mod vga_buffer;
 
 pub use apps::{
-    ai, arnsmpeg, blackhole, breakout, browser, bytebeat, crunch, dirstat, dither, editor, exif, explorer, fire, fluid, fonted, gb, gfx_demo, grapher, hasher, hex, htop, mandel, mandelbulb, matrix, miner, paint, pathtrace, piano, player, raster, raycast, sand,
+    ai, arnsmpeg, blackhole, breakout, browser, bytebeat, crunch, dirstat, dither, editor, exif, explorer, fire, fluid, fonted, galaxy, gb, gfx_demo, grapher, hasher, hex, htop, mandel, mandelbulb, matrix, miner, paint, pathtrace, piano, player, raster, raycast, sand,
     seigneurie, sheet, snake, sortviz, video, viewer, wm,
 };
 pub use codecs::{archive, arnsaaz, arnszip};
@@ -359,6 +359,7 @@ pub fn hlt_loop() -> ! {
             let exp_on = explorer::is_active();
             let player_on = player::is_active();
             let bh_on = blackhole::is_active();
+            let gal_on = galaxy::is_active();
             let bulb_on = mandelbulb::is_active();
             let fluid_on = fluid::is_active();
             let pt_on = pathtrace::is_active();
@@ -369,7 +370,7 @@ pub fn hlt_loop() -> ! {
             let miner_on = miner::is_active();
             let hash_on = hasher::is_active();
 
-            if matrix_on || fire_on || snake_on || piano_on || gfx_on || raycast_on || grapher_on || editor_on || sand_on || wm_on || mandel_on || breakout_on || paint_on || viewer_on || browser_on || raster_on || sheet_on || hex_on || htop_on || sort_on || video_on || seig_on || exp_on || player_on || bh_on || bulb_on || fluid_on || pt_on || ds_on || gb_on || bb_on || dith_on || miner_on || hash_on {
+            if matrix_on || fire_on || snake_on || piano_on || gfx_on || raycast_on || grapher_on || editor_on || sand_on || wm_on || mandel_on || breakout_on || paint_on || viewer_on || browser_on || raster_on || sheet_on || hex_on || htop_on || sort_on || video_on || seig_on || exp_on || player_on || bh_on || gal_on || bulb_on || fluid_on || pt_on || ds_on || gb_on || bb_on || dith_on || miner_on || hash_on {
                 was_active = true;
                 if gb_on {
                     gb::update();
@@ -383,6 +384,8 @@ pub fn hlt_loop() -> ! {
                     hasher::update();
                 } else if bh_on {
                     blackhole::update();
+                } else if gal_on {
+                    galaxy::update();
                 } else if bulb_on {
                     mandelbulb::update();
                 } else if fluid_on {
@@ -597,6 +600,8 @@ fn panic(info: &PanicInfo) -> ! {
         "ArnsEdit"
     } else if blackhole::is_active() {
         "ArnsBlackHole (GR Raytracer)"
+    } else if galaxy::is_active() {
+        "ArnsGalaxy (3D Volumetric Space)"
     } else if mandelbulb::is_active() {
         "ArnsMandelbulb (3D SDF)"
     } else if fluid::is_active() {

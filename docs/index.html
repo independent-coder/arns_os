@@ -62,7 +62,7 @@
           <h1>ArnsOS v1.5.0</h1>
           <p class="doc-lead">
             A freestanding 64-bit (<code>x86_64</code>) operating system written 100% in pure Rust (<code>#![no_std]</code>, 0% C),
-            booting natively on QEMU (BIOS &amp; UEFI) and real bare-metal hardware in a ~9 MiB image.
+            booting natively on QEMU (BIOS &amp; UEFI) and real bare-metal hardware in a ~12 MiB image.
           </p>
           <div class="meta-row">
             <span class="tag amber">Status: Heavy WIP</span>
@@ -94,7 +94,7 @@
           </div>
           <div class="spec-card">
             <h4>Networking Stack</h4>
-            <p>e1000, RTL8125 2.5GbE, RTL8168, TCP/UDP/IPv4/DHCP/DNS, TLS 1.3, HTTP/FTP/SSH-2 servers, ArnsWeb browser, and BitTorrent (2.4+ MiB/s).</p>
+            <p>e1000, RTL8125 2.5GbE, RTL8168, custom RFC 8446 ArnsTLS 1.3 (X25519 + AES-GCM/ChaCha20), HTTP/1.1 Keep-Alive, HTTP/FTP/SSH-2 servers, ArnsWeb (Flexbox/Grid + ES2023 JS), ArnsHLS 1080p, BitTorrent &amp; Stratum.</p>
           </div>
         </div>
 
@@ -112,6 +112,14 @@
             <figure class="shot">
               <img src="screenshots/blackhole_horizon_4k.jpg" alt="ArnsBlackHole 4K UHD Horizon Grazing & Photon Ring" loading="lazy" />
               <figcaption>ArnsBlackHole — 4K UHD Horizon Grazing &amp; Photon Ring</figcaption>
+            </figure>
+            <figure class="shot">
+              <img src="screenshots/galaxy_milkyway.jpg" alt="ArnsGalaxy 3D Volumetric Barred Spiral Galaxy" loading="lazy" />
+              <figcaption>ArnsGalaxy 3D — Volumetric Barred Spiral Galaxy (Milky Way)</figcaption>
+            </figure>
+            <figure class="shot">
+              <img src="screenshots/galaxy_quasar.jpg" alt="ArnsGalaxy 3D Quasar AGN Polar Jets" loading="lazy" />
+              <figcaption>ArnsGalaxy 3D — Active Galactic Nucleus &amp; Relativistic Polar Jets</figcaption>
             </figure>
             <figure class="shot">
               <img src="screenshots/pathtrace_cathedral_4k.jpg" alt="ArnsPathTrace Cathedral Volumetric Godrays & Crystal" loading="lazy" />
@@ -326,9 +334,16 @@ cargo run --release -- --uefi --xhci-hid</code></pre>
                 <!-- MEDIA & GFX -->
                 <tr data-cat="gfx"><td><code>view</code></td><td><span class="cat-badge cat-gfx">Media &amp; GFX</span></td><td><code>view [-no_limit] [file|dir|url]</code></td><td>ArnsView 3.0 — HD photo viewer, 4-col gallery grid, live color/filter studio, RGB histogram, EXIF, slideshow.</td></tr>
                 <tr data-cat="gfx"><td><code>screenshot</code></td><td><span class="cat-badge cat-gfx">Media &amp; GFX</span></td><td><code>screenshot [png|jpg|iaz|bmp|delay N|mode]</code> / <code>ss</code></td><td>Capture native HD/4K framebuffer as PNG, JPEG Q92, IAZ1, or BMP. Hotkeys: <code>F12</code> (default) / <code>Shift+F12</code> (JPEG).</td></tr>
-                <tr data-cat="gfx"><td><code>video</code></td><td><span class="cat-badge cat-gfx">Media &amp; GFX</span></td><td><code>video &lt;file|url&gt;</code> / <code>playvid</code></td><td>H.265/HEVC + 4K/1080p30 H.264/AVC + AAC/MP3 stereo video player (MP4/MKV/WEBM/MOV/AVI/MPG + HTTP Range streaming).</td></tr>
+                <tr data-cat="gfx"><td><code>video</code></td><td><span class="cat-badge cat-gfx">Media &amp; GFX</span></td><td><code>video &lt;file|url&gt; [-j field] [-r ref]</code></td><td>H.265/HEVC + 4K/1080p30 H.264/AVC + live 1080p HLS (MPEG-TS &amp; fMP4/CMAF) + live 48 kHz AAC/MP3/PCM player.</td></tr>
                 <tr data-cat="gfx"><td><code>arnsmpeg</code></td><td><span class="cat-badge cat-gfx">Media &amp; GFX</span></td><td><code>arnsmpeg -i &lt;in&gt; [opts] &lt;out&gt;</code> / <code>ffmpeg</code></td><td>Universal media transcoder (13 image, 8 audio, H.264 video, and 12 archive formats).</td></tr>
-                <tr data-cat="gfx"><td><code>wm</code></td><td><span class="cat-badge cat-gfx">Media &amp; GFX</span></td><td><code>wm</code></td><td>ArnsWM 2.0 native HD desktop environment with 6 resizable windows, dock, and status bar.</td></tr>
+                <tr data-cat="gfx"><td><code>wm</code></td><td><span class="cat-badge cat-gfx">Media &amp; GFX</span></td><td><code>wm</code></td><td>ArnsWM 3.0 multi-window compositor (3 workspaces, Hyprland auto-tiling, floating glass dock, Tab switcher, live AudioStudio / ShaderLab / MiniWeb).</td></tr>
+                <tr data-cat="gfx"><td><code>galaxy</code></td><td><span class="cat-badge cat-gfx">Graphics</span></td><td><code>galaxy [1..4]</code> / <code>space</code> / <code>nebula</code></td><td>ArnsGalaxy 3D — 4-core SMP pure-math volumetric barred spiral galaxy, Quasar polar jets &amp; ACES tone-mapped deep space raymarcher.</td></tr>
+                <tr data-cat="gfx"><td><code>dither</code></td><td><span class="cat-badge cat-gfx">Media &amp; GFX</span></td><td><code>dither [file]</code> / <code>ditherboy</code></td><td>ArnsDither 2.0 — interactive cumulative glitch/dither effect stack with live OSD &amp; PNG export.</td></tr>
+                <tr data-cat="gfx"><td><code>bytebeat</code></td><td><span class="cat-badge cat-audio">Audio</span></td><td><code>bytebeat</code> / <code>bb</code></td><td>ArnsByteBeat 2.0 — live ByteBeat expression synth VM, clipboard support, draggable panels &amp; 4 audio-reactive visualizers.</td></tr>
+                <tr data-cat="games"><td><code>gb</code></td><td><span class="cat-badge cat-games">Games</span></td><td><code>gb [rom.gb]</code> / <code>gameboy</code></td><td>ArnsGB — pure-Rust Game Boy (DMG) emulator with PPU, 4-channel APU audio &amp; save states.</td></tr>
+                <tr data-cat="net"><td><code>miner</code></td><td><span class="cat-badge cat-net">Network</span></td><td><code>miner [pool]</code> / <code>btc</code></td><td>ArnsMiner — multi-core SMP SHA-256d midstate Bitcoin miner with live Stratum v1 pool support.</td></tr>
+                <tr data-cat="sys"><td><code>hasher</code></td><td><span class="cat-badge cat-sys">System</span></td><td><code>hasher [file]</code> / <code>checksum</code></td><td>ArnsHasher — 8-algorithm file/text hash comparator (CRC32, Adler32, FNV1a, MD5, SHA-1/256/512, BLAKE2s).</td></tr>
+                <tr data-cat="sys"><td><code>js</code></td><td><span class="cat-badge cat-sys">System</span></td><td><code>js &lt;code|file.js&gt;</code></td><td>ArnsJS — pure-Rust ES2023+ JavaScript engine (<code>quickrs-core</code>) for CLI &amp; ArnsWeb inline scripts.</td></tr>
                 <tr data-cat="gfx"><td><code>paint</code></td><td><span class="cat-badge cat-gfx">Media &amp; GFX</span></td><td><code>paint [file]</code></td><td>ArnsPaint Studio HD 2.0 mouse-driven pixel &amp; brush painting application.</td></tr>
                 <tr data-cat="gfx"><td><code>sort</code></td><td><span class="cat-badge cat-gfx">Media &amp; GFX</span></td><td><code>sort</code> / <code>sortviz</code></td><td>Real-time sorting algorithm visualizer with audio synthesis and multi-core SMP-MergeSort.</td></tr>
                 <tr data-cat="gfx"><td><code>blackhole</code></td><td><span class="cat-badge cat-gfx">Graphics</span></td><td><code>blackhole</code> / <code>bh</code> / <code>gargantua</code></td><td>General Relativity Schwarzschild geodesic raytracer (SMP Velocity Verlet + SSE2, relativistic accretion disk, Doppler beaming, photon ring, up to 4K UHD).</td></tr>

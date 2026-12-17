@@ -11,7 +11,7 @@
 # ArnsOS `v1.5.0`
 
 **A freestanding 64-bit (`x86_64`) operating system written 100% in pure Rust (`#![no_std]`, 0% C)**  
-Booting natively on **QEMU (BIOS & UEFI OVMF)** and **real bare-metal PCs** — from a 2010 4 GB laptop to a 12-core UEFI desktop — in a **~9 MiB** image.
+Booting natively on **QEMU (BIOS & UEFI OVMF)** and **real bare-metal PCs** — from a 2010 4 GB laptop to a 12-core UEFI desktop — in a **~12 MiB** image.
 
 [![Docs](https://img.shields.io/badge/Docs-GitHub%20Pages-7aa2f7?style=flat-square&logo=github)](https://independent-coder.github.io/arns_os/)
 [![Status](https://img.shields.io/badge/Status-Heavy%20WIP-yellow?style=flat-square)](#)
@@ -47,6 +47,16 @@ Booting natively on **QEMU (BIOS & UEFI OVMF)** and **real bare-metal PCs** — 
     <td align="center" width="50%">
       <img src="docs/screenshots/blackhole_horizon_4k.jpg" alt="ArnsBlackHole Horizon 4K" /><br />
       <sub><b>ArnsBlackHole</b> — 4K UHD Horizon Grazing &amp; Photon Ring</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/galaxy_milkyway.jpg" alt="ArnsGalaxy 3D Milky Way" /><br />
+      <sub><b>ArnsGalaxy 3D</b> — Volumetric Barred Spiral Galaxy (Milky Way)</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/galaxy_quasar.jpg" alt="ArnsGalaxy 3D Quasar AGN" /><br />
+      <sub><b>ArnsGalaxy 3D</b> — Active Galactic Nucleus &amp; Relativistic Polar Jets</sub>
     </td>
   </tr>
   <tr>
@@ -134,11 +144,11 @@ Booting natively on **QEMU (BIOS & UEFI OVMF)** and **real bare-metal PCs** — 
 | :--- | :--- |
 | **Core Kernel** | Higher-Half `x86_64` (`0xFFFFFFFF80000000`), hardware SSE2 target (`x86_64-arns_os.json`) + runtime **AVX / AVX2 / FMA3 / bare-metal AVX-512F** (`CR4.OSXSAVE`/`XCR0`), **True Multi-Core SMP** (ACPI MADT + LAPIC, **3.9× speedup** on 4 cores, **12-core bare-metal verified**), preemptive multi-threading, **Ring 3 Userspace + `syscall`/`sysret` + ELF64 loader** with fault isolation |
 | **Local AI (`ArnsAI`)** | **100% Pure-Rust `#![no_std]` GGUF v2/v3 LLM Inference Engine** (`ai <model.gguf>`): LLaMA / Qwen2 / Qwen2.5 / SmolLM2 / Mistral, **`Q4_0`, `Q8_0`, `Q4_K`, `Q5_K`, `Q6_K`, `F16`, `F32`**, 3-tier SIMD (**AVX-512F → AVX2+FMA3 → SSE2**) + SMP multi-core MatMul, auto **ChatML / Llama-3 / Zephyr** templates & multi-turn KV-Cache memory |
-| **Graphics & UI** | Native 32-bit HD linear framebuffer with **PAT Write-Combining + SSE2 `MOVNTDQ`**, live runtime resolution switching up to **4K (`res 720p\|1080p\|1440p\|4k`)**, **`arns_ui`** (`Canvas`, `Splitter`, `gdi`, `ImageView`) & **`arns_render`** workspace crates, **ArnsHUD (`F11`)** live SMP/FPS overlay, **ArnsDirStat (`df`)** 3D treemap analyzer, **ArnsExplorer HD**, **ArnsPlayer HD 2.0**, **ArnsView 3.0**, **Super-HD PNG/JPEG/IAZ/BMP Screenshots (`F12` / `Shift+F12`)**, **ArnsWM 2.0**, **ArnsFont Studio**, **ArnsTop (`htop`)** |
+| **Graphics & UI** | Native 32-bit HD linear framebuffer with **PAT Write-Combining + SSE2 `MOVNTDQ`**, live runtime resolution switching up to **4K (`res 720p\|1080p\|1440p\|4k`)**, **`arns_ui`** & **`arns_render`** workspace crates (**ArnsBlackHole**, **ArnsGalaxy 3D**, **ArnsPathTrace**, **ArnsMandelbulb**, **ArnsFluid**), **ArnsWM 3.0** (3 virtual workspaces, Hyprland auto-tiling, floating glass dock, `Tab` switcher, live embedded `AudioStudio`/`ShaderLab`/`MiniWeb`), **ArnsDither 2.0**, **ArnsHUD (`F11`)**, **ArnsDirStat**, **ArnsExplorer HD**, **ArnsPlayer HD 2.0**, **ArnsView 3.0**, **PNG/JPEG/IAZ/BMP Screenshots (`F12`)** |
 | **Storage & FS** | **5 GiB 64-bit Lazy ArnsFS 2.0** (0 MiB RAM at boot, zero-copy multi-GB transfers, persistent file timestamps), **AHCI SATA 448 KiB DMA**, **PCIe NVMe** (RO), **NTFS** (`/ntfs0..N`, `$ATTRIBUTE_LIST`, Tab autocomplete, RO + `-allow-write-access`), **FAT32 R/W** (`/fat`, `/usb`), **USB 2.0 EHCI** & **USB 3.x xHCI + Multi-Tier Hub + HID Keyboard/Mouse** |
-| **Networking** | Intel **e1000**, Realtek **RTL8125/8126 2.5GbE/5GbE**, Realtek **RTL8168/8111**, auto-DHCP on boot, full custom TCP/UDP/IPv4/ARP/ICMP/DHCP/DNS stack, **TLS 1.3 (`AES-128-GCM-SHA256`)**, **HTTP/FTP (`MDTM`/`MFMT`)/SSH-2 servers**, **ArnsWeb 2.0 (`arns_css`)**, **ArnsTorrent** (`2.4+ MiB/s`, SHA-1 verified) |
-| **Media & Codecs** | **H.265/HEVC** (`rusty_h265` + `#![no_std]` SSE4.1/AVX2 SIMD, 8/10/12-bit Main/Main10/RExt), **4K UHD / 1080p30 H.264/AVC** (`rusty_h264` + SIMD), **Matroska (`.mkv`/`.webm`) & Zero-RAM Disk/HTTP-Range Streaming MP4**, **AAC-LC/HE-AAC** (`rusty_aac`), **MP3**, **FLAC**, **QOA**, **WebP**, **PNG/JPEG/GIF/QOI**, **ArnsMPEG**, **Intel HDA + AC'97** 16-bit 48 kHz DMA |
-| **Shell & Input** | Unified **LineEditor** (1024-char buffer, arrows, `Ctrl+←/→`, selection `Shift+←/→` / `Ctrl+A`, OS + host clipboard `Ctrl+C/X/V`, 64-step Undo/Redo), **UNIX Pipelines & Redirections** (`\|`, `;`, `&&`, `>`, `>>`, `grep`, `head`, `tail`, `wc`, `tee`), **Keyboard Locales (`keymap us\|ca\|fr`)**, **Persistent Timezones (`tz`)**, **ArnsScript 2.0**, **ArnsEdit 2.0**, **ArnsHex**, **ArnsSheet**, **`arns_std`** Ring 3 Rust SDK |
+| **Networking** | Intel **e1000**, Realtek **RTL8125/8126 2.5GbE/5GbE**, Realtek **RTL8168/8111**, auto-DHCP on boot, custom TCP/UDP/IPv4/ARP/ICMP/DHCP/DNS stack + DNS cache, **hand-rolled RFC 8446 ArnsTLS 1.3** (X25519 + `AES-128-GCM` / `AES-256-GCM` / `ChaCha20-Poly1305`) + non-blocking **HTTP/1.1 Keep-Alive** + JSON CLI extractor (`-j`), **HTTP/FTP/SSH-2 servers**, **ArnsWeb 2.0** (`simplecss` + `taffy` Flexbox/Grid + `quickrs-core` ES2023 JS + real `<img>`), **ArnsTorrent** (`2.4+ MiB/s`), **ArnsMiner** (SMP SHA-256d Stratum Bitcoin miner) |
+| **Media & Codecs** | **H.265/HEVC** (`rusty_h265` + SIMD), **4K UHD / 1080p30 H.264/AVC** (`rusty_h264` + SIMD), **ArnsHLS** (live 1080p **MPEG-TS & fMP4/CMAF LL-HLS** streaming + live 48 kHz AAC audio), **Matroska (`.mkv`/`.webm`) & Zero-RAM Disk/HTTP-Range Streaming MP4**, **AAC/MP3/FLAC/QOA/WebP/PNG/JPEG/GIF/QOI**, **ArnsMPEG**, **ArnsByteBeat 2.0**, **ArnsGB** (Game Boy emulator), **Intel HDA + AC'97** 16-bit 48 kHz DMA |
+| **Shell & Input** | Unified **LineEditor** (2048-char buffer, arrows, `Ctrl+←/→`, selection, OS + host clipboard `Ctrl+C/X/V`, 64-step Undo/Redo), **UNIX Pipelines & Redirections** (`\|`, `;`, `&&`, `>`, `>>`, `grep`, `head`, `tail`, `wc`, `tee`), **Keyboard Locales (`keymap us\|ca\|fr`)**, **Persistent Timezones (`tz`)**, **ArnsScript 3.0** (Maps/JSON/HTTP/try-catch/import), **ArnsHasher** (8-algo file comparator), **ArnsJS** (`js`), **ArnsEdit 2.0**, **ArnsHex**, **ArnsSheet**, **`arns_std`** Ring 3 Rust SDK |
 
 ---
 
@@ -148,7 +158,7 @@ Booting natively on **QEMU (BIOS & UEFI OVMF)** and **real bare-metal PCs** — 
 ┌─────────────────────────────────────────────────────────────────────────────┐
 │  Ring 3 Userspace (CPL=3)   │  ELF64 Binaries  │  arns_std (13 Syscalls)    │
 ├─────────────────────────────┴──────────────────┴────────────────────────────┤
-│  Native HD Apps & Shell     │  ArnsWM 2.0 · ArnsVideo · ArnsTorrent · htop  │
+│  Native HD Apps & Shell     │  ArnsWM 3.0 · ArnsVideo · ArnsGalaxy · ArnsGB │
 │  (Zero-copy Framebuffer)    │  ArnsMPEG · ArnsEdit · ArnsFont · ArnsScript  │
 ├─────────────────────────────┴───────────────────────────────────────────────┤
 │  Network Stack (Pure Rust)  │  TLS 1.3 · HTTP/S · FTPd · SSHd · BitTorrent  │

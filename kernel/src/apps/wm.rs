@@ -9,25 +9,29 @@ use crate::fb::{self, Framebuffer};
 use crate::{allocator, interrupts, mouse, net, ramfs, rtc};
 
 const TOPBAR_H: usize = 26;
-const DOCK_H: usize = 36;
+const DOCK_H: usize = 38;
 const TITLE_H: usize = 24;
-const NUM_WINS: usize = 6;
+const NUM_WINS: usize = 9;
 const CURSOR_W: usize = 14;
 const CURSOR_H: usize = 16;
 
-const LAUNCHER_APPS: [(&str, &str); 14] = [
+const LAUNCHER_APPS: [(&str, &str); 18] = [
     ("PathTrace 3D", "pathtrace"),
     ("BlackHole", "blackhole"),
+    ("ArnsGalaxy", "galaxy"),
     ("Mandelbulb", "mandelbulb"),
     ("Fluid Sim", "fluid"),
-    ("ArnsExplorer", "explorer"),
-    ("ArnsDirStat", "dirstat"),
-    ("ArnsPlayer", "player"),
+    ("ArnsGB Emu", "gb"),
+    ("ByteBeat 2.0", "bytebeat"),
+    ("ArnsDither", "dither"),
+    ("ArnsMiner", "miner"),
+    ("ArnsHasher", "hasher"),
     ("ArnsWeb 2.0", "browse"),
+    ("ArnsExplorer", "explorer"),
+    ("ArnsPlayer", "player"),
+    ("ArnsDirStat", "dirstat"),
     ("ArnsTop htop", "htop"),
     ("ArnsPaint HD", "paint"),
-    ("ArnsSheet", "sheet"),
-    ("ArnsFont", "fonted"),
     ("Seigneurie", "seigneurie"),
     ("Exit Shell", "shell"),
 ];
@@ -43,6 +47,9 @@ enum WinKind {
     Terminal,
     SysMon,
     Notes,
+    AudioStudio,
+    ShaderLab,
+    MiniWeb,
 }
 
 #[derive(Clone, Copy)]
@@ -50,6 +57,7 @@ struct Window {
     kind: WinKind,
     title: &'static str,
     dock_label: &'static str,
+    workspace: u8,
     x: i32,
     y: i32,
     w: i32,
@@ -107,6 +115,21 @@ struct WmState {
     // Windowed Terminal state
     term_lines: Vec<String>,
     term_input: String,
+    // ArnsWM 3.0: Workspaces, Switcher HUD & Live Embedded Windows
+    workspace: u8,
+    switcher_until_tick: u64,
+    last_anim_tick: u64,
+    // AudioStudio live ByteBeat synth
+    audio_playing: bool,
+    audio_preset: u8,
+    audio_t: u32,
+    // ShaderLab live 3D/effect canvas
+    shader_mode: u8,
+    shader_t: u32,
+    // MiniWeb live HTTPS browser
+    web_url: String,
+    web_lines: Vec<String>,
+    web_scroll: usize,
     // Separate cursor save/restore buffer (avoids full desktop redraw on mouse move)
     cursor_saved: [u8; CURSOR_W * CURSOR_H * 4],
     cursor_x: usize,
@@ -131,53 +154,57 @@ impl WmState {
                 kind: WinKind::Launcher,
                 title: "Apps & Studio",
                 dock_label: "1:Apps",
-                x: 18,
-                y: 40,
-                w: 292,
-                h: 266,
+                workspace: 0,
+                x: 16,
+                y: 38,
+                w: 300,
+                h: 310,
                 min_w: 260,
                 min_h: 220,
                 open: true,
                 minimized: false,
                 maximized: false,
-                saved_rect: (18, 40, 292, 266),
+                saved_rect: (16, 38, 300, 310),
             },
             Window {
                 kind: WinKind::Files,
                 title: "ArnsFiles (5 GiB)",
                 dock_label: "2:Files",
-                x: 326,
-                y: 40,
+                workspace: 0,
+                x: 328,
+                y: 38,
                 w: 320,
-                h: 266,
+                h: 270,
                 min_w: 260,
                 min_h: 180,
                 open: true,
                 minimized: false,
                 maximized: false,
-                saved_rect: (326, 40, 320, 266),
+                saved_rect: (328, 38, 320, 270),
             },
             Window {
                 kind: WinKind::Preview,
                 title: "Image Preview",
                 dock_label: "3:Photo",
-                x: 662,
-                y: 40,
+                workspace: 0,
+                x: 660,
+                y: 38,
                 w: 340,
-                h: 280,
+                h: 270,
                 min_w: 220,
                 min_h: 180,
-                open: true,
+                open: false,
                 minimized: false,
                 maximized: false,
-                saved_rect: (662, 40, 340, 280),
+                saved_rect: (660, 38, 340, 270),
             },
             Window {
                 kind: WinKind::Terminal,
                 title: "Desktop Terminal",
                 dock_label: "4:Term",
-                x: 18,
-                y: 322,
+                workspace: 0,
+                x: 16,
+                y: 360,
                 w: 520,
                 h: 240,
                 min_w: 300,
@@ -185,27 +212,29 @@ impl WmState {
                 open: true,
                 minimized: false,
                 maximized: false,
-                saved_rect: (18, 322, 520, 240),
+                saved_rect: (16, 360, 520, 240),
             },
             Window {
                 kind: WinKind::SysMon,
                 title: "System & SMP",
-                dock_label: "5:SysSMP",
-                x: 554,
-                y: 336,
+                dock_label: "5:SMP",
+                workspace: 0,
+                x: 548,
+                y: 360,
                 w: 360,
-                h: 230,
+                h: 240,
                 min_w: 280,
                 min_h: 190,
                 open: true,
                 minimized: false,
                 maximized: false,
-                saved_rect: (756, 348, 330, 215),
+                saved_rect: (548, 360, 360, 240),
             },
             Window {
                 kind: WinKind::Notes,
                 title: "Notes / Code Viewer",
                 dock_label: "6:Notes",
+                workspace: 2,
                 x: 160,
                 y: 120,
                 w: 480,
@@ -217,8 +246,56 @@ impl WmState {
                 maximized: false,
                 saved_rect: (160, 120, 480, 260),
             },
+            Window {
+                kind: WinKind::AudioStudio,
+                title: "Audio Studio & Scope",
+                dock_label: "7:Audio",
+                workspace: 0,
+                x: 660,
+                y: 38,
+                w: 350,
+                h: 270,
+                min_w: 260,
+                min_h: 180,
+                open: true,
+                minimized: false,
+                maximized: false,
+                saved_rect: (660, 38, 350, 270),
+            },
+            Window {
+                kind: WinKind::ShaderLab,
+                title: "Live Shader Canvas",
+                dock_label: "8:FX",
+                workspace: 1,
+                x: 24,
+                y: 42,
+                w: 480,
+                h: 340,
+                min_w: 240,
+                min_h: 180,
+                open: true,
+                minimized: false,
+                maximized: false,
+                saved_rect: (24, 42, 480, 340),
+            },
+            Window {
+                kind: WinKind::MiniWeb,
+                title: "ArnsWeb Mini (TLS 1.3)",
+                dock_label: "9:Web",
+                workspace: 1,
+                x: 520,
+                y: 42,
+                w: 480,
+                h: 380,
+                min_w: 300,
+                min_h: 200,
+                open: true,
+                minimized: false,
+                maximized: false,
+                saved_rect: (520, 42, 480, 380),
+            },
         ];
-        self.order = [5, 4, 2, 1, 0, 3];
+        self.order = [5, 2, 7, 8, 4, 1, 6, 0, 3];
         self.dragging = None;
         self.resizing = None;
         self.prev_left = false;
@@ -228,6 +305,21 @@ impl WmState {
         self.dirty = true;
         self.pending_launch = None;
         self.frame = 0;
+        self.workspace = 0;
+        self.switcher_until_tick = 0;
+        self.last_anim_tick = 0;
+        self.audio_playing = false;
+        self.audio_preset = 0;
+        self.audio_t = 0;
+        self.shader_mode = 0;
+        self.shader_t = 0;
+        self.web_url = String::from("https://example.com");
+        self.web_lines = alloc::vec![
+            String::from("ArnsWeb Mini — Windowed TLS 1.3 Browser"),
+            String::from("Click [example.com] or [ArnsOS] above to fetch live HTTPS!"),
+            String::from("Or click [Full Web] for full CSS Flexbox/Grid + JS ES2023."),
+        ];
+        self.web_scroll = 0;
         self.file_scroll = 0;
         self.selected_file = String::from("readme.txt");
         self.notes_file = String::from("readme.txt");
@@ -243,10 +335,165 @@ impl WmState {
 
         self.term_lines.clear();
         self.term_lines
-            .push(String::from("ArnsWM 2.0 Terminal — type 'help', 'ls', 'df', 'net', 'view <f>'"));
+            .push(String::from("ArnsWM 3.0 Compositor — [Tile] auto-tiling, F1-F3 workspaces, Tab switcher"));
         self.term_input.clear();
         self.cursor_drawn = false;
         self.initialized = true;
+    }
+
+    fn auto_tile(&mut self, fb_w: i32, fb_h: i32) {
+        let gap = 8i32;
+        let top = TOPBAR_H as i32 + gap;
+        let desk_w = (fb_w - gap * 2).max(320);
+        let desk_h = (fb_h - TOPBAR_H as i32 - DOCK_H as i32 - gap * 2).max(200);
+
+        let mut vis: Vec<usize> = Vec::new();
+        for &idx in self.order.iter().rev() {
+            let w = self.windows[idx];
+            if w.open && !w.minimized && w.workspace == self.workspace {
+                vis.push(idx);
+            }
+        }
+        let n = vis.len();
+        if n == 0 {
+            return;
+        }
+        if n == 1 {
+            let w = &mut self.windows[vis[0]];
+            w.maximized = false;
+            w.x = gap;
+            w.y = top;
+            w.w = desk_w;
+            w.h = desk_h;
+        } else if n <= 3 {
+            // Hyprland Master-Stack layout
+            let master_w = (desk_w * 52) / 100;
+            let stack_w = desk_w - master_w - gap;
+            let mw = &mut self.windows[vis[0]];
+            mw.maximized = false;
+            mw.x = gap;
+            mw.y = top;
+            mw.w = master_w;
+            mw.h = desk_h;
+            let sc = (n - 1) as i32;
+            let sh = (desk_h - gap * (sc - 1)) / sc;
+            for (si, &idx) in vis[1..].iter().enumerate() {
+                let sw = &mut self.windows[idx];
+                sw.maximized = false;
+                sw.x = gap + master_w + gap;
+                sw.y = top + (si as i32) * (sh + gap);
+                sw.w = stack_w;
+                sw.h = sh;
+            }
+        } else {
+            // Clean 2-column grid for 4+ windows
+            let cols = 2i32;
+            let rows = ((n as i32) + 1) / 2;
+            let cw = (desk_w - gap) / cols;
+            let ch = (desk_h - gap * (rows - 1)) / rows;
+            for (i, &idx) in vis.iter().enumerate() {
+                let c = (i as i32) % 2;
+                let r = (i as i32) / 2;
+                let w = &mut self.windows[idx];
+                w.maximized = false;
+                w.x = gap + c * (cw + gap);
+                w.y = top + r * (ch + gap);
+                w.w = cw;
+                w.h = ch;
+            }
+        }
+        self.dirty = true;
+    }
+
+    fn fetch_mini_web(&mut self, url: &str) {
+        self.web_url = url.to_string();
+        self.web_scroll = 0;
+        self.web_lines.clear();
+        if let Some(body) = crate::http::fetch_body_quiet(url, None, None) {
+            let html = String::from_utf8_lossy(&body);
+            // Clean HTML tag stripper into wrapped lines
+            let mut in_tag = false;
+            let mut in_script = false;
+            let mut cur = String::new();
+            let mut tag_buf = String::new();
+            for ch in html.chars() {
+                if ch == '<' {
+                    in_tag = true;
+                    tag_buf.clear();
+                    continue;
+                }
+                if ch == '>' {
+                    in_tag = false;
+                    let tl = tag_buf.trim().to_ascii_lowercase();
+                    if tl.starts_with("script") || tl.starts_with("style") {
+                        in_script = true;
+                    } else if tl.starts_with("/script") || tl.starts_with("/style") {
+                        in_script = false;
+                    } else if matches!(tl.as_str(), "p" | "/p" | "br" | "br/" | "/h1" | "/h2" | "/h3" | "/div" | "/li" | "/tr") {
+                        let t = cur.trim().to_string();
+                        if !t.is_empty() {
+                            self.web_lines.push(t);
+                        }
+                        cur.clear();
+                    }
+                    continue;
+                }
+                if in_tag {
+                    if tag_buf.len() < 16 {
+                        tag_buf.push(ch);
+                    }
+                    continue;
+                }
+                if in_script {
+                    continue;
+                }
+                if ch == '\n' || ch == '\r' || ch == '\t' {
+                    if !cur.ends_with(' ') && !cur.is_empty() {
+                        cur.push(' ');
+                    }
+                } else if ch.is_ascii() {
+                    cur.push(ch);
+                    if cur.len() >= 56 && ch == ' ' {
+                        self.web_lines.push(cur.trim().to_string());
+                        cur.clear();
+                    }
+                }
+            }
+            let tail = cur.trim().to_string();
+            if !tail.is_empty() {
+                self.web_lines.push(tail);
+            }
+            if self.web_lines.is_empty() {
+                self.web_lines.push(String::from("(Empty HTML document)"));
+            }
+        } else {
+            self.web_lines.push(format!("Failed to fetch '{}'", url));
+        }
+        self.dirty = true;
+    }
+
+    fn tick_live_audio(&mut self) {
+        if !self.audio_playing {
+            return;
+        }
+        // Generate ~33ms (1600 stereo frames @ 48 kHz) of live ByteBeat synth at 8 kHz -> 6x upsample
+        let mut pcm = Vec::with_capacity(1600 * 2);
+        for _ in 0..267 {
+            let t = self.audio_t;
+            self.audio_t = self.audio_t.wrapping_add(1);
+            let b: u8 = match self.audio_preset {
+                0 => (((t * ((t >> 10 | t >> 8) & 63 & t >> 4)) >> 1) & 0xFF) as u8, // Cyber Bass
+                1 => ((t * (42 & t >> 10)) & 0xFF) as u8,                             // 42 Melody
+                2 => ((t & (t >> 8)) & 0xFF) as u8,                                   // Sierpinski
+                _ => ((((t * 5 & t >> 7) | (t * 3 & t >> 10)) ^ (t >> 4)) & 0xFF) as u8, // Techno Pulse
+            };
+            let s = ((b as i16) - 128) * 140;
+            for _ in 0..6 {
+                pcm.push(s);
+                pcm.push(s);
+            }
+        }
+        crate::ac97::push_live_pcm_48k(&pcm);
     }
 
     fn load_preview(&mut self, name: &str) {
@@ -576,30 +823,51 @@ impl WmState {
             return;
         }
 
-        // 0. Top bar [WP] wallpaper cycle button
+        // 0. Top bar controls: [WP] [Tile] [1] [2] [3]
         if my < TOPBAR_H as i32 {
             if mx >= 104 && mx < 146 {
                 self.wallpaper = (self.wallpaper + 1) % 3;
+                self.dirty = true;
+            } else if mx >= 152 && mx < 204 {
+                self.auto_tile(fb_w, fb_h);
+            } else if mx >= 212 && mx < 236 {
+                self.workspace = 0;
+                self.dirty = true;
+            } else if mx >= 240 && mx < 264 {
+                self.workspace = 1;
+                self.dirty = true;
+            } else if mx >= 268 && mx < 292 {
+                self.workspace = 2;
                 self.dirty = true;
             }
             return;
         }
 
-        // 1. Bottom Dock / Taskbar click
+        // 1. Floating Bottom Dock / Taskbar click
         if my >= fb_h - DOCK_H as i32 {
-            // Left "Shell" exit button
-            if mx >= 8 && mx < 76 {
+            let tab_w = 88i32;
+            let dock_total_w = 68 + 8 + (NUM_WINS as i32) * (tab_w + 4);
+            let dock_x = ((fb_w - dock_total_w) / 2).max(6);
+            if mx >= dock_x && mx < dock_x + 68 {
                 self.pending_launch = Some(PendingLaunch::App("shell"));
                 return;
             }
-            // 6 window dock tabs starting at x = 88, each 112px wide
             for i in 0..NUM_WINS {
-                let bx = 88 + (i as i32) * 114;
-                if mx >= bx && mx < bx + 108 {
+                let bx = dock_x + 76 + (i as i32) * (tab_w + 4);
+                if mx >= bx && mx < bx + tab_w {
                     let focused = self.order[NUM_WINS - 1];
-                    if self.windows[i].open && !self.windows[i].minimized && focused == i {
+                    if self.windows[i].open
+                        && !self.windows[i].minimized
+                        && self.windows[i].workspace == self.workspace
+                        && focused == i
+                    {
                         self.windows[i].minimized = true;
                     } else {
+                        if !self.windows[i].open {
+                            self.windows[i].workspace = self.workspace;
+                        } else {
+                            self.workspace = self.windows[i].workspace;
+                        }
                         self.windows[i].open = true;
                         self.windows[i].minimized = false;
                         self.bring_to_front(i);
@@ -611,11 +879,11 @@ impl WmState {
             return;
         }
 
-        // 2. Check windows front-to-back
+        // 2. Check windows front-to-back (current workspace only)
         let order_copy = self.order;
         for &idx in order_copy.iter().rev() {
             let win = self.windows[idx];
-            if !win.open || win.minimized {
+            if !win.open || win.minimized || win.workspace != self.workspace {
                 continue;
             }
             if mx >= win.x && mx < win.x + win.w && my >= win.y && my < win.y + win.h {
@@ -724,6 +992,55 @@ impl WmState {
                             }
                         }
                     }
+                    WinKind::AudioStudio => {
+                        if rel_y >= 6 && rel_y < 26 {
+                            if rel_x >= 10 && rel_x < 68 {
+                                self.audio_playing = !self.audio_playing;
+                                if self.audio_playing {
+                                    crate::ac97::start_live_stream("ArnsWM AudioStudio");
+                                } else {
+                                    crate::ac97::stop();
+                                }
+                            } else if rel_x >= 74 && rel_x < 138 {
+                                self.audio_preset = (self.audio_preset + 1) % 4;
+                                self.audio_t = 0;
+                            } else if rel_x >= 144 && rel_x < 184 {
+                                let v = crate::ac97::volume().saturating_sub(10);
+                                crate::ac97::set_volume(v);
+                            } else if rel_x >= 190 && rel_x < 230 {
+                                let v = crate::ac97::volume().saturating_add(10).min(100);
+                                crate::ac97::set_volume(v);
+                            }
+                        }
+                    }
+                    WinKind::ShaderLab => {
+                        if rel_y >= 6 && rel_y < 26 {
+                            if rel_x >= 10 && rel_x < 74 {
+                                self.shader_mode = 0;
+                            } else if rel_x >= 80 && rel_x < 144 {
+                                self.shader_mode = 1;
+                            } else if rel_x >= 150 && rel_x < 214 {
+                                self.shader_mode = 2;
+                            } else if rel_x >= 220 && rel_x < 284 {
+                                self.shader_mode = 3;
+                            }
+                        }
+                    }
+                    WinKind::MiniWeb => {
+                        if rel_y >= 6 && rel_y < 26 {
+                            if rel_x >= 10 && rel_x < 102 {
+                                self.fetch_mini_web("https://example.com");
+                            } else if rel_x >= 108 && rel_x < 194 {
+                                self.fetch_mini_web("https://httpbin.org/html");
+                            } else if rel_x >= 200 && rel_x < 242 {
+                                self.web_scroll = self.web_scroll.saturating_sub(3);
+                            } else if rel_x >= 248 && rel_x < 292 {
+                                self.web_scroll += 3;
+                            } else if rel_x >= 298 && rel_x < 376 {
+                                self.pending_launch = Some(PendingLaunch::App("browse"));
+                            }
+                        }
+                    }
                     WinKind::SysMon | WinKind::Terminal => {}
                 }
                 return;
@@ -759,15 +1076,29 @@ impl WmState {
             rtc::tz_label()
         );
         crate::ui::draw_top_bar(f, TOPBAR_H, "ArnsWM 3.0", Some(&right_info), theme);
-        // Clickable [WP] wallpaper cycle pill
+        // Clickable [WP], [Tile], and Virtual Workspaces [1][2][3]
         let wp_btn = crate::ui::Button::new(104, 3, 42, 20);
         wp_btn.draw(f, "WP", mx >= 104 && mx < 146 && my < TOPBAR_H as i32, theme.header, theme);
+        let tile_btn = crate::ui::Button::new(152, 3, 52, 20);
+        tile_btn.draw(f, "Tile", mx >= 152 && mx < 204 && my < TOPBAR_H as i32, (34, 62, 98), theme);
+        for ws in 0..3u8 {
+            let wx = 212 + (ws as usize) * 28;
+            let active_ws = self.workspace == ws;
+            let wbg = if active_ws { (46, 112, 196) } else { theme.panel };
+            let lbl = match ws {
+                0 => "1",
+                1 => "2",
+                _ => "3",
+            };
+            let wb = crate::ui::Button::new(wx, 3, 24, 20);
+            wb.draw(f, lbl, mx >= wx as i32 && mx < (wx + 24) as i32 && my < TOPBAR_H as i32, wbg, theme);
+        }
 
-        // 3. Draw open windows back-to-front using arns_ui::draw_window_frame
+        // 3. Draw open windows back-to-front on current workspace
         let focused = self.order[NUM_WINS - 1];
         for &idx in &self.order {
             let win = self.windows[idx];
-            if !win.open || win.minimized {
+            if !win.open || win.minimized || win.workspace != self.workspace {
                 continue;
             }
             let x = win.x.max(0) as usize;
@@ -1037,6 +1368,205 @@ impl WmState {
                         f.draw_str_8x8(cx, text_y, "(file not found)", 160, 160, 180, 1);
                     }
                 }
+                WinKind::AudioStudio => {
+                    let play_lbl = if self.audio_playing { "Stop" } else { "Play" };
+                    let preset_name = match self.audio_preset {
+                        0 => "Cyber",
+                        1 => "42Mel",
+                        2 => "Sierp",
+                        _ => "Pulse",
+                    };
+                    let btns = [
+                        (10usize, 58usize, play_lbl),
+                        (74, 64, preset_name),
+                        (144, 40, "Vol-"),
+                        (190, 40, "Vol+"),
+                    ];
+                    for (bx, bw, lbl) in btns {
+                        if bx + bw < w {
+                            let bg = if bx == 10 && self.audio_playing { (42, 130, 82) } else { (38, 62, 94) };
+                            f.fill_rect(x + bx, y + TITLE_H + 6, bw, 20, bg.0, bg.1, bg.2);
+                            f.draw_rect_outline(x + bx, y + TITLE_H + 6, bw, 20, 80, 130, 185);
+                            f.draw_str_8x8(x + bx + 6, y + TITLE_H + 12, lbl, 240, 248, 255, 1);
+                        }
+                    }
+                    let vol_s = format!("{}%", crate::ac97::volume());
+                    if w > 275 {
+                        f.draw_str_8x8(x + 238, y + TITLE_H + 12, &vol_s, 120, 235, 255, 1);
+                    }
+
+                    // Live Oscilloscope + 16-Band Spectrum Visualizer
+                    let vx = x + 10;
+                    let vy = y + TITLE_H + 34;
+                    let vw = w.saturating_sub(20);
+                    let vh = h.saturating_sub(TITLE_H + 44);
+                    if vw > 40 && vh > 40 {
+                        f.fill_rect(vx, vy, vw, vh, 10, 14, 22);
+                        f.draw_rect_outline(vx, vy, vw, vh, 46, 72, 108);
+                        let mut samples = [0i16; 128];
+                        crate::ac97::copy_visualizer_samples(&mut samples);
+
+                        // Bottom 16-band energy bars
+                        let bands = 16usize;
+                        let bw = (vw.saturating_sub(8) / bands).max(3);
+                        for b in 0..bands {
+                            let mut acc: u32 = 0;
+                            for k in 0..8 {
+                                acc += samples[b * 8 + k].unsigned_abs() as u32;
+                            }
+                            let avg = (acc / 8).min(32767) as usize;
+                            let bh = ((avg * (vh / 2)) / 24000).min(vh.saturating_sub(8));
+                            let bx = vx + 4 + b * bw;
+                            let by = vy + vh - 3 - bh;
+                            let r = (80 + (b * 11)).min(255) as u8;
+                            let g = (230usize.saturating_sub(b * 8)) as u8;
+                            let bl = 255u8;
+                            if bh > 0 {
+                                f.fill_rect(bx, by, bw.saturating_sub(2).max(1), bh, r, g, bl);
+                            }
+                        }
+
+                        // Top live waveform trace
+                        let mid_y = vy + vh / 3;
+                        let amp = (vh / 4).max(8) as i32;
+                        for px in 0..vw.saturating_sub(4) {
+                            let si = (px * 128) / vw.max(1);
+                            let s = samples[si.min(127)] as i32;
+                            let py = (mid_y as i32 - (s * amp) / 32768).clamp(vy as i32 + 2, (vy + vh - 2) as i32) as usize;
+                            f.fill_rect(vx + 2 + px, py, 2, 2, 110, 255, 210);
+                        }
+                    }
+                }
+                WinKind::ShaderLab => {
+                    let modes = [(10usize, "Plasma"), (80, "Tunnel"), (150, "Matrix"), (220, "Stars")];
+                    for (mi, (bx, lbl)) in modes.iter().enumerate() {
+                        if bx + 64 < w {
+                            let bg = if self.shader_mode as usize == mi { (46, 112, 196) } else { (38, 52, 78) };
+                            f.fill_rect(x + bx, y + TITLE_H + 6, 62, 20, bg.0, bg.1, bg.2);
+                            f.draw_rect_outline(x + bx, y + TITLE_H + 6, 62, 20, 80, 130, 185);
+                            f.draw_str_8x8(x + bx + 6, y + TITLE_H + 12, lbl, 240, 248, 255, 1);
+                        }
+                    }
+                    let vx = x + 10;
+                    let vy = y + TITLE_H + 34;
+                    let vw = w.saturating_sub(20);
+                    let vh = h.saturating_sub(TITLE_H + 44);
+                    if vw > 24 && vh > 24 {
+                        let t = self.shader_t as i32;
+                        let step = 4usize;
+                        let cw = (vw / step).max(1);
+                        let ch = (vh / step).max(1);
+                        match self.shader_mode {
+                            0 => {
+                                // Animated 2D Plasma
+                                for py in 0..ch {
+                                    for px in 0..cw {
+                                        let a = ((px as i32 * 7 + t * 3) & 255) - 128;
+                                        let b = ((py as i32 * 9 - t * 2) & 255) - 128;
+                                        let c = (((px as i32 + py as i32) * 5 + t * 4) & 255) - 128;
+                                        let v = (a.abs() + b.abs() + c.abs()) / 3;
+                                        let r = ((v * 2) & 255) as u8;
+                                        let g = (((v + t * 2) * 3 / 2) & 255) as u8;
+                                        let bl = (255 - (v & 255)) as u8;
+                                        f.fill_rect(vx + px * step, vy + py * step, step, step, r, g, bl);
+                                    }
+                                }
+                            }
+                            1 => {
+                                // Retro 3D Cyber Tunnel
+                                let cx0 = (cw / 2) as i32;
+                                let cy0 = (ch / 2) as i32;
+                                for py in 0..ch {
+                                    for px in 0..cw {
+                                        let dx = px as i32 - cx0;
+                                        let dy = py as i32 - cy0;
+                                        let dist = (dx * dx + dy * dy + 12) as i32;
+                                        let ring = ((2400 / dist) + t * 2) & 31;
+                                        let stripe = ((dx ^ dy) + t) & 15;
+                                        let bright = if ring < 16 { 210 } else { 70 };
+                                        let r = ((bright * (stripe + 4)) / 24).min(255) as u8;
+                                        let g = (bright / 2) as u8;
+                                        let bl = bright as u8;
+                                        f.fill_rect(vx + px * step, vy + py * step, step, step, r, g, bl);
+                                    }
+                                }
+                            }
+                            2 => {
+                                // Digital Rain / Cyber Grid
+                                f.fill_rect(vx, vy, vw, vh, 6, 12, 10);
+                                for col in 0..cw {
+                                    let speed = 1 + ((col as i32 * 17) % 3);
+                                    let head = ((t * speed + (col as i32 * 13)) as usize) % ch.max(1);
+                                    for trail in 0..10usize {
+                                        let row = (head + ch - (trail % ch.max(1))) % ch.max(1);
+                                        let g = (255u8).saturating_sub((trail * 24) as u8);
+                                        let r = if trail == 0 { 180 } else { 20 };
+                                        f.fill_rect(vx + col * step, vy + row * step, step - 1, step - 1, r, g, 40);
+                                    }
+                                }
+                            }
+                            _ => {
+                                // 3D Warp Starfield
+                                f.fill_rect(vx, vy, vw, vh, 6, 8, 16);
+                                let cx0 = (vw / 2) as i32;
+                                let cy0 = (vh / 2) as i32;
+                                for s in 0..90i32 {
+                                    let seed = s.wrapping_mul(2654435761u32 as i32);
+                                    let sx = ((seed & 0xFF) - 128) * 3;
+                                    let sy = (((seed >> 8) & 0xFF) - 128) * 3;
+                                    let z = 256 - (((t * 5 + s * 19) & 255));
+                                    if z > 8 {
+                                        let px = cx0 + (sx * 160) / z;
+                                        let py = cy0 + (sy * 160) / z;
+                                        if px >= 0 && py >= 0 && (px as usize) + 2 < vw && (py as usize) + 2 < vh {
+                                            let br = (255 - (z * 3 / 4)).clamp(60, 255) as u8;
+                                            let sz = if z < 90 { 3 } else { 2 };
+                                            f.fill_rect(vx + px as usize, vy + py as usize, sz, sz, br, br, 255);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        f.draw_rect_outline(vx, vy, vw, vh, 60, 95, 145);
+                    }
+                }
+                WinKind::MiniWeb => {
+                    let btns = [
+                        (10usize, 92usize, "example.com"),
+                        (108, 86, "httpbin"),
+                        (200, 42, "Up"),
+                        (248, 44, "Dn"),
+                        (298, 78, "Full Web"),
+                    ];
+                    for (bx, bw, lbl) in btns {
+                        if bx + bw < w {
+                            let bg = if bx == 298 { (40, 112, 86) } else { (38, 62, 94) };
+                            f.fill_rect(x + bx, y + TITLE_H + 6, bw, 20, bg.0, bg.1, bg.2);
+                            f.draw_rect_outline(x + bx, y + TITLE_H + 6, bw, 20, 80, 130, 185);
+                            f.draw_str_8x8(x + bx + 6, y + TITLE_H + 12, lbl, 235, 245, 255, 1);
+                        }
+                    }
+                    let url_c = crate::ui::trunc_str(&self.web_url, (w.saturating_sub(24)) / 8);
+                    f.draw_str_8x8(cx, y + TITLE_H + 30, url_c, 120, 225, 255, 1);
+
+                    let page_y = y + TITLE_H + 44;
+                    let page_h = h.saturating_sub(TITLE_H + 52);
+                    if page_h > 20 {
+                        f.fill_rect(x + 8, page_y, w - 16, page_h, 16, 20, 30);
+                        f.draw_rect_outline(x + 8, page_y, w - 16, page_h, 55, 75, 105);
+                        let max_rows = (page_h.saturating_sub(10)) / 15;
+                        let max_chars = (w.saturating_sub(28)) / 8;
+                        for (i, line) in self.web_lines.iter().skip(self.web_scroll).take(max_rows).enumerate() {
+                            let clipped = crate::ui::trunc_str(line, max_chars);
+                            let col = if i == 0 && self.web_scroll == 0 {
+                                (255, 225, 120)
+                            } else {
+                                (220, 232, 245)
+                            };
+                            f.draw_str_8x8(x + 14, page_y + 6 + i * 15, clipped, col.0, col.1, col.2, 1);
+                        }
+                    }
+                }
             }
         }
 
@@ -1052,36 +1582,77 @@ impl WmState {
             }
         }
 
-        // 5. Floating Translucent Bottom Dock / Taskbar (via arns_ui::gdi)
+        // 4b. Centered Glass Alt+Tab / Tab Window Switcher HUD
+        if interrupts::ticks() < self.switcher_until_tick {
+            let sw = 420usize.min(fb_w.saturating_sub(40));
+            let sh = 160usize;
+            let sx = (fb_w.saturating_sub(sw)) / 2;
+            let sy = (fb_h.saturating_sub(sh)) / 2;
+            crate::ui::gdi::fill_rect_alpha(f, sx, sy, sw, sh, (14, 18, 28), 230);
+            f.draw_rect_outline(sx, sy, sw, sh, theme.border_focus.0, theme.border_focus.1, theme.border_focus.2);
+            f.draw_str_8x8(sx + 14, sy + 10, "ArnsWM 3.0 Switcher (Tab to cycle)", 120, 220, 255, 1);
+            let mut row = 0usize;
+            for &idx in self.order.iter().rev() {
+                let win = self.windows[idx];
+                if !win.open || win.workspace != self.workspace {
+                    continue;
+                }
+                let ry = sy + 30 + row * 20;
+                if ry + 18 > sy + sh - 6 {
+                    break;
+                }
+                let is_f = idx == focused;
+                if is_f {
+                    f.fill_rect(sx + 10, ry, sw - 20, 18, 42, 95, 165);
+                }
+                let lbl = format!("{}  [WS {}]", win.title, win.workspace + 1);
+                f.draw_str_8x8(sx + 18, ry + 5, &lbl, 240, 248, 255, 1);
+                row += 1;
+            }
+        }
+
+        // 5. Floating Centered Glass Pill Dock (macOS / Hyprland style)
         let dock_y = fb_h.saturating_sub(DOCK_H);
-        crate::ui::gdi::fill_rect_alpha(f, 0, dock_y, fb_w, DOCK_H, theme.bar, 225);
-        f.fill_rect(0, dock_y, fb_w, 1, theme.border_focus.0, theme.border_focus.1, theme.border_focus.2);
+        let tab_w = 88usize;
+        let dock_inner_w = 68 + 8 + NUM_WINS * (tab_w + 4);
+        let dock_x = (fb_w.saturating_sub(dock_inner_w)) / 2;
+        let pill_x = dock_x.saturating_sub(8);
+        let pill_w = (dock_inner_w + 16).min(fb_w);
+        crate::ui::gdi::fill_rect_alpha(f, pill_x, dock_y + 2, pill_w, DOCK_H - 4, theme.bar, 228);
+        f.draw_rect_outline(pill_x, dock_y + 2, pill_w, DOCK_H - 4, theme.border_focus.0, theme.border_focus.1, theme.border_focus.2);
 
         // Shell exit button
-        let shell_btn = crate::ui::Button::new(8, dock_y + 6, 68, 24);
-        shell_btn.draw(f, "Shell", mx >= 8 && mx < 76 && my >= dock_y as i32, (86, 32, 44), theme);
+        let shell_btn = crate::ui::Button::new(dock_x, dock_y + 7, 68, 24);
+        shell_btn.draw(f, "Shell", mx >= dock_x as i32 && mx < (dock_x + 68) as i32 && my >= dock_y as i32, (86, 32, 44), theme);
 
-        // Window tabs in dock
+        // Window tabs in floating dock
         for i in 0..NUM_WINS {
-            let bx = 88 + i * 114;
-            if bx + 108 > fb_w {
+            let bx = dock_x + 76 + i * (tab_w + 4);
+            if bx + tab_w > fb_w {
                 break;
             }
             let win = self.windows[i];
-            let is_focus = win.open && !win.minimized && focused == i;
-            let hovered = mx >= bx as i32 && mx < (bx + 108) as i32 && my >= dock_y as i32;
+            let on_ws = win.workspace == self.workspace;
+            let is_focus = win.open && !win.minimized && on_ws && focused == i;
+            let hovered = mx >= bx as i32 && mx < (bx + tab_w) as i32 && my >= dock_y as i32;
             let bg = if is_focus {
-                (38, 82, 146)
-            } else if win.open && !win.minimized {
+                (44, 102, 182)
+            } else if win.open && !win.minimized && on_ws {
                 theme.header
             } else {
                 theme.panel
             };
-            let tab_btn = crate::ui::Button::new(bx, dock_y + 6, 108, 24);
+            let tab_btn = crate::ui::Button::new(bx, dock_y + 7, tab_w, 24);
             tab_btn.draw(f, win.dock_label, hovered, bg, theme);
             if win.open {
-                let bar_c = if is_focus { theme.border_focus } else { theme.text_dim };
-                f.fill_rect(bx + 22, dock_y + 31, 64, 2, bar_c.0, bar_c.1, bar_c.2);
+                let bar_c = if is_focus {
+                    (110, 245, 255)
+                } else if on_ws {
+                    theme.border_focus
+                } else {
+                    theme.text_dim
+                };
+                f.fill_rect(bx + 18, dock_y + 32, tab_w.saturating_sub(36), 2, bar_c.0, bar_c.1, bar_c.2);
             }
         }
     }
@@ -1095,6 +1666,7 @@ const EMPTY_WIN: Window = Window {
     kind: WinKind::Launcher,
     title: "",
     dock_label: "",
+    workspace: 0,
     x: 0,
     y: 0,
     w: 0,
@@ -1110,7 +1682,7 @@ const EMPTY_WIN: Window = Window {
 static STATE: Mutex<WmState> = Mutex::new(WmState {
     initialized: false,
     windows: [EMPTY_WIN; NUM_WINS],
-    order: [0, 1, 2, 3, 4, 5],
+    order: [0, 1, 2, 3, 4, 5, 6, 7, 8],
     dragging: None,
     resizing: None,
     prev_left: false,
@@ -1129,6 +1701,17 @@ static STATE: Mutex<WmState> = Mutex::new(WmState {
     cached_img: None,
     term_lines: Vec::new(),
     term_input: String::new(),
+    workspace: 0,
+    switcher_until_tick: 0,
+    last_anim_tick: 0,
+    audio_playing: false,
+    audio_preset: 0,
+    audio_t: 0,
+    shader_mode: 0,
+    shader_t: 0,
+    web_url: String::new(),
+    web_lines: Vec::new(),
+    web_scroll: 0,
     cursor_saved: [0u8; CURSOR_W * CURSOR_H * 4],
     cursor_x: 0,
     cursor_y: 0,
@@ -1174,11 +1757,27 @@ pub fn update() {
     let launch = {
         let mut s = STATE.lock();
         s.frame = s.frame.wrapping_add(1);
-        let cur_sec = interrupts::ticks() / interrupts::TIMER_HZ;
+        let now_ticks = interrupts::ticks();
+        let cur_sec = now_ticks / interrupts::TIMER_HZ;
         let mouse_moved = mx != s.prev_mx || my != s.prev_my;
         if cur_sec != s.last_sec {
             s.last_sec = cur_sec;
             s.dirty = true;
+        }
+        // Smooth ~30 FPS animation tick when AudioStudio (playing) or ShaderLab is visible on current workspace
+        let shader_vis = s.windows[7].open && !s.windows[7].minimized && s.windows[7].workspace == s.workspace;
+        let audio_vis = s.windows[6].open && !s.windows[6].minimized && s.windows[6].workspace == s.workspace && s.audio_playing;
+        let anim_step = (interrupts::TIMER_HZ / 30).max(1);
+        if (shader_vis || s.audio_playing) && now_ticks.wrapping_sub(s.last_anim_tick) >= anim_step {
+            s.last_anim_tick = now_ticks;
+            s.tick_live_audio();
+            if shader_vis {
+                s.shader_t = s.shader_t.wrapping_add(1);
+                s.dirty = true;
+            }
+            if audio_vis {
+                s.dirty = true;
+            }
         }
         s.handle_mouse(mx, my, left, fb_w as i32, fb_h as i32);
         let l = s.pending_launch.take();
@@ -1230,8 +1829,14 @@ pub fn update() {
                 match app {
                     "pathtrace" => crate::pathtrace::start(),
                     "blackhole" => crate::blackhole::start(),
+                    "galaxy" => crate::galaxy::start(""),
                     "mandelbulb" => crate::mandelbulb::start(),
                     "fluid" => crate::fluid::start(),
+                    "gb" => crate::gb::start(""),
+                    "bytebeat" => crate::bytebeat::start(""),
+                    "dither" => crate::dither::start(None),
+                    "miner" => crate::miner::start(""),
+                    "hasher" => crate::hasher::start(""),
                     "explorer" => crate::explorer::start(""),
                     "dirstat" => crate::dirstat::start(""),
                     "player" => crate::player::start_arns(""),
@@ -1317,6 +1922,7 @@ pub fn update() {
                         || crate::player::is_active()
                         || crate::dirstat::is_active()
                         || crate::blackhole::is_active()
+                        || crate::galaxy::is_active()
                         || crate::mandelbulb::is_active()
                         || crate::fluid::is_active()
                         || crate::pathtrace::is_active()
@@ -1360,8 +1966,31 @@ pub fn handle_key(key: DecodedKey) {
             ACTIVE.store(false, Ordering::Relaxed);
         }
         DecodedKey::Unicode('\t') => {
-            let back = s.order[0];
-            s.bring_to_front(back);
+            // Cycle focus through open windows on current workspace & show Switcher HUD
+            let mut next_idx = None;
+            for &idx in &s.order {
+                let w = s.windows[idx];
+                if w.open && !w.minimized && w.workspace == s.workspace {
+                    next_idx = Some(idx);
+                    break;
+                }
+            }
+            if let Some(ni) = next_idx {
+                s.bring_to_front(ni);
+            }
+            s.switcher_until_tick = interrupts::ticks() + interrupts::TIMER_HZ + (interrupts::TIMER_HZ / 2);
+            s.dirty = true;
+        }
+        DecodedKey::RawKey(KeyCode::F1) => {
+            s.workspace = 0;
+            s.dirty = true;
+        }
+        DecodedKey::RawKey(KeyCode::F2) => {
+            s.workspace = 1;
+            s.dirty = true;
+        }
+        DecodedKey::RawKey(KeyCode::F3) => {
+            s.workspace = 2;
             s.dirty = true;
         }
         DecodedKey::Unicode('\n') if term_focused => {
@@ -1384,12 +2013,19 @@ pub fn handle_key(key: DecodedKey) {
                 s.dirty = true;
             }
         }
-        DecodedKey::Unicode(c @ '1'..='6') if !term_focused => {
+        DecodedKey::Unicode(c @ '1'..='9') if !term_focused => {
             let idx = (c as usize) - ('1' as usize);
-            s.windows[idx].open = true;
-            s.windows[idx].minimized = false;
-            s.bring_to_front(idx);
-            s.dirty = true;
+            if idx < NUM_WINS {
+                s.windows[idx].open = true;
+                s.windows[idx].minimized = false;
+                s.windows[idx].workspace = s.workspace;
+                s.bring_to_front(idx);
+                s.dirty = true;
+            }
+        }
+        DecodedKey::Unicode('t') | DecodedKey::Unicode('T') if !term_focused => {
+            let (fb_w, fb_h) = fb::dimensions();
+            s.auto_tile(fb_w as i32, fb_h as i32);
         }
         DecodedKey::Unicode('w') | DecodedKey::Unicode('W') if !term_focused => {
             s.wallpaper = (s.wallpaper + 1) % 3;
