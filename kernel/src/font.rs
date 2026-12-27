@@ -6,7 +6,7 @@
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use font8x8::{BASIC_FONTS, UnicodeFonts};
+use font8x8::{BASIC_FONTS, LATIN_FONTS, UnicodeFonts};
 use spin::Mutex;
 
 pub const AFNT_MAGIC: &[u8; 8] = b"AFNT01\0\0";
@@ -55,7 +55,22 @@ pub fn get_glyph(ch: char) -> [u8; 8] {
     if code < 128 {
         unpack_glyph(ACTIVE_GLYPHS[code as usize].load(Ordering::Relaxed))
     } else {
-        BASIC_FONTS.get(ch).unwrap_or([0u8; 8])
+        let mapped = match ch {
+            '’' | '‘' => '\'',
+            '“' | '”' => '"',
+            '—' | '–' => '-',
+            'œ' => 'e',
+            'Œ' => 'E',
+            other => other,
+        };
+        if (mapped as u32) < 128 {
+            unpack_glyph(ACTIVE_GLYPHS[mapped as usize].load(Ordering::Relaxed))
+        } else {
+            LATIN_FONTS
+                .get(mapped)
+                .or_else(|| BASIC_FONTS.get(mapped))
+                .unwrap_or([0u8; 8])
+        }
     }
 }
 

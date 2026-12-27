@@ -8,7 +8,7 @@
 /_/  |_/_/  /_/ /_/____/\____//____/
 ```
 
-# ArnsOS `v1.6.0`
+# ArnsOS `v1.7.0`
 
 **A freestanding 64-bit (`x86_64`) operating system written 100% in pure Rust (`#![no_std]`, 0% C)**  
 Booting natively on **QEMU (BIOS & UEFI OVMF)** and **real bare-metal PCs** — from a 2010 4 GB laptop to a 12-core UEFI desktop — in a **~12 MiB** image.
@@ -34,7 +34,7 @@ Booting natively on **QEMU (BIOS & UEFI OVMF)** and **real bare-metal PCs** — 
 
 ## 📸 Screenshots
 
-*All screenshots below were captured natively inside ArnsOS (`v1.3.0`–`v1.6.0`, December 2026) using the built-in pure-Rust screenshot engine (`F12` / `screenshot`). Visuals and UI are subject to change as development progresses.*
+*All screenshots below were captured natively inside ArnsOS (`v1.3.0`–`v1.7.0`, December 2026) using the built-in pure-Rust screenshot engine (`F12` / `screenshot`). Visuals and UI are subject to change as development progresses.*
 
 ### Real-Time 3D, Raytracing & Physics (`arns_render`)
 
@@ -156,9 +156,9 @@ Booting natively on **QEMU (BIOS & UEFI OVMF)** and **real bare-metal PCs** — 
 
 ```text
 ┌─────────────────────────────────────────────────────────────────────────────┐
-│  Ring 3 Userspace (CPL=3)   │  ELF64 Binaries  │  arns_std (13 Syscalls)    │
+│  Ring 3 Userspace (CPL=3)   │  ELF64 Binaries  │  arns_sdk (23 Syscalls)    │
 ├─────────────────────────────┴──────────────────┴────────────────────────────┤
-│  Native HD Apps & Shell     │  ArnsWM 3.0 · ArnsVideo · ArnsGalaxy · ArnsGB │
+│  Native HD Apps & Shell     │  ArnsWM 3.0 · ArnsVideo · ArnsGalaxy · ArnsGBC│
 │  (Zero-copy Framebuffer)    │  ArnsMPEG · ArnsEdit · ArnsFont · ArnsScript  │
 ├─────────────────────────────┴───────────────────────────────────────────────┤
 │  Network Stack (Pure Rust)  │  TLS 1.3 · HTTP/S · FTPd · SSHd · BitTorrent  │
@@ -179,7 +179,9 @@ Booting natively on **QEMU (BIOS & UEFI OVMF)** and **real bare-metal PCs** — 
 ### Kernel, CPU & Hardware
 - **Higher-Half `x86_64` Bare-Metal Kernel (`0xFFFFFFFF80000000`)** compiled with custom hardware-SSE2 target ([`kernel/x86_64-arns_os.json`](kernel/x86_64-arns_os.json), `-mmx,+sse,+sse2`, no `soft-float`) + runtime `CR4.OSXSAVE` / `XCR0` **AVX/AVX2** activation on BSP & APs, and PII-free release builds (`strip = "debuginfo"` + dynamic `--remap-path-prefix`).
 - **True `x86_64` Multi-Core SMP** (`kernel/src/smp.rs`): ACPI MADT (`APIC`) RSDP v1/v2 parser, Local APIC INIT→SIPI→SIPI wakeup, 16→32→64-bit `global_asm!` trampoline (`0x8000`) with per-core 64 KiB stacks, **lock-free Dynamic Work-Stealing `smp::parallel_for`** (**3.9× speedup** on 4 cores = 97.5% efficiency in `bench`), live per-core CPU% (`C0..C11` in `htop`), verified on **12-core bare-metal UEFI hardware**.
-- **True `x86_64` Ring 3 Userspace & ELF64 Loader** (`kernel/src/user.rs`, [`crates/arns_std`](crates/arns_std)): Ring 0/3 GDT + TSS (`RSP0`), hardware `syscall`/`sysret` (`EFER.SCE`, `STAR`, `LSTAR`, `FMASK`), isolated `USER_ACCESSIBLE` paging, 13 validated syscalls, hardware Ring 3 fault isolation (`SIGSEGV`/`SIGBUS`/`SIGFPE`/`SIGILL` terminate cleanly without Kernel Panic), shell `exec <file.elf>` / `./<file.elf>`, and built-in `hello.elf` & `crash.elf` demos.
+- **True `x86_64` Ring 3 Userspace, ELF64 Loader & SDK (ABI v2)** (`kernel/src/user.rs`, [`crates/arns_sdk`](crates/arns_sdk)): Ring 0/3 GDT + TSS (`RSP0`), hardware `syscall`/`sysret` (`EFER.SCE`, `STAR`, `LSTAR`, `FMASK`) with full register preservation, isolated `USER_ACCESSIBLE` paging with physical frame recycling, **23 validated syscalls** including dynamic `SYS_MMAP` heap (up to 1.73 GiB with best-fit coalescing `ArnsAllocator`), direct RGB32 `SYS_FB_BLIT` with `F11` **ArnsHUD** compositing, 48 kHz stereo AC'97 audio (`SYS_AUDIO_START`/`SYS_AUDIO_PUSH`), streaming disk I/O (`SYS_OPEN`/`SYS_READ_AT`/`SYS_FILE_SIZE` across ArnsFS, FAT32 & NTFS), mouse state, and CLI arguments (`exec <file.elf> [args...]`). Includes hardware Ring 3 fault isolation (`SIGSEGV`/`SIGBUS`/`SIGFPE`/`SIGILL` terminate cleanly with automatic framebuffer/memory cleanup), [`examples/plasma`](crates/arns_sdk/examples/plasma), [`examples/doom`](crates/arns_sdk/examples/doom) (**ArnsDoom** — 100% pure-Rust WAD-compatible 60 FPS Ring 3 Doom engine in [`crates/arns_doom`](crates/arns_doom)), and an external Ring 3 **PlayStation 1 emulator port** ([`starpsx_arnsos`](https://github.com/independent-coder/starpsx_arnsos), separate GPL-3.0 fork of [`kaezrr/starpsx`](https://github.com/kaezrr/starpsx) — runs 3D PS1 titles at 60 FPS with 600 MiB CD-ROM streaming while keeping ArnsOS 100% Apache-2.0).
+- **Self-Hosting Native Compiler & Assembler (`compile` / `asm`)** ([`crates/arns_cc`](crates/arns_cc)): 100% pure-Rust `#![no_std]` **ArnsScript → native x86_64 ELF64** AOT compiler (`compile <prog.as> [out.elf]`, supporting `let`, `if`/`else`, `while`, recursive `fn`, and Ring 3 syscalls) + **x86_64 Assembler** (`asm <prog.asm> [out.elf]`) producing standalone Ring 3 ELF64 binaries directly inside ArnsOS.
+- **Automated Test Suite (`utils/test_all.ps1` & `--selftest`)** (`kernel/src/selftest.rs`): runs unit tests across 9 `#![no_std]` workspace crates plus a headless QEMU (`-display none -serial stdio`, `isa-debug-exit`) kernel integration self-test suite verifying heap allocation, Ring 3 physical frame recycling, ArnsFS, SMP `parallel_for`, Ring 3 ELF64 execution, and in-kernel `arns_cc` compilation + execution.
 - **Preemptive Kernel Multi-Threading** (`kernel/src/sched.rs`): 60 Hz PIT round-robin scheduler (`naked_asm!` context switch + full `fxsave64`/`fxrstor64`), background jobs (`<cmd> &`, `bg`, `ps`, `kill`, `spawn`), plus a cooperative **Service Manager** (`service list|start|stop|restart`) auto-starting `ftpd` (:21) and `autosave`.
 - **Dynamic Physical RAM Heap** (`kernel/src/allocator.rs`, `kernel/src/memory.rs`): zero static `.bss` heap bloat — boots on **128 MiB** machines and scales dynamically to **28+ GiB** on modern desktops, with 4-level paging MMIO mapping & physical DMA frame allocation.
 - **Native HD Framebuffer & Live Resolution Switching** (`kernel/src/drivers/fb.rs`): 24/32-bit RGB/BGR linear framebuffer with **PAT Write-Combining (WC)**, RAM double-buffering, automatic UEFI GOP / BIOS VBE resolution detection, and **live runtime resolution switching** (`res 720p|900p|1080p|1440p|4k|<W>x<H>`) via Bochs/QEMU VBE (64 MiB VRAM).
@@ -227,6 +229,7 @@ Booting natively on **QEMU (BIOS & UEFI OVMF)** and **real bare-metal PCs** — 
 - **`pathtrace` / `pt` (`ArnsPathTrace`)**: progressive multi-core SMP Monte Carlo **Path Tracer** powered by [`crates/arns_render`](crates/arns_render) with **3D Volumetric Godrays** (Henyey-Greenstein), **2-pass SMP À-Trous bilateral denoiser**, area-light NEE, Snell glass refraction + Schlick Fresnel + caustics, ACES HDR & **6 scenes** (*Cathedral Godrays*, *Cornell Crystal*, *Neon Prism Hall*, *Sunset Infinity Pool*, *Emerald Sanctuary*, *Infinite Mirror Gallery*).
 - **`fluid` / `smoke` (`ArnsFluid`)**: real-time SMP-parallel **Navier-Stokes** fluid simulator (semi-Lagrangian advection, vorticity confinement, Jacobi pressure projection, 4 simulation grids `320×180` / `640×360` / `1280×720` / `1920×1080` via `U`, Hermite smoothstep HDR upscale), interactive mouse plasma painting & 4 palettes (*NeonRainbow*, *CyberFire*, *OceanBiolum*, *Aurora*).
 - **`htop` (`ArnsTop`)**, **`paint` (`ArnsPaint Studio HD 2.0`)**, **`sort` (`ArnsSortViz` + SMP-MergeSort)**, **`mandel` (128-bit & 256-bit Extreme)**, **`raster` (GDI BitBlt/StretchBlt)**, **`crunch` (BigInt)**.
+- **`gb` (`ArnsGB Studio`)** ([`crates/arns_gb`](crates/arns_gb)): native HD pure-Rust `#![no_std]` **Game Boy & Game Boy Color (DMG/CGB)** emulator — Sharp SM83 CPU + CGB 8.38 MHz double-speed mode, 16 KiB dual-bank VRAM, 15-bit CGB color palettes (32,768 colors) + 5 Studio DMG palettes, 32 KiB banked WRAM, GDMA/HDMA, 4-channel 48 kHz stereo APU + live oscilloscope, MBC1/MBC3/MBC30/MBC5 with `.sav` SRAM & instant Save States (`F6`/`F7`).
 - **Games**: **`seigneurie`** (*La Seigneurie, Nouvelle-France 1665* economy sim), **`sand`** (12-element physics sandbox), **`breakout`**, **`raycast`** (3D textured raycaster), **`snake`**, **`piano`** (8-voice polyphonic synth + oscilloscope), **`fire`**, **`matrix`**, **`graph`**.
 
 ---
@@ -280,9 +283,9 @@ Flash to a USB drive using **Rufus** (*DD Image* mode) or **balenaEtcher**, then
 | Category | Commands |
 | :--- | :--- |
 | **System & Net** | `about`, `fetch`, `cpuid`, `lspci`, `lsblk`, `lsusb`, `service`, `keymap` / `locale`, `tz` / `timezone`, `net`, `dhcp`, `ping`, `nslookup`, `curl`, `browse`, `torrent`, `miner` / `btc`, `hasher` / `checksum`, `httpd`, `ftpd`, `sshd`, `speedtest`, `bench`, `mem`, `uptime`, `date`, `time`, `audio`, `play`, `bytebeat` / `bb`, `aaz`, `beep`, `mute`, `clear`, `panic`, `reboot` |
-| **AI & Local LLM** | `ai <model.gguf>`, `ai info <model.gguf>`, `llm` |
+| **AI & Local LLM** | `ai <model.gguf>`, `ai info <model.gguf>`, `llm`, `speak <text>` |
 | **Shell & Math** | `help [cat]`, `echo`, `table`, `set`, `unset`, `env`, `history`, `color`, `scale <1\|1.5\|2>`, `head`, `tail`, `wc`, `tee`, `\|` / `;` / `&&` / `>` / `>>`, `calc`, `crunch`, `graph`, `js` |
-| **Files & Scripts** | `explorer` / `fm`, `df` / `dirstat` / `windirstat`, `cd`, `pwd`, `mkdir`, `ls`, `fat32`, `ntfs`, `grep`, `cat`, `touch`, `write`, `append`, `rm`, `mv`, `sync`, `arnsmpeg` / `ffmpeg`, `zip`, `unzip`, `getexif`, `hex`, `edit`, `run`, `arns`, `exec` / `./<app.elf>` |
+| **Files & Scripts** | `explorer` / `fm`, `df` / `dirstat` / `windirstat`, `cd`, `pwd`, `mkdir`, `ls`, `fat32`, `ntfs`, `grep`, `cat`, `touch`, `write`, `append`, `rm`, `mv`, `sync`, `arnsmpeg` / `ffmpeg`, `zip`, `unzip`, `getexif`, `hex`, `edit`, `run`, `arns`, `compile <in.as>`, `asm <in.asm>`, `exec` / `./<app.elf>` |
 | **GFX & Desktop** | `wm`, `explorer` / `fm`, `play`, `htop`, `F11` (ArnsHUD), `video`, `blackhole` / `gargantua`, `galaxy` / `space` / `nebula`, `pathtrace` / `pt`, `mandelbulb` / `bulb`, `fluid` / `smoke`, `dither` / `ditherboy`, `sort`, `sheet`, `raster`, `paint`, `font` / `fonted`, `res`, `view`, `screenshot` / `ss` (`F12` / `Shift+F12`), `mandel`, `matrix`, `fire`, `gfx`, `fps` |
 | **Games** | `gb` / `gameboy`, `seigneurie`, `sand`, `breakout`, `raycast`, `snake`, `piano` |
 
@@ -318,6 +321,7 @@ Your driver immediately gets **ARP, IPv4, DHCP, DNS, ICMP, TCP, TLS 1.3, HTTP, F
 ArnsOS is licensed under the **[Apache-2.0 License](LICENSE)** and built in 100% pure Rust (`#![no_std]`) using these open-source crates:
 - **`rusty_h265` & `rusty_h265-accel`** (Apache-2.0, [Remade-With-Rust/rusty_h265](https://github.com/Remade-With-Rust/rusty_h265), v1.0.0): vendored & ported to `#![no_std]` with bare-metal CPUID + `XGETBV` SSE4.1/AVX2 SIMD detection in [`crates/rusty_h265`](crates/rusty_h265) & [`crates/rusty_h265-accel`](crates/rusty_h265-accel).
 - **`rusty_aac`** (Apache-2.0, [Remade-With-Rust/remade_ffmpeg_rs](https://github.com/Remade-With-Rust/remade_ffmpeg_rs), v2.3.0): vendored & ported to `#![no_std]` in [`crates/rusty_aac`](crates/rusty_aac) ([`LICENSE`](crates/rusty_aac/LICENSE), [`NOTICE`](crates/rusty_aac/NOTICE)).
+- **`oxideav_ac3`** (MIT, [OxideAV/oxideav-ac3](https://github.com/OxideAV/oxideav-ac3), v0.0.13): vendored & ported to `#![no_std]` pure-Rust AC-3 / E-AC-3 (Dolby Digital / Dolby Digital Plus) audio decoder in [`crates/oxideav_ac3`](crates/oxideav_ac3) ([`LICENSE`](crates/oxideav_ac3/LICENSE)).
 - **`rusty_h264-accel`** (BSD-2-Clause, [remade-with-rust/rusty_h264](https://github.com/remade-with-rust/rusty_h264), v0.16.1): vendored & ported to `#![no_std]` with bare-metal CPUID + `XGETBV` SIMD detection in [`crates/rusty_h264-accel`](crates/rusty_h264-accel) ([`LICENSE.openh264`](crates/rusty_h264-accel/LICENSE.openh264)).
 - **Web & Scripting**: **`quickrs-core`** (MIT, [eugenehp/quickjs-rs](https://github.com/eugenehp/quickjs-rs)), **`taffy`** (MIT, v0.7), **`simplecss`** (MIT, v0.2).
 - **Cryptography & TLS 1.3**: **`x25519-dalek`** (BSD-3-Clause, v2), **RustCrypto** (`aes-gcm`, `chacha20poly1305`, `hkdf`, `hmac`, `sha2`, `aes`, `ctr`, `p256` — MIT / Apache-2.0).

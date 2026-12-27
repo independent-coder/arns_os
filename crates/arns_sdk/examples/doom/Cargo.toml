@@ -1,0 +1,15 @@
+[package]
+name = "doom"
+version = "1.7.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+arns_sdk = { path = "../.." }
+arns_doom = { path = "../../../arns_doom" }
+
+[profile.release]
+opt-level = 3
+lto = true
+panic = "abort"

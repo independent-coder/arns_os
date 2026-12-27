@@ -20,10 +20,13 @@ pub enum Rop {
 pub fn blend_rgb(bg: Rgb, fg: Rgb, alpha: u8) -> Rgb {
     let a = alpha as u16;
     let ia = 255 - a;
+    let r = fg.0 as u16 * a + bg.0 as u16 * ia + 128;
+    let g = fg.1 as u16 * a + bg.1 as u16 * ia + 128;
+    let b = fg.2 as u16 * a + bg.2 as u16 * ia + 128;
     (
-        ((fg.0 as u16 * a + bg.0 as u16 * ia + 127) / 255) as u8,
-        ((fg.1 as u16 * a + bg.1 as u16 * ia + 127) / 255) as u8,
-        ((fg.2 as u16 * a + bg.2 as u16 * ia + 127) / 255) as u8,
+        ((r + (r >> 8)) >> 8) as u8,
+        ((g + (g >> 8)) >> 8) as u8,
+        ((b + (b >> 8)) >> 8) as u8,
     )
 }
 

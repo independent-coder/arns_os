@@ -104,8 +104,14 @@ static IDT: Lazy<InterruptDescriptorTable> = Lazy::new(|| {
     idt[InterruptIndex::Timer.as_u8()].set_handler_fn(timer_interrupt_handler);
     idt[InterruptIndex::Keyboard.as_u8()].set_handler_fn(keyboard_interrupt_handler);
     idt[InterruptIndex::Mouse.as_u8()].set_handler_fn(mouse_interrupt_handler);
+    idt[0xFE].set_handler_fn(smp_wakeup_ipi_handler);
+    idt[0xFF].set_handler_fn(spurious_irq_handler);
     idt
 });
+
+extern "x86-interrupt" fn smp_wakeup_ipi_handler(_stack_frame: InterruptStackFrame) {
+    crate::smp::lapic_eoi();
+}
 
 extern "x86-interrupt" fn spurious_irq_handler(_stack_frame: InterruptStackFrame) {
     // Ignore spurious / unmasked hardware IRQs safely
@@ -210,7 +216,9 @@ fn push_scancode(scancode: u8) {
 
 #[inline]
 pub fn inject_scancode(scancode: u8) {
-    push_scancode(scancode);
+    x86_64::instructions::interrupts::without_interrupts(|| {
+        push_scancode(scancode);
+    });
 }
 
 #[inline]
@@ -1065,6 +1073,8 @@ pub fn process_keyboard_events() {
                     crate::dirstat::handle_key(key);
                 } else if crate::bytebeat::is_active() {
                     crate::bytebeat::handle_key(key);
+                } else if crate::speak::is_active() {
+                    crate::speak::handle_key(key);
                 } else if crate::dither::is_active() {
                     crate::dither::handle_key(key);
                 } else if crate::miner::is_active() {

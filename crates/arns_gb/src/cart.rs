@@ -28,6 +28,7 @@ pub struct Cartridge {
     pub ram: Vec<u8>,
     pub mbc: MbcType,
     pub has_battery: bool,
+    pub cgb_mode: bool,
     pub title: String,
     rom_banks: usize,
     ram_banks: usize,
@@ -88,9 +89,14 @@ impl Cartridge {
             rom.resize(0x8000, 0xFF);
         }
 
-        // Parse ASCII cartridge title (0x0134..=0x0143)
+        // CGB flag at 0x0143: 0x80 = Dual DMG/CGB, 0xC0 = CGB-only
+        let cgb_flag = rom[0x0143];
+        let cgb_mode = (cgb_flag & 0x80) != 0;
+
+        // Parse ASCII cartridge title (0x0134..=0x0142 on CGB, 0x0134..=0x0143 on DMG)
+        let title_end = if cgb_mode { 0x0142 } else { 0x0143 };
         let mut title = String::new();
-        for &b in &rom[0x0134..=0x0143] {
+        for &b in &rom[0x0134..=title_end] {
             if b == 0 {
                 break;
             }
@@ -142,6 +148,7 @@ impl Cartridge {
             ram,
             mbc,
             has_battery,
+            cgb_mode,
             title,
             rom_banks,
             ram_banks,
@@ -173,7 +180,8 @@ impl Cartridge {
                     if b == 0 { 1 } else { b }
                 }
                 MbcType::Mbc3 => {
-                    let b = (self.rom_bank & 0x7F) % self.rom_banks;
+                    let mask = if self.rom_banks > 128 { 0xFF } else { 0x7F };
+                    let b = (self.rom_bank & mask) % self.rom_banks;
                     if b == 0 { 1 } else { b }
                 }
                 MbcType::Mbc5 => self.rom_bank % self.rom_banks,
@@ -207,14 +215,15 @@ impl Cartridge {
             MbcType::Mbc3 => match addr {
                 0x0000..=0x1FFF => self.ram_enabled = (val & 0x0F) == 0x0A,
                 0x2000..=0x3FFF => {
-                    let mut b = (val & 0x7F) as usize;
+                    let mask = if self.rom_banks > 128 { 0xFF } else { 0x7F };
+                    let mut b = (val & mask) as usize;
                     if b == 0 {
                         b = 1;
                     }
                     self.rom_bank = b;
                 }
                 0x4000..=0x5FFF => {
-                    if val <= 0x03 {
+                    if val <= 0x07 {
                         self.ram_bank = val as usize;
                         self.rtc_reg = 0;
                     } else if (0x08..=0x0C).contains(&val) {

@@ -1,0 +1,9 @@
+[package]
+name = "arns_tts"
+version = "1.7.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+libm = "0.2"

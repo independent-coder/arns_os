@@ -19,22 +19,30 @@ fn watch_dir(dir: &std::path::Path) {
 fn main() {
     watch_dir(std::path::Path::new("kernel/src"));
     watch_dir(std::path::Path::new("crates/arns_ai/src"));
+    watch_dir(std::path::Path::new("crates/arns_cc/src"));
     watch_dir(std::path::Path::new("crates/arns_codecs/src"));
     watch_dir(std::path::Path::new("crates/arns_css/src"));
     watch_dir(std::path::Path::new("crates/arns_gb/src"));
     watch_dir(std::path::Path::new("crates/arns_media/src"));
     watch_dir(std::path::Path::new("crates/arns_net/src"));
     watch_dir(std::path::Path::new("crates/arns_render/src"));
+    watch_dir(std::path::Path::new("crates/arns_tts/src"));
     watch_dir(std::path::Path::new("crates/arns_ui/src"));
     watch_dir(std::path::Path::new("crates/rusty_h264-accel/src"));
+    watch_dir(std::path::Path::new("crates/rusty_h265/src"));
+    watch_dir(std::path::Path::new("crates/oxideav_ac3/src"));
     println!("cargo:rerun-if-changed=kernel/Cargo.toml");
     println!("cargo:rerun-if-changed=kernel/x86_64-arns_os.json");
+    println!("cargo:rerun-if-env-changed=ARNS_SELFTEST");
 
     let profile = std::env::var("PROFILE").unwrap_or_else(|_| "debug".to_string());
     let mut cmd = Command::new("cargo");
     cmd.arg("build").current_dir("kernel");
     if profile == "release" {
         cmd.arg("--release");
+    }
+    if std::env::var("ARNS_SELFTEST").is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true")) {
+        cmd.args(["--features", "selftest"]);
     }
     // Strip host user home path from compiled binary (no PII in panic/debug paths)
     if let Ok(home) = std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")) {

@@ -25,22 +25,40 @@ pub struct Cpu {
 }
 
 impl Cpu {
-    /// Post-boot DMG hardware state (starts directly at cartridge entry `0x0100`).
-    pub fn new() -> Self {
-        Self {
-            a: 0x01,
-            f: 0xB0,
-            b: 0x00,
-            c: 0x13,
-            d: 0x00,
-            e: 0xD8,
-            h: 0x01,
-            l: 0x4D,
-            sp: 0xFFFE,
-            pc: 0x0100,
-            ime: false,
-            ime_delay: false,
-            halted: false,
+    /// Post-boot DMG or CGB hardware state (starts directly at cartridge entry `0x0100`).
+    pub fn new(cgb_mode: bool) -> Self {
+        if cgb_mode {
+            Self {
+                a: 0x11,
+                f: 0x80,
+                b: 0x00,
+                c: 0x00,
+                d: 0xFF,
+                e: 0x56,
+                h: 0x00,
+                l: 0x0D,
+                sp: 0xFFFE,
+                pc: 0x0100,
+                ime: false,
+                ime_delay: false,
+                halted: false,
+            }
+        } else {
+            Self {
+                a: 0x01,
+                f: 0xB0,
+                b: 0x00,
+                c: 0x13,
+                d: 0x00,
+                e: 0xD8,
+                h: 0x01,
+                l: 0x4D,
+                sp: 0xFFFE,
+                pc: 0x0100,
+                ime: false,
+                ime_delay: false,
+                halted: false,
+            }
         }
     }
 
@@ -243,7 +261,11 @@ impl Cpu {
                 self.set_flags(false, false, false, c);
                 4
             }
-            0x10 => { let _ = self.fetch8(bus); 4 } // STOP
+            0x10 => { // STOP (CGB double-speed switch if KEY1 bit 0 armed)
+                let _ = self.fetch8(bus);
+                bus.perform_speed_switch();
+                4
+            }
             0x11 => { let v = self.fetch16(bus); self.set_de(v); 12 }
             0x12 => { bus.write8(self.de(), self.a); 8 }
             0x13 => { self.set_de(self.de().wrapping_add(1)); 8 }

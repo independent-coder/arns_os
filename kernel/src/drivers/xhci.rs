@@ -38,6 +38,7 @@ struct Trb {
 }
 
 impl Trb {
+    #[allow(dead_code)]
     const fn zeroed() -> Self {
         Self {
             param: 0,
@@ -151,6 +152,7 @@ struct XhciController {
     max_slots: u8,
     max_ports: u8,
     ctx_size: usize,
+    #[allow(dead_code)]
     xecp_off: usize,
     os_owned: bool,
     running: bool,
@@ -167,10 +169,12 @@ struct XhciController {
 
 static XHCI_CTRLS: Mutex<Vec<XhciController>> = Mutex::new(Vec::new());
 
+#[allow(dead_code)]
 #[inline]
 unsafe fn r8(base: usize, off: usize) -> u8 {
     unsafe { read_volatile((base + off) as *const u8) }
 }
+#[allow(dead_code)]
 #[inline]
 unsafe fn r16(base: usize, off: usize) -> u16 {
     unsafe { read_volatile((base + off) as *const u16) }

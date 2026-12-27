@@ -22,14 +22,22 @@ const PRESETS: [&str; 6] = [
     "sqrt(abs(x))*2 - 2",
 ];
 
-// Palette indices
+// Palette indices (legacy)
+#[allow(dead_code)]
 const COL_BG: u8 = 0;
+#[allow(dead_code)]
 const COL_GRID: u8 = 1;
+#[allow(dead_code)]
 const COL_AXIS: u8 = 2;
+#[allow(dead_code)]
 const COL_CURVE: u8 = 3;
+#[allow(dead_code)]
 const COL_HUD_BG: u8 = 4;
+#[allow(dead_code)]
 const COL_TEXT: u8 = 5;
+#[allow(dead_code)]
 const COL_ACCENT: u8 = 6;
+#[allow(dead_code)]
 const COL_DIM: u8 = 7;
 
 const QUARTER_SIN: [u8; 65] = [
@@ -45,6 +53,7 @@ const QUARTER_SIN: [u8; 65] = [
 ];
 
 // --- Tiny 3x5 pixel font for axis labels & compact bottom HUD ---
+#[allow(dead_code)]
 fn mini_glyph(c: u8) -> [u8; 5] {
     match c.to_ascii_uppercase() {
         b'0' => [0b111, 0b101, 0b101, 0b101, 0b111],
@@ -426,6 +435,7 @@ static STATE: Mutex<GraphState> = Mutex::new(GraphState {
     dirty: true,
 });
 
+#[allow(dead_code)]
 fn load_palette() {}
 
 pub fn is_active() -> bool {

@@ -3,11 +3,12 @@
 //! Enables true hardware privilege-level isolation (CPL=3) for ELF64 binaries loaded from ArnsFS
 //! or FAT32/USB, with safe Ring 3 fault recovery (SIGSEGV/SIGFPE/SIGILL/SIGBUS without Kernel Panic).
 
+use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 use core::arch::global_asm;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use spin::Once;
+use spin::{Mutex, Once};
 use x86_64::VirtAddr;
 use x86_64::instructions::segmentation::{CS, DS, ES, SS, Segment};
 use x86_64::instructions::tables::load_tss;
@@ -15,7 +16,7 @@ use x86_64::registers::model_specific::Msr;
 use x86_64::structures::gdt::{Descriptor, GlobalDescriptorTable, SegmentSelector};
 use x86_64::structures::tss::TaskStateSegment;
 
-use crate::{fb, interrupts, memory, print, println, ramfs, sound, vga_buffer};
+use crate::{ac97, fb, interrupts, memory, mouse, print, println, ramfs, sound, vga_buffer};
 
 // ============================= GDT / TSS / SELECTORS =============================
 
@@ -26,14 +27,18 @@ use crate::{fb, interrupts, memory, print, println, ramfs, sound, vga_buffer};
 //   0x18: User Data       (RPL=3 -> 0x1B)
 //   0x20: User Code 64    (RPL=3 -> 0x23)
 //   0x28: TSS (16 bytes)
+#[allow(dead_code)]
 pub const USER_DATA_SEL: u16 = 0x1B;
+#[allow(dead_code)]
 pub const USER_CODE_SEL: u16 = 0x23;
 
 /// User virtual address space bounds (canonical lower-half, PML4 entry 0).
 pub const USER_VA_MIN: u64 = 0x0000_0000_0040_0000; // 4 MiB
+pub const USER_HEAP_BASE: u64 = 0x0000_0000_1000_0000; // 256 MiB
+pub const USER_HEAP_LIMIT: u64 = 0x0000_0000_7F00_0000; // ~1.73 GiB dynamic heap
 pub const USER_VA_MAX: u64 = 0x0000_0000_8000_0000; // 2 GiB
 const USER_STACK_BASE: u64 = 0x0000_0000_7FF0_0000;
-const USER_STACK_PAGES: usize = 16; // 64 KiB user stack
+const USER_STACK_PAGES: usize = 64; // 256 KiB user stack
 const USER_STACK_TOP: u64 = USER_STACK_BASE + (USER_STACK_PAGES as u64) * 0x1000;
 
 /// 64 KiB dedicated Ring 0 stack for TSS RSP0 and `syscall` entry.
@@ -55,6 +60,76 @@ static mut KERNEL_RETURN_RSP: u64 = 0;
 static IN_USER_MODE: AtomicBool = AtomicBool::new(false);
 static NEXT_PID: AtomicU64 = AtomicU64::new(100);
 static CURRENT_PID: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Clone)]
+enum OpenFs {
+    ArnsFs(String),
+    Fat32(String),
+    Ntfs(Option<usize>, String),
+}
+
+#[derive(Clone)]
+struct OpenFile {
+    fs: OpenFs,
+    size: u64,
+}
+
+const MAX_USER_FDS: usize = 16;
+
+struct UserProcState {
+    heap_brk: u64,
+    mmap_pages: Vec<u64>,
+    args: String,
+    audio_active: bool,
+    fb_used: bool,
+    fds: [Option<OpenFile>; MAX_USER_FDS],
+}
+
+impl UserProcState {
+    const fn new() -> Self {
+        Self {
+            heap_brk: USER_HEAP_BASE,
+            mmap_pages: Vec::new(),
+            args: String::new(),
+            audio_active: false,
+            fb_used: false,
+            fds: [const { None }; MAX_USER_FDS],
+        }
+    }
+
+    fn reset(&mut self, args: &str) {
+        self.heap_brk = USER_HEAP_BASE;
+        self.mmap_pages.clear();
+        self.args = String::from(args);
+        self.audio_active = false;
+        self.fb_used = false;
+        for fd in &mut self.fds {
+            *fd = None;
+        }
+    }
+}
+
+static PROC_STATE: Mutex<UserProcState> = Mutex::new(UserProcState::new());
+
+fn cleanup_proc_resources() {
+    let (pages, stop_audio, clear_fb) = {
+        let mut st = PROC_STATE.lock();
+        let pages = core::mem::take(&mut st.mmap_pages);
+        let stop_audio = st.audio_active;
+        let clear_fb = st.fb_used;
+        st.reset("");
+        (pages, stop_audio, clear_fb)
+    };
+    for va in pages {
+        memory::unmap_user_page(va);
+    }
+    if stop_audio {
+        ac97::stop();
+    }
+    if clear_fb {
+        vga_buffer::clear_screen();
+    }
+}
 
 pub fn is_in_user_mode() -> bool {
     IN_USER_MODE.load(Ordering::Relaxed)
@@ -115,9 +190,9 @@ pub fn init() {
 
         // IA32_STAR (0xC000_0081):
         //   bits 47:32 = 0x08 (kernel CS; SS = 0x10)
-        //   bits 63:48 = 0x10 (sysretq base; SS = 0x18|3 = 0x1B, CS = 0x20|3 = 0x23)
+        //   bits 63:48 = 0x13 (sysretq base with RPL=3; SS = 0x13+8 = 0x1B, CS = 0x13+16 = 0x23)
         let mut star = Msr::new(0xC000_0081);
-        star.write((0x0010u64 << 48) | (0x0008u64 << 32));
+        star.write((0x0013u64 << 48) | (0x0008u64 << 32));
 
         // IA32_LSTAR (0xC000_0082): syscall entry point
         let mut lstar = Msr::new(0xC000_0082);
@@ -194,7 +269,8 @@ global_asm!(
     // rdi = a1, rsi = a2, rdx = a3, r10 = a4, r8 = a5.
     "mov [rip + USER_SAVED_RSP], rsp",
     "mov rsp, [rip + KERNEL_SYSCALL_RSP]",
-    // Save user context (9 pushes = 72 bytes; sub 8 -> 80 bytes = 16-byte aligned!)
+    // Save full user context (15 pushes = 120 bytes; sub 8 -> 128 bytes = 16-byte aligned!)
+    // Preserves ALL GP registers except rax (return), rcx (user RIP), r11 (user RFLAGS) per x86_64 syscall ABI.
     "push qword ptr [rip + USER_SAVED_RSP]",
     "push rcx",
     "push r11",
@@ -204,6 +280,12 @@ global_asm!(
     "push r13",
     "push r14",
     "push r15",
+    "push rdi",
+    "push rsi",
+    "push rdx",
+    "push r8",
+    "push r9",
+    "push r10",
     "sub rsp, 8",
     "mov bx, 0x10",
     "mov ds, bx",
@@ -218,7 +300,16 @@ global_asm!(
     "mov rdi, rax",
     "call arns_syscall_dispatch",
     "cli",
+    "mov bx, 0x1B",
+    "mov ds, bx",
+    "mov es, bx",
     "add rsp, 8",
+    "pop r10",
+    "pop r9",
+    "pop r8",
+    "pop rdx",
+    "pop rsi",
+    "pop rdi",
     "pop r15",
     "pop r14",
     "pop r13",
@@ -227,9 +318,6 @@ global_asm!(
     "pop rbp",
     "pop r11",
     "pop rcx",
-    "mov dx, 0x1B",
-    "mov ds, dx",
-    "mov es, dx",
     "pop rsp",
     "sysretq",
 );
@@ -244,6 +332,7 @@ unsafe extern "C" {
 /// Terminates the offending user process cleanly and returns to the shell without Kernel Panic.
 pub fn abort_current_user_process(signal_name: &str, code: i64, rip: u64, extra: u64) -> ! {
     IN_USER_MODE.store(false, Ordering::SeqCst);
+    cleanup_proc_resources();
     vga_buffer::set_color(vga_buffer::Color::LightRed, vga_buffer::Color::Black);
     println!(
         "\n[Ring 3] Process (PID {}) terminated by {} at RIP=0x{:016X} (info=0x{:X})",
@@ -271,6 +360,17 @@ pub const SYS_BEEP: u64 = 9;
 pub const SYS_FILE_READ: u64 = 10;
 pub const SYS_GETPID: u64 = 11;
 pub const SYS_UPTIME_MS: u64 = 12;
+// ABI v2: Dynamic Heap, Fast Framebuffer Blit, AC'97 Audio, Mouse, Streaming FS, CLI Args
+pub const SYS_MMAP: u64 = 13;
+pub const SYS_FB_BLIT: u64 = 14;
+pub const SYS_AUDIO_START: u64 = 15;
+pub const SYS_AUDIO_PUSH: u64 = 16;
+pub const SYS_MOUSE_STATE: u64 = 17;
+pub const SYS_OPEN: u64 = 18;
+pub const SYS_READ_AT: u64 = 19;
+pub const SYS_FILE_SIZE: u64 = 20;
+pub const SYS_CLOSE: u64 = 21;
+pub const SYS_GET_ARGS: u64 = 22;
 
 #[inline]
 fn validate_user_range(ptr: u64, len: u64) -> bool {
@@ -316,7 +416,18 @@ extern "C" fn arns_syscall_dispatch(
             }
             len as i64
         }
-        SYS_READ_KEY => interrupts::pop_scancode().map(|s| s as i64).unwrap_or(0),
+        SYS_READ_KEY => {
+            if let Some(sc) = interrupts::pop_scancode() {
+                if sc == 0x57 {
+                    // F11 toggles ArnsOS Perf HUD live inside Ring 3 apps
+                    crate::perf_hud::toggle();
+                    return 0;
+                }
+                sc as i64
+            } else {
+                0
+            }
+        }
         SYS_WAIT_KEY => {
             interrupts::wait_any_key();
             1
@@ -344,6 +455,7 @@ extern "C" fn arns_syscall_dispatch(
             0
         }
         SYS_FB_RECT => {
+            PROC_STATE.lock().fb_used = true;
             let x = a1 as usize;
             let y = a2 as usize;
             let w = a3 as usize;
@@ -358,6 +470,7 @@ extern "C" fn arns_syscall_dispatch(
             0
         }
         SYS_FB_TEXT => {
+            PROC_STATE.lock().fb_used = true;
             let x = a1 as usize;
             let y = a2 as usize;
             let ptr = a3;
@@ -405,6 +518,312 @@ extern "C" fn arns_syscall_dispatch(
         }
         SYS_GETPID => CURRENT_PID.load(Ordering::Relaxed) as i64,
         SYS_UPTIME_MS => ((interrupts::ticks() * 1000) / interrupts::TIMER_HZ) as i64,
+        SYS_MMAP => {
+            let num_pages = a1;
+            if num_pages == 0 || num_pages > 32_768 {
+                return -22; // EINVAL (max 128 MiB per call)
+            }
+            let bytes = num_pages * 0x1000;
+            let mut st = PROC_STATE.lock();
+            let base = st.heap_brk;
+            let Some(end) = base.checked_add(bytes) else {
+                return -12; // ENOMEM
+            };
+            if end > USER_HEAP_LIMIT {
+                return -12;
+            }
+            let mut mapped_now = 0u64;
+            while mapped_now < num_pages {
+                let va = base + mapped_now * 0x1000;
+                if memory::map_user_page(va, true, false).is_none() {
+                    for k in 0..mapped_now {
+                        memory::unmap_user_page(base + k * 0x1000);
+                    }
+                    return -12;
+                }
+                mapped_now += 1;
+            }
+            for k in 0..num_pages {
+                st.mmap_pages.push(base + k * 0x1000);
+            }
+            st.heap_brk = end;
+            base as i64
+        }
+        SYS_FB_BLIT => {
+            PROC_STATE.lock().fb_used = true;
+            let src_ptr = a1;
+            let src_w = a2 as usize;
+            let src_h = a3 as usize;
+            let dst_xy = a4;
+            let scale_req = a5 as usize;
+            if src_w == 0 || src_h == 0 || src_w > 2048 || src_h > 2048 {
+                return -22;
+            }
+            let byte_len = (src_w as u64) * (src_h as u64) * 4;
+            if !validate_user_range(src_ptr, byte_len) {
+                return -14;
+            }
+            let pixels = unsafe { core::slice::from_raw_parts(src_ptr as *const u32, src_w * src_h) };
+            fb::with_fb_no_present(|f| {
+                let fb_w = f.width();
+                let fb_h = f.height();
+                let scale = if scale_req == 0 {
+                    (fb_w / src_w).min(fb_h / src_h).max(1)
+                } else {
+                    scale_req.clamp(1, 8)
+                };
+                let draw_w = src_w * scale;
+                let draw_h = src_h * scale;
+                let (ox, oy) = if dst_xy == u64::MAX {
+                    (
+                        fb_w.saturating_sub(draw_w) / 2,
+                        fb_h.saturating_sub(draw_h) / 2,
+                    )
+                } else {
+                    ((dst_xy >> 32) as usize, (dst_xy & 0xFFFF_FFFF) as usize)
+                };
+                if f.is_u32_fb() {
+                    let stride = f.stride();
+                    let is_bgr = f.pack_rgb(0xFF, 0, 0) == 0x00FF0000;
+                    if let Some(buf) = f.backbuffer_u32_mut() {
+                        for gy in 0..src_h {
+                            let srow = gy * src_w;
+                            for sy in 0..scale {
+                                let py = oy + gy * scale + sy;
+                                if py >= fb_h {
+                                    break;
+                                }
+                                let drow = py * stride + ox;
+                                for gx in 0..src_w {
+                                    let px0 = ox + gx * scale;
+                                    if px0 >= fb_w {
+                                        break;
+                                    }
+                                    let rgb = pixels[srow + gx];
+                                    let col = if is_bgr {
+                                        rgb & 0x00FF_FFFF
+                                    } else {
+                                        ((rgb & 0xFF) << 16) | (rgb & 0xFF00) | ((rgb >> 16) & 0xFF)
+                                    };
+                                    let bx = drow + gx * scale;
+                                    let max_sx = scale.min(fb_w - px0);
+                                    for sx in 0..max_sx {
+                                        buf[bx + sx] = col;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    for gy in 0..src_h {
+                        for gx in 0..src_w {
+                            let rgb = pixels[gy * src_w + gx];
+                            let r = ((rgb >> 16) & 0xFF) as u8;
+                            let g = ((rgb >> 8) & 0xFF) as u8;
+                            let b = (rgb & 0xFF) as u8;
+                            f.fill_rect(ox + gx * scale, oy + gy * scale, scale, scale, r, g, b);
+                        }
+                    }
+                }
+                let pw = draw_w.min(fb_w.saturating_sub(ox));
+                let ph = draw_h.min(fb_h.saturating_sub(oy));
+                if crate::perf_hud::is_enabled() {
+                    f.present();
+                } else {
+                    f.present_rect(ox, oy, pw, ph);
+                }
+            });
+            crate::perf_hud::tick();
+            0
+        }
+        SYS_AUDIO_START => {
+            let ptr = a1;
+            let len = a2.min(128);
+            if !validate_user_range(ptr, len) {
+                return -14;
+            }
+            let slice = unsafe { core::slice::from_raw_parts(ptr as *const u8, len as usize) };
+            let title = core::str::from_utf8(slice).unwrap_or("Ring3 Audio");
+            ac97::start_live_stream(title);
+            PROC_STATE.lock().audio_active = true;
+            0
+        }
+        SYS_AUDIO_PUSH => {
+            let ptr = a1;
+            let samples = a2.min(48_000);
+            let byte_len = samples * 2;
+            if !validate_user_range(ptr, byte_len) {
+                return -14;
+            }
+            let pcm = unsafe { core::slice::from_raw_parts(ptr as *const i16, samples as usize) };
+            ac97::push_live_pcm_48k(pcm);
+            ac97::poll();
+            samples as i64
+        }
+        SYS_MOUSE_STATE => {
+            if !validate_user_range(a1, 24) {
+                return -14;
+            }
+            let (mx, my, btns) = mouse::state_hd();
+            let out = a1 as *mut i64;
+            unsafe {
+                out.write(mx as i64);
+                out.add(1).write(my as i64);
+                out.add(2).write(btns as i64);
+            }
+            0
+        }
+        SYS_OPEN => {
+            let ptr = a1;
+            let len = a2.min(256);
+            if !validate_user_range(ptr, len) {
+                return -14;
+            }
+            let slice = unsafe { core::slice::from_raw_parts(ptr as *const u8, len as usize) };
+            let Ok(path) = core::str::from_utf8(slice) else {
+                return -22;
+            };
+            let opened: Result<OpenFile, &'static str> = if let Some(sub) = path.strip_prefix("/fat/") {
+                crate::fat32::file_size(sub).map(|size| OpenFile {
+                    fs: OpenFs::Fat32(String::from(sub)),
+                    size,
+                })
+            } else if let Some(sub) = path.strip_prefix("/ntfs/") {
+                crate::ntfs::file_size(sub).map(|size| OpenFile {
+                    fs: OpenFs::Ntfs(None, String::from(sub)),
+                    size,
+                })
+            } else if path.starts_with("/ntfs")
+                && path[5..].chars().next().map(|c| c.is_ascii_digit()).unwrap_or(false)
+            {
+                if let Some((num_s, rest)) = path[5..].split_once('/') {
+                    if let Ok(vidx) = num_s.parse::<usize>() {
+                        if crate::ntfs::select_volume(vidx) {
+                            crate::ntfs::file_size(rest).map(|size| OpenFile {
+                                fs: OpenFs::Ntfs(Some(vidx), String::from(rest)),
+                                size,
+                            })
+                        } else {
+                            Err("NTFS volume not found")
+                        }
+                    } else {
+                        Err("Invalid NTFS volume index")
+                    }
+                } else {
+                    Err("Invalid NTFS path")
+                }
+            } else {
+                let resolved = crate::shell::resolve_arns_path(path);
+                if let Some(sz) = ramfs::file_size(&resolved) {
+                    Ok(OpenFile {
+                        fs: OpenFs::ArnsFs(resolved),
+                        size: sz as u64,
+                    })
+                } else if let Some(sz) = ramfs::file_size(path) {
+                    Ok(OpenFile {
+                        fs: OpenFs::ArnsFs(String::from(path)),
+                        size: sz as u64,
+                    })
+                } else {
+                    Err("File not found")
+                }
+            };
+
+            let Ok(of) = opened else {
+                return -2; // ENOENT
+            };
+            let mut st = PROC_STATE.lock();
+            for (i, slot) in st.fds.iter_mut().enumerate() {
+                if slot.is_none() {
+                    *slot = Some(of);
+                    return i as i64;
+                }
+            }
+            -24 // EMFILE
+        }
+        SYS_READ_AT => {
+            let fd = a1 as usize;
+            let offset = a2;
+            let buf_ptr = a3;
+            let buf_len = a4.min(4 * 1024 * 1024); // up to 4 MiB per read
+            if fd >= MAX_USER_FDS {
+                return -9; // EBADF
+            }
+            if !validate_user_range(buf_ptr, buf_len) {
+                return -14;
+            }
+            let handle = {
+                let st = PROC_STATE.lock();
+                st.fds[fd].clone()
+            };
+            let Some(of) = handle else {
+                return -9;
+            };
+            let dst = unsafe { core::slice::from_raw_parts_mut(buf_ptr as *mut u8, buf_len as usize) };
+            match of.fs {
+                OpenFs::ArnsFs(ref p) => {
+                    let Some(chunk) = ramfs::read_slice(p, offset as usize, dst.len()) else {
+                        return -5; // EIO
+                    };
+                    let n = chunk.len().min(dst.len());
+                    dst[..n].copy_from_slice(&chunk[..n]);
+                    n as i64
+                }
+                OpenFs::Fat32(ref sub) => match crate::fat32::read_file_range(sub, offset, dst) {
+                    Ok(n) => n as i64,
+                    Err(_) => -5,
+                },
+                OpenFs::Ntfs(vol_opt, ref sub) => {
+                    if let Some(vidx) = vol_opt {
+                        crate::ntfs::select_volume(vidx);
+                    }
+                    match crate::ntfs::read_file_range(sub, offset, dst) {
+                        Ok(n) => n as i64,
+                        Err(_) => -5,
+                    }
+                }
+            }
+        }
+        SYS_FILE_SIZE => {
+            let fd = a1 as usize;
+            if fd >= MAX_USER_FDS {
+                return -9;
+            }
+            let st = PROC_STATE.lock();
+            match st.fds[fd] {
+                Some(ref of) => of.size as i64,
+                None => -9,
+            }
+        }
+        SYS_CLOSE => {
+            let fd = a1 as usize;
+            if fd >= MAX_USER_FDS {
+                return -9;
+            }
+            let mut st = PROC_STATE.lock();
+            if st.fds[fd].is_some() {
+                st.fds[fd] = None;
+                0
+            } else {
+                -9
+            }
+        }
+        SYS_GET_ARGS => {
+            let buf_ptr = a1;
+            let buf_len = a2.min(4096);
+            if !validate_user_range(buf_ptr, buf_len) {
+                return -14;
+            }
+            let st = PROC_STATE.lock();
+            let bytes = st.args.as_bytes();
+            let n = bytes.len().min(buf_len as usize);
+            if n > 0 {
+                unsafe {
+                    core::ptr::copy_nonoverlapping(bytes.as_ptr(), buf_ptr as *mut u8, n);
+                }
+            }
+            n as i64
+        }
         _ => -38, // ENOSYS
     }
 }
@@ -418,6 +837,11 @@ const PF_W: u32 = 2;
 /// Validate, load, map into Ring 3 user pages, and execute an x86_64 ELF64 binary.
 /// Returns `Ok(exit_code)` or `Err(reason)`.
 pub fn exec_elf(elf: &[u8]) -> Result<i64, &'static str> {
+    exec_elf_with_args(elf, "")
+}
+
+/// Execute an x86_64 ELF64 binary in Ring 3 with CLI arguments accessible via `SYS_GET_ARGS`.
+pub fn exec_elf_with_args(elf: &[u8], args: &str) -> Result<i64, &'static str> {
     if elf.len() < 64 {
         return Err("ELF too small (< 64 bytes)");
     }
@@ -448,9 +872,9 @@ pub fn exec_elf(elf: &[u8]) -> Result<i64, &'static str> {
         return Err("Invalid ELF program header table");
     }
 
-    let mut mapped_pages: Vec<u64> = Vec::new();
-    let cleanup = |pages: &[u64]| {
-        for &va in pages {
+    let mut mapped_pages: Vec<(u64, *mut u8)> = Vec::new();
+    let cleanup = |pages: &[(u64, *mut u8)]| {
+        for &(va, _) in pages {
             memory::unmap_user_page(va);
         }
     };
@@ -487,11 +911,16 @@ pub fn exec_elf(elf: &[u8]) -> Result<i64, &'static str> {
 
         let mut va = page_start;
         while va < page_end {
-            let Some((kvirt, _)) = memory::map_user_page(va, writable, executable) else {
-                cleanup(&mapped_pages);
-                return Err("Out of physical memory mapping ELF segment");
+            let kvirt = if let Some(&(_, existing_kv)) = mapped_pages.iter().find(|&&(v, _)| v == va) {
+                existing_kv
+            } else {
+                let Some((kv, _)) = memory::map_user_page(va, writable, executable) else {
+                    cleanup(&mapped_pages);
+                    return Err("Out of physical memory mapping ELF segment");
+                };
+                mapped_pages.push((va, kv));
+                kv
             };
-            mapped_pages.push(va);
 
             // Copy overlapping portion of file bytes into this page
             let seg_end_file = p_vaddr + p_filesz as u64;
@@ -513,18 +942,19 @@ pub fn exec_elf(elf: &[u8]) -> Result<i64, &'static str> {
         }
     }
 
-    // Map 64 KiB user stack (RW, NX)
+    // Map 256 KiB user stack (RW, NX)
     for p in 0..USER_STACK_PAGES {
         let va = USER_STACK_BASE + (p as u64) * 0x1000;
-        if memory::map_user_page(va, true, false).is_none() {
+        let Some((kv, _)) = memory::map_user_page(va, true, false) else {
             cleanup(&mapped_pages);
             return Err("Out of physical memory mapping user stack");
-        }
-        mapped_pages.push(va);
+        };
+        mapped_pages.push((va, kv));
     }
 
     let pid = NEXT_PID.fetch_add(1, Ordering::Relaxed);
     CURRENT_PID.store(pid, Ordering::SeqCst);
+    PROC_STATE.lock().reset(args);
     IN_USER_MODE.store(true, Ordering::SeqCst);
 
     // Jump to Ring 3! Returns here cleanly on SYS_EXIT or Ring 3 fault recovery.
@@ -532,6 +962,7 @@ pub fn exec_elf(elf: &[u8]) -> Result<i64, &'static str> {
 
     IN_USER_MODE.store(false, Ordering::SeqCst);
     CURRENT_PID.store(0, Ordering::SeqCst);
+    cleanup_proc_resources();
     cleanup(&mapped_pages);
 
     Ok(exit_code)

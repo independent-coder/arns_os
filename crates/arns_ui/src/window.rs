@@ -129,9 +129,11 @@ pub fn draw_window_frame<C: Canvas>(
     if w < 48 || h < title_h + 8 {
         return;
     }
-    // 2-layer translucent soft drop shadow
-    gdi::fill_rect_alpha(c, x + 4, y + 6, w + 4, h + 4, (4, 6, 12), 90);
-    gdi::fill_rect_alpha(c, x + 2, y + 3, w + 2, h + 2, (4, 6, 12), 110);
+    // 2-layer translucent soft drop shadow (only visible right & bottom strips, avoiding full-window overdraw)
+    gdi::fill_rect_alpha(c, x + w, y + 6, 8, h.saturating_sub(6), (4, 6, 12), 90);
+    gdi::fill_rect_alpha(c, x + 4, y + h, w + 4, 10, (4, 6, 12), 90);
+    gdi::fill_rect_alpha(c, x + w, y + 3, 4, h.saturating_sub(3), (4, 6, 12), 110);
+    gdi::fill_rect_alpha(c, x + 2, y + h, w + 2, 5, (4, 6, 12), 110);
 
     // Body
     c.fill_rect(x, y, w, h, theme.panel.0, theme.panel.1, theme.panel.2);

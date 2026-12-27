@@ -621,6 +621,7 @@ struct PathTraceState {
     denoise: bool,
     paused: bool,
     show_hud: bool,
+    res_scale: usize,
     accum_w: usize,
     accum_h: usize,
     accum_r: Vec<f32>,
@@ -687,6 +688,7 @@ pub fn start() {
         denoise: true,
         paused: false,
         show_hud: true,
+        res_scale: 1,
         accum_w: 0,
         accum_h: 0,
         accum_r: Vec::new(),
@@ -756,6 +758,18 @@ pub fn handle_key(key: DecodedKey) {
             drop(guard);
             present_only();
         }
+        DecodedKey::Unicode('u') | DecodedKey::Unicode('U') => {
+            st.res_scale = match st.res_scale {
+                1 => 2,
+                2 => 4,
+                _ => 1,
+            };
+            st.reset_accum();
+        }
+        DecodedKey::Unicode('r') | DecodedKey::Unicode('R') => {
+            let p = st.preset;
+            st.set_preset(p);
+        }
         DecodedKey::Unicode(' ') => st.paused = !st.paused,
         DecodedKey::Unicode('h') | DecodedKey::Unicode('H') => {
             st.show_hud = !st.show_hud;
@@ -822,7 +836,9 @@ fn step_and_present() {
         let Some(st) = guard.as_mut() else {
             return;
         };
-        st.ensure_buffers(fb_w, fb_h);
+        let rw = (fb_w / st.res_scale.max(1)).max(64);
+        let rh = (fb_h / st.res_scale.max(1)).max(64);
+        st.ensure_buffers(rw, rh);
         st.spp = st.spp.saturating_add(1);
         let spp = st.spp;
         let godrays = st.godrays;
@@ -1013,8 +1029,8 @@ fn present_only() {
     }
 
     fb::with_fb(|f| {
-        let fb_w = f.width().min(w);
-        let fb_h = f.height().min(h);
+        let fb_w = f.width();
+        let fb_h = f.height();
         let is_u32 = f.is_u32_fb();
         let stride = f.stride();
         let is_rgb = f.pack_rgb(1, 0, 0) == 1;
@@ -1028,18 +1044,37 @@ fn present_only() {
                 crate::smp::parallel_for(fb_h, |y0, y1| {
                     let base = buf_ptr as *mut u32;
                     for py in y0..y1 {
-                        let srow = py * w;
+                        let sy = (py * h) / fb_h;
+                        let srow = sy * w;
                         let dst = unsafe { core::slice::from_raw_parts_mut(base.add(py * stride), fb_w) };
-                        for px in 0..fb_w {
-                            let i = srow + px;
-                            let r = aces_u8(lr[i]) as u32;
-                            let g = aces_u8(lg[i]) as u32;
-                            let b = aces_u8(lb[i]) as u32;
-                            dst[px] = if is_rgb {
-                                r | (g << 8) | (b << 16)
-                            } else {
-                                b | (g << 8) | (r << 16)
-                            };
+                        if w == fb_w {
+                            for px in 0..fb_w {
+                                let i = srow + px;
+                                let r = aces_u8(lr[i]) as u32;
+                                let g = aces_u8(lg[i]) as u32;
+                                let b = aces_u8(lb[i]) as u32;
+                                dst[px] = if is_rgb {
+                                    r | (g << 8) | (b << 16)
+                                } else {
+                                    b | (g << 8) | (r << 16)
+                                };
+                            }
+                        } else {
+                            let step_x = ((w as u64) << 16) / fb_w.max(1) as u64;
+                            let mut fx = 0u64;
+                            for px in 0..fb_w {
+                                let sx = ((fx >> 16) as usize).min(w - 1);
+                                fx += step_x;
+                                let i = srow + sx;
+                                let r = aces_u8(lr[i]) as u32;
+                                let g = aces_u8(lg[i]) as u32;
+                                let b = aces_u8(lb[i]) as u32;
+                                dst[px] = if is_rgb {
+                                    r | (g << 8) | (b << 16)
+                                } else {
+                                    b | (g << 8) | (r << 16)
+                                };
+                            }
                         }
                     }
                 });
@@ -1067,7 +1102,8 @@ fn present_only() {
             f.draw_str_8x8(10, 8, clip, 224, 232, 250, 1);
 
             let bot = format!(
-                "Drag/WASD:Orbit  Scroll/+/-:Zoom  1-6:Scenes  G:Godrays  V:Denoise  Space:{}  H:HUD  F12:PNG  Esc:Quit",
+                "Drag/WASD:Orbit  Scroll/+/-:Zoom  1-6:Scenes  G:Godrays  V:Denoise  U:Res(1/{})  R:Reset  Space:{}  H:HUD  F12:PNG  Esc:Quit",
+                st.res_scale,
                 if st.paused { "PAUSED" } else { "ACCUMULATING" }
             );
             f.fill_rect(0, fb_h - 24, fb_w, 24, 10, 14, 24);

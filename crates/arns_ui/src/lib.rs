@@ -385,3 +385,89 @@ impl Splitter {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloc::vec;
+    use alloc::vec::Vec;
+
+    struct MemCanvas {
+        w: usize,
+        h: usize,
+        px: Vec<Rgb>,
+    }
+
+    impl MemCanvas {
+        fn new(w: usize, h: usize) -> Self {
+            Self { w, h, px: vec![(0, 0, 0); w * h] }
+        }
+    }
+
+    impl Canvas for MemCanvas {
+        fn width(&self) -> usize { self.w }
+        fn height(&self) -> usize { self.h }
+        fn get_pixel(&self, x: usize, y: usize) -> Option<Rgb> {
+            if x < self.w && y < self.h { Some(self.px[y * self.w + x]) } else { None }
+        }
+        fn put_pixel(&mut self, x: usize, y: usize, r: u8, g: u8, b: u8) {
+            if x < self.w && y < self.h { self.px[y * self.w + x] = (r, g, b); }
+        }
+        fn fill_rect(&mut self, x: usize, y: usize, w: usize, h: usize, r: u8, g: u8, b: u8) {
+            for py in y..(y + h).min(self.h) {
+                for px in x..(x + w).min(self.w) {
+                    self.px[py * self.w + px] = (r, g, b);
+                }
+            }
+        }
+        fn draw_rect_outline(&mut self, x: usize, y: usize, w: usize, h: usize, r: u8, g: u8, b: u8) {
+            if w == 0 || h == 0 { return; }
+            self.fill_rect(x, y, w, 1, r, g, b);
+            self.fill_rect(x, y + h - 1, w, 1, r, g, b);
+            self.fill_rect(x, y, 1, h, r, g, b);
+            self.fill_rect(x + w - 1, y, 1, h, r, g, b);
+        }
+        fn draw_text(&mut self, _x: usize, _y: usize, _s: &str, _r: u8, _g: u8, _b: u8) {}
+    }
+
+    #[test]
+    fn blend_rgb_matches_exact_div_255() {
+        for alpha in [0u8, 1, 64, 127, 128, 200, 254, 255] {
+            for bg in [0u8, 37, 128, 255] {
+                for fg in [0u8, 91, 180, 255] {
+                    let got = gdi::blend_rgb((bg, bg, bg), (fg, fg, fg), alpha).0;
+                    let a = alpha as u16;
+                    let ia = 255 - a;
+                    let exact = ((fg as u16 * a + bg as u16 * ia + 127) / 255) as u8;
+                    assert!((got as i16 - exact as i16).abs() <= 1);
+                }
+            }
+        }
+        assert_eq!(gdi::blend_rgb((10, 20, 30), (200, 150, 100), 0), (10, 20, 30));
+        assert_eq!(gdi::blend_rgb((10, 20, 30), (200, 150, 100), 255), (200, 150, 100));
+    }
+
+    #[test]
+    fn draw_rgb24_nearest_and_bilinear_clip_safely() {
+        let mut c = MemCanvas::new(16, 16);
+        let src = vec![200u8, 100, 50, 200, 100, 50, 200, 100, 50, 200, 100, 50];
+        ImageView::draw_rgb24(&mut c, 2, 2, 8, 8, 2, 2, &src, ImageFit::Stretch, false);
+        assert_eq!(c.get_pixel(5, 5), Some((200, 100, 50)));
+        ImageView::draw_rgb24(&mut c, 2, 2, 8, 8, 2, 2, &src, ImageFit::Stretch, true);
+        assert_eq!(c.get_pixel(5, 5), Some((200, 100, 50)));
+    }
+
+    #[test]
+    fn window_frame_draws_shadow_only_outside_body() {
+        let mut c = MemCanvas::new(120, 100);
+        c.fill_rect(0, 0, 120, 100, 100, 100, 100);
+        draw_window_frame(&mut c, 10, 10, 60, 50, 20, "Test", true, &TOKYO_NIGHT);
+        // Inside body matches panel color
+        assert_eq!(c.get_pixel(20, 40), Some(TOKYO_NIGHT.panel));
+        // Shadow strip to the right is darkened vs background (100, 100, 100)
+        let sh = c.get_pixel(72, 30).unwrap();
+        assert!(sh.0 < 100 && sh.1 < 100 && sh.2 < 100);
+        // Pixel far away is untouched
+        assert_eq!(c.get_pixel(115, 95), Some((100, 100, 100)));
+    }
+}

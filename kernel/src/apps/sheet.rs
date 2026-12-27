@@ -32,7 +32,6 @@ const ROW_H: usize = 20;
 
 // Tokyo Night Spreadsheet Palette
 const BG_GRID: (u8, u8, u8) = (20, 22, 32);
-const BG_TOP: (u8, u8, u8) = (15, 17, 26);
 const BG_FX: (u8, u8, u8) = (24, 28, 42);
 const BG_HDR: (u8, u8, u8) = (28, 32, 48);
 const BG_HDR_ACT: (u8, u8, u8) = (44, 58, 96);

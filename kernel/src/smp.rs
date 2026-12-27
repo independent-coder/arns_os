@@ -9,7 +9,7 @@ use crate::{interrupts, memory};
 pub const MAX_CPUS: usize = 16;
 const TRAMPOLINE_PHYS: u64 = 0x8000;
 const MAILBOX_PHYS: u64 = 0x8F00;
-const AP_STACK_SIZE: usize = 64 * 1024;
+const AP_STACK_SIZE: usize = 256 * 1024;
 
 // 16-bit Real Mode -> 32-bit Protected Mode -> 64-bit Long Mode AP startup trampoline.
 // Copied verbatim to identity-mapped physical page 0x8000 before sending SIPI (vector 0x08).
@@ -100,6 +100,15 @@ static JOB_FN: AtomicUsize = AtomicUsize::new(0);
 static JOB_CTX: AtomicUsize = AtomicUsize::new(0);
 static JOB_TOTAL: AtomicUsize = AtomicUsize::new(0);
 static JOB_WORKERS: AtomicUsize = AtomicUsize::new(1);
+static SLEEPING_APS: AtomicUsize = AtomicUsize::new(0);
+
+/// Acknowledge a Local APIC interrupt (EOI register 0xB0).
+#[inline]
+pub fn lapic_eoi() {
+    unsafe {
+        lapic_write(0xB0, 0);
+    }
+}
 
 pub fn online_cpus() -> usize {
     ONLINE_CPUS.load(Ordering::Relaxed)
@@ -299,10 +308,12 @@ extern "C" fn ap_entry(cpu_idx: u64) -> ! {
     AP_READY.store(true, Ordering::Release);
 
     let mut seen_epoch = JOB_EPOCH.load(Ordering::Acquire);
+    let mut idle_spins: u32 = 0;
     loop {
         let cur = JOB_EPOCH.load(Ordering::Acquire);
         if cur != seen_epoch {
             seen_epoch = cur;
+            idle_spins = 0;
             let workers = JOB_WORKERS.load(Ordering::Relaxed);
             if my_idx < workers {
                 let total = JOB_TOTAL.load(Ordering::Relaxed);
@@ -325,8 +336,18 @@ extern "C" fn ap_entry(cpu_idx: u64) -> ! {
                 }
                 JOB_DONE.fetch_add(1, Ordering::Release);
             }
-        } else {
+        } else if idle_spins < 4096 {
+            idle_spins += 1;
             core::hint::spin_loop();
+        } else {
+            // Park AP in low-power HLT state so idle vCPUs consume 0% host CPU under WHPX/KVM!
+            SLEEPING_APS.fetch_add(1, Ordering::SeqCst);
+            if JOB_EPOCH.load(Ordering::Acquire) == seen_epoch {
+                x86_64::instructions::interrupts::enable_and_hlt();
+                x86_64::instructions::interrupts::disable();
+            }
+            SLEEPING_APS.fetch_sub(1, Ordering::SeqCst);
+            idle_spins = 0;
         }
     }
 }
@@ -503,8 +524,14 @@ where
     JOB_TOTAL.store(total, Ordering::Relaxed);
     JOB_WORKERS.store(workers, Ordering::Relaxed);
 
-    // Release fence + publish new epoch to wake all spinning APs immediately
-    JOB_EPOCH.fetch_add(1, Ordering::Release);
+    // Release fence + publish new epoch; wake any HLT-parked APs with a broadcast IPI (vector 0xFE)
+    JOB_EPOCH.fetch_add(1, Ordering::SeqCst);
+    if SLEEPING_APS.load(Ordering::SeqCst) > 0 {
+        unsafe {
+            wait_apic_icr_idle();
+            lapic_write(0x300, 0x000C_40FE);
+        }
+    }
 
     // BSP (Core 0) dynamically steals chunks alongside all APs!
     loop {
@@ -518,7 +545,21 @@ where
 
     // Wait for all (workers - 1) APs to finish
     let expected = workers - 1;
+    let mut wait_spins: u32 = 0;
     while JOB_DONE.load(Ordering::Acquire) < expected {
+        wait_spins = wait_spins.wrapping_add(1);
+        if (wait_spins & 0xFFFF) == 0 && SLEEPING_APS.load(Ordering::Relaxed) > 0 {
+            unsafe {
+                wait_apic_icr_idle();
+                lapic_write(0x300, 0x000C_40FE);
+            }
+        }
         core::hint::spin_loop();
     }
+}
+
+/// Dynamic-dispatch wrapper for `parallel_for` so `#![no_std]` library crates (like `rusty_h265`)
+/// can invoke the kernel's lock-free SMP worker pool via a function pointer callback.
+pub fn parallel_for_dyn(total: usize, f: &(dyn Fn(usize, usize) + Sync)) {
+    parallel_for(total, |s, e| f(s, e));
 }

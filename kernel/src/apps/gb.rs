@@ -1,6 +1,6 @@
-//! **ArnsGB Studio** — Native HD Game Boy (DMG) Emulator frontend for ArnsOS.
+//! **ArnsGB Studio** — Native HD Game Boy / Game Boy Color (DMG/GBC) Emulator frontend for ArnsOS.
 //!
-//! Powered by `crates/arns_gb` (Sharp SM83 + PPU + 4-ch APU + MBC1/3/5 + SaveStates)
+//! Powered by `crates/arns_gb` (Sharp SM83 + DMG/CGB PPU + 4-ch APU + MBC1/3/5 + SaveStates)
 //! and `crates/arns_ui` (`draw_top_bar`, `draw_status_bar`, `draw_panel`, `Button`, `gdi`, `draw_cursor`).
 
 use alloc::format;
@@ -175,9 +175,9 @@ pub fn start(arg: &str) {
             first.clone()
         } else {
             vga_buffer::set_color(vga_buffer::Color::LightCyan, vga_buffer::Color::Black);
-            println!("=== ArnsGB Studio — Pure-Rust Game Boy (DMG) Emulator ===");
+            println!("=== ArnsGB Studio — Pure-Rust Game Boy / GBC (DMG/CGB) Emulator ===");
             vga_buffer::clear_color();
-            println!("Usage: gb <rom.gb>   (loads from ArnsFS, /ntfs/..., or /fat/...)");
+            println!("Usage: gb <rom.gb|rom.gbc>   (loads from ArnsFS, /ntfs/..., or /fat/...)");
             println!("Controls: Arrows/WASD=D-Pad | Z/J=A | X/K=B | Enter=Start | RShift/Bksp=Select");
             println!("Hotkeys : P=Palette | G=Grid | F=Fullscreen | F5=Save | F6/F7=State | R=Reset | Esc=Quit");
             return;
@@ -353,8 +353,12 @@ fn handle_studio_click(st: &mut GbAppState, mx: i32, my: i32, fb_w: usize, fb_h:
     for pi in 0..PALETTES.len() {
         let py = TOP_H + 34 + pi * 24;
         if ux >= inner_x && ux < inner_x + inner_w && uy >= py && uy < py + 20 {
-            st.palette_idx = pi;
-            st.status_toast = format!("Palette: {}", PALETTES[pi].0);
+            if st.gb.is_cgb() {
+                st.status_toast = String::from("GBC uses native 15-bit Color");
+            } else {
+                st.palette_idx = pi;
+                st.status_toast = format!("Palette: {}", PALETTES[pi].0);
+            }
             st.toast_until = now + interrupts::TIMER_HZ * 2;
             return true;
         }
@@ -486,8 +490,12 @@ pub fn update() {
         st.prev_left = left;
 
         if REQ_PALETTE.swap(false, Ordering::Relaxed) {
-            st.palette_idx = (st.palette_idx + 1) % PALETTES.len();
-            st.status_toast = format!("Palette: {}", PALETTES[st.palette_idx].0);
+            if st.gb.is_cgb() {
+                st.status_toast = String::from("GBC uses native 15-bit Color");
+            } else {
+                st.palette_idx = (st.palette_idx + 1) % PALETTES.len();
+                st.status_toast = format!("Palette: {}", PALETTES[st.palette_idx].0);
+            }
             st.toast_until = now + interrupts::TIMER_HZ * 2;
             did_render = true;
         }
@@ -586,7 +594,9 @@ fn render() {
     };
     let pal_name = PALETTES[st.palette_idx].0;
     let pal = PALETTES[st.palette_idx].1;
+    let is_cgb = st.gb.is_cgb();
     let gb_fb = st.gb.framebuffer();
+    let gb_fb_rgb = st.gb.framebuffer_rgb();
     let grid = st.lcd_grid;
     let now = interrupts::ticks();
     let mask = BTN_MASK.load(Ordering::Relaxed);
@@ -608,11 +618,14 @@ fn render() {
         } else {
             st.gb.title()
         };
+        let mode_tag = if is_cgb { "CGB" } else { "DMG" };
+        let color_hdr = if is_cgb { "15-bit Color" } else { pal_name };
         let left_hdr = format!(
-            "ArnsGB Studio | {} [{}] | Palette: {}",
+            "ArnsGB Studio | {} [{}/{}] | {}",
             title_str,
+            mode_tag,
             st.gb.mbc_name(),
-            pal_name
+            color_hdr
         );
         let turbo = FAST_FWD.load(Ordering::Relaxed) || st.speed_toggle;
         let right_hdr = if st.paused {
@@ -633,7 +646,7 @@ fn render() {
             let pw = LEFT_W - 8;
             let ph = body_h.saturating_sub(8);
             crate::ui::draw_panel(f, px, py, pw, ph, 22, false, theme);
-            f.draw_str_8x8(px + 10, py + 7, "ROM LIBRARY (.gb)", theme.accent.0, theme.accent.1, theme.accent.2, 1);
+            f.draw_str_8x8(px + 10, py + 7, "ROM LIBRARY (.gb/.gbc)", theme.accent.0, theme.accent.1, theme.accent.2, 1);
 
             let list_h = ph.saturating_sub(156);
             let max_rows = list_h / 22;
@@ -662,11 +675,16 @@ fn render() {
             f.draw_rect_outline(px + 6, iy, pw - 12, 118, theme.border.0, theme.border.1, theme.border.2);
             f.draw_str_8x8(px + 12, iy + 8, "CARTRIDGE INFO", theme.warn.0, theme.warn.1, theme.warn.2, 1);
 
+            let sys_str = if is_cgb {
+                if st.gb.is_double_speed() { "GBC 8.4MHz" } else { "GBC 4.2MHz" }
+            } else {
+                "DMG 4.2MHz"
+            };
             let info_lines = [
                 format!("Title : {}", crate::ui::trunc_str(title_str, 16)),
+                format!("System: {}", sys_str),
                 format!("Mapper: {}", st.gb.mbc_name()),
-                format!("ROM   : {} KiB", st.gb.rom_bytes_len() / 1024),
-                format!("SRAM  : {} KiB", st.gb.save_ram().len() / 1024),
+                format!("ROM/RV: {}K/{}K", st.gb.rom_bytes_len() / 1024, st.gb.save_ram().len() / 1024),
                 format!("State : {}", if st.save_state.is_some() { "Slot Ready" } else { "Empty (F6)" }),
             ];
             for (idx, line) in info_lines.iter().enumerate() {
@@ -874,15 +892,82 @@ fn render() {
             crate::ui::gdi::fill_circle(f, led_x, led_y, 5, (255, 58, 72));
             crate::ui::gdi::fill_circle(f, led_x - 1, led_y - 1, 2, (255, 190, 195));
 
-            // Bottom "ARNS GAME BOY" label
-            let bot_lbl = "ARNS GAME BOY";
-            let blx = bx + (bw.saturating_sub(bot_lbl.len() * 8)) / 2;
-            f.draw_str_8x8(blx, oy + draw_h + 10, bot_lbl, 122, 162, 247, 1);
+            // Bottom "ARNS GAME BOY" / "ARNS GAME BOY COLOR" label
+            if is_cgb {
+                let prefix = "ARNS GAME BOY ";
+                let total_len = prefix.len() + 5;
+                let blx = bx + (bw.saturating_sub(total_len * 8)) / 2;
+                let by_lbl = oy + draw_h + 10;
+                f.draw_str_8x8(blx, by_lbl, prefix, 178, 188, 220, 1);
+                let color_chars: [(&str, (u8, u8, u8)); 5] = [
+                    ("C", (238, 74, 118)),
+                    ("O", (142, 118, 248)),
+                    ("L", (112, 224, 122)),
+                    ("O", (248, 214, 72)),
+                    ("R", (72, 188, 248)),
+                ];
+                let cx0 = blx + prefix.len() * 8;
+                for (ci, (ch, col)) in color_chars.iter().enumerate() {
+                    f.draw_str_8x8(cx0 + ci * 8, by_lbl, ch, col.0, col.1, col.2, 1);
+                }
+            } else {
+                let bot_lbl = "ARNS GAME BOY";
+                let blx = bx + (bw.saturating_sub(bot_lbl.len() * 8)) / 2;
+                f.draw_str_8x8(blx, oy + draw_h + 10, bot_lbl, 122, 162, 247, 1);
+            }
         }
 
         // Fast u32 integer pixel-art blit (with optional subtle LCD pixel grid when scale >= 3)
         let draw_grid = grid && scale >= 3;
-        if f.is_u32_fb() {
+        if is_cgb {
+            if f.is_u32_fb() {
+                let stride = f.stride();
+                let is_bgr = f.pack_rgb(0xFF, 0, 0) == 0x00FF0000;
+                if let Some(buf) = f.backbuffer_u32_mut() {
+                    for gy in 0..SCREEN_H {
+                        let src_row = gy * SCREEN_W;
+                        for sy in 0..scale {
+                            let py = oy + gy * scale + sy;
+                            if py >= fb_h {
+                                break;
+                            }
+                            let dst_row = py * stride + ox;
+                            let is_grid_y = draw_grid && sy == scale - 1;
+                            for gx in 0..SCREEN_W {
+                                let rgb = gb_fb_rgb[src_row + gx];
+                                let r = ((rgb >> 16) & 0xFF) as u8;
+                                let g = ((rgb >> 8) & 0xFF) as u8;
+                                let b = (rgb & 0xFF) as u8;
+                                let full = if is_bgr { rgb } else { ((b as u32) << 16) | ((g as u32) << 8) | (r as u32) };
+                                let dr = ((r as u16 * 7) >> 3) as u8;
+                                let dg = ((g as u16 * 7) >> 3) as u8;
+                                let db = ((b as u16 * 7) >> 3) as u8;
+                                let dim = if is_bgr {
+                                    ((dr as u32) << 16) | ((dg as u32) << 8) | (db as u32)
+                                } else {
+                                    ((db as u32) << 16) | ((dg as u32) << 8) | (dr as u32)
+                                };
+                                let col = if is_grid_y { dim } else { full };
+                                let bx = dst_row + gx * scale;
+                                for sx in 0..scale {
+                                    buf[bx + sx] = if draw_grid && sx == scale - 1 { dim } else { col };
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                for gy in 0..SCREEN_H {
+                    for gx in 0..SCREEN_W {
+                        let rgb = gb_fb_rgb[gy * SCREEN_W + gx];
+                        let r = ((rgb >> 16) & 0xFF) as u8;
+                        let g = ((rgb >> 8) & 0xFF) as u8;
+                        let b = (rgb & 0xFF) as u8;
+                        f.fill_rect(ox + gx * scale, oy + gy * scale, scale, scale, r, g, b);
+                    }
+                }
+            }
+        } else if f.is_u32_fb() {
             let stride = f.stride();
             let packed: [u32; 4] = [
                 f.pack_rgb(pal[0].0, pal[0].1, pal[0].2),

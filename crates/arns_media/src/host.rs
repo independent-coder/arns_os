@@ -9,6 +9,8 @@ pub struct MediaHostFns {
     pub free_ram_bytes: fn() -> usize,
     pub file_size: fn(path: &str) -> Option<usize>,
     pub read_file_range: fn(path: &str, offset: usize, len: usize) -> Option<Vec<u8>>,
+    pub ntfs_file_size: fn(path: &str) -> Option<usize>,
+    pub ntfs_read_file_range: fn(path: &str, offset: usize, len: usize) -> Option<Vec<u8>>,
     pub http_fetch_range_with_total:
         fn(url: &str, offset: usize, len: usize) -> Result<(Vec<u8>, Option<usize>), String>,
 }
@@ -37,6 +39,8 @@ static HOST: RwLock<MediaHostFns> = RwLock::new(MediaHostFns {
     free_ram_bytes: default_free_ram,
     file_size: default_file_size,
     read_file_range: default_read_file_range,
+    ntfs_file_size: default_file_size,
+    ntfs_read_file_range: default_read_file_range,
     http_fetch_range_with_total: default_http_fetch_range,
 });
 
@@ -58,6 +62,16 @@ pub fn file_size(path: &str) -> Option<usize> {
 #[inline]
 pub fn read_file_range(path: &str, offset: usize, len: usize) -> Option<Vec<u8>> {
     (HOST.read().read_file_range)(path, offset, len)
+}
+
+#[inline]
+pub fn ntfs_file_size(path: &str) -> Option<usize> {
+    (HOST.read().ntfs_file_size)(path)
+}
+
+#[inline]
+pub fn ntfs_read_file_range(path: &str, offset: usize, len: usize) -> Option<Vec<u8>> {
+    (HOST.read().ntfs_read_file_range)(path, offset, len)
 }
 
 #[inline]

@@ -1,10 +1,12 @@
 use alloc::collections::VecDeque;
 use alloc::format;
 use alloc::string::{String, ToString};
+#[allow(unused_imports)]
 use alloc::vec;
 use alloc::vec::Vec;
 use spin::Mutex;
 use embedded_io::{ErrorType, Read as IoRead, Write as IoWrite};
+#[allow(unused_imports)]
 use embedded_tls::blocking::{
     Aes128GcmSha256, NoVerify, TlsConfig, TlsConnection, TlsContext,
 };
@@ -270,10 +272,12 @@ impl IoWrite for TcpStream {
     }
 }
 
+#[allow(dead_code)]
 struct TlsRng {
     state: u64,
 }
 
+#[allow(dead_code)]
 impl TlsRng {
     fn new() -> Self {
         let tsc = unsafe { core::arch::x86_64::_rdtsc() };
@@ -1107,7 +1111,7 @@ pub fn curl(arg: &str) {
                     vga_buffer::clear_color();
                 }
             }
-            let preview_len = body.len().min(600);
+            let preview_len = body.len().min(8192);
             let text = String::from_utf8_lossy(&body[..preview_len]);
             println!("{}", text);
             if body.len() > preview_len {
@@ -1607,4 +1611,108 @@ pub fn fetch_range_with_total(url_str: &str, start: usize, len: usize) -> Result
         return Ok((body, total));
     }
     Err("Too many redirects".to_string())
+}
+
+/// Non-blocking plain-HTTP `Range:` fetcher for zero-stall double-buffered MKV streaming.
+pub struct IncrementalHttpRange {
+    stream: TcpStream,
+    raw: Vec<u8>,
+    hdr_end: Option<usize>,
+    content_len: Option<usize>,
+    last_rx_tick: u64,
+}
+
+impl IncrementalHttpRange {
+    pub fn start(url_str: &str, start: usize, len: usize) -> Option<Self> {
+        if !nic_is_present() || len == 0 {
+            return None;
+        }
+        let url = parse_url(url_str, None)?;
+        if url.https {
+            return None;
+        }
+        let dst_ip = dns_resolve(&url.host)?;
+        let mut stream = TcpStream::connect(dst_ip, url.port)?;
+        let host_hdr = if url.port == 80 {
+            url.host.clone()
+        } else {
+            format!("{}:{}", url.host, url.port)
+        };
+        let end_incl = start.saturating_add(len).saturating_sub(1);
+        let req = format!(
+            concat!(
+                "GET {} HTTP/1.1\r\n",
+                "Host: {}\r\n",
+                "User-Agent: ArnsOS/", env!("CARGO_PKG_VERSION"), "\r\n",
+                "Accept: */*\r\n",
+                "Range: bytes={}-{}\r\n",
+                "Connection: close\r\n\r\n"
+            ),
+            url.path, host_hdr, start, end_incl
+        );
+        if stream.write_all(req.as_bytes()).is_err() {
+            return None;
+        }
+        Some(Self {
+            stream,
+            raw: Vec::with_capacity(len.min(4 * 1024 * 1024) + 1024),
+            hdr_end: None,
+            content_len: None,
+            last_rx_tick: interrupts::ticks(),
+        })
+    }
+
+    /// Drain up to `max_packets` already-arrived TCP packets without blocking.
+    pub fn step(&mut self, max_packets: usize) -> FetchStep {
+        let mut got_any = false;
+        for _ in 0..max_packets {
+            if !self.stream.poll_rx_once() {
+                break;
+            }
+            got_any = true;
+        }
+        if !self.stream.rx_buf.is_empty() {
+            let (a, b) = self.stream.rx_buf.as_slices();
+            self.raw.extend_from_slice(a);
+            self.raw.extend_from_slice(b);
+            self.stream.rx_buf.clear();
+            self.last_rx_tick = interrupts::ticks();
+            got_any = true;
+        }
+
+        if self.hdr_end.is_none() {
+            if let Some(p) = self.raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                let end = p + 4;
+                self.hdr_end = Some(end);
+                if let Ok(hs) = core::str::from_utf8(&self.raw[..end]) {
+                    self.content_len = hs.lines().find_map(|l| {
+                        let (k, v) = l.split_once(':')?;
+                        if k.eq_ignore_ascii_case("content-length") {
+                            v.trim().parse::<usize>().ok()
+                        } else {
+                            None
+                        }
+                    });
+                }
+            }
+        }
+
+        if let Some(he) = self.hdr_end {
+            if let Some(cl) = self.content_len {
+                if self.raw.len() >= he + cl {
+                    return FetchStep::Done(self.raw[he..he + cl].to_vec());
+                }
+            }
+            if self.stream.closed {
+                return FetchStep::Done(self.raw[he..].to_vec());
+            }
+        } else if self.stream.closed {
+            return FetchStep::Failed;
+        }
+
+        if !got_any && interrupts::ticks().wrapping_sub(self.last_rx_tick) > interrupts::TIMER_HZ * 5 {
+            return FetchStep::Failed;
+        }
+        FetchStep::Pending
+    }
 }

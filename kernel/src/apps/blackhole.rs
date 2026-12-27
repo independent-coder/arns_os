@@ -236,7 +236,7 @@ fn trace_photon(
 
     let mut accum = Vec3::new(0.0, 0.0, 0.0);
     let mut transmittance = 1.0f32;
-    let mut r2 = p.len_sq();
+    let r2 = p.len_sq();
     let mut r = sqrt_f32(r2);
     let mut min_r = r;
     let mut hit_horizon = false;
@@ -326,7 +326,7 @@ fn trace_photon(
 
         p = next_p;
         v = next_v;
-        r2 = next_r2;
+        let _ = next_r2;
         r = next_r;
         acc = next_acc;
     }
@@ -521,6 +521,9 @@ pub fn handle_key(key: DecodedKey) {
             st.ultra_hd = !st.ultra_hd;
             st.rendered_hd = false;
             st.dirty = true;
+        }
+        DecodedKey::Unicode('r') | DecodedKey::Unicode('R') => {
+            st.apply_preset(1);
         }
         DecodedKey::Unicode('h') | DecodedKey::Unicode('H') => {
             st.show_hud = !st.show_hud;

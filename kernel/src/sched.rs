@@ -159,11 +159,13 @@ pub fn init() {
     });
 }
 
+#[allow(dead_code)]
 #[inline]
 pub fn preempt_disable() {
     PREEMPT_DISABLE.fetch_add(1, Ordering::Acquire);
 }
 
+#[allow(dead_code)]
 #[inline]
 pub fn preempt_enable() {
     PREEMPT_DISABLE.fetch_sub(1, Ordering::Release);
@@ -174,6 +176,7 @@ pub fn preempt_enable() {
 pub fn can_preempt() -> bool {
     INITIALIZED.load(Ordering::Acquire)
         && PREEMPT_DISABLE.load(Ordering::Acquire) == 0
+        && !crate::user::is_in_user_mode()
         && !SCHED.is_locked()
         && !allocator::is_locked()
         && !fb::is_locked()

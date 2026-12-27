@@ -1615,7 +1615,6 @@ impl BrowserState {
             let max_c = bw.saturating_sub(32) / 8;
             let clipped = if msg.len() > max_c { &msg[..max_c] } else { msg };
             f.draw_str_8x8(bx + 16, by + 32, clipped, t.text.0, t.text.1, t.text.2, 1);
-            f.present();
         });
     }
 
@@ -2859,8 +2858,6 @@ body { background: var(--bg); color: #dce4f4; padding: 20px; gap: 16px; }
                 }
             }
         }
-
-        f.present();
     }
 }
 

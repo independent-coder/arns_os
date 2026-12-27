@@ -17,3 +17,29 @@ pub trait NetDevice: Send {
 }
 
 pub use stack::*;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloc::boxed::Box;
+
+    struct DummyNic {
+        mac: [u8; 6],
+        up: bool,
+    }
+
+    impl NetDevice for DummyNic {
+        fn name(&self) -> &'static str { "dummy0" }
+        fn mac_address(&self) -> [u8; 6] { self.mac }
+        fn link_up(&self) -> bool { self.up }
+        fn send_frame(&mut self, _frame: &[u8]) -> bool { true }
+        fn recv_frame(&mut self, _out: &mut [u8]) -> Option<usize> { None }
+    }
+
+    #[test]
+    fn net_device_registration_and_status() {
+        let mac = [0x52, 0x54, 0x00, 0x12, 0x34, 0x56];
+        set_device(Box::new(DummyNic { mac, up: true }));
+        assert!(nic_is_present());
+    }
+}

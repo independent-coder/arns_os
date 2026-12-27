@@ -90,6 +90,17 @@ pub struct CurrentPicture {
     pub expected_hash: Option<PictureHash>,
     /// Scaling factors when scaling lists are enabled.
     pub scaling: Option<ScalingFactors>,
+    /// Queued slice segments for parallel multi-slice / WPP decoding in `finish_picture`.
+    pub pending_slices: Vec<PendingSlice>,
+}
+
+pub struct PendingSlice {
+    pub sh: SliceHeader,
+    pub rbsp: Rbsp,
+    pub refs: RefLists,
+    pub slice_addr_rs: i32,
+    pub slice_idx: u16,
+    pub range: bool,
 }
 
 /// Decoder statistics (also printed by the harness binary).
@@ -192,6 +203,8 @@ pub struct Decoder {
     /// 6.2 `MaxLumaPs` (Table A.8), the largest picture any HEVC level allows;
     /// lower it to bound memory when decoding untrusted streams.
     pub max_luma_samples: u64,
+    /// Skip in-loop Deblocking + SAO on sub-layer non-reference B-frames (zero drift, faster 4K decode).
+    pub skip_nonref_loop_filter: bool,
     /// `RH265_TRACE=1`: one line per picture boundary on stderr.
     trace: bool,
 }
@@ -229,6 +242,7 @@ impl Decoder {
             stats: Stats::default(),
             headers_only: false,
             max_luma_samples: DEFAULT_MAX_LUMA_SAMPLES,
+            skip_nonref_loop_filter: false,
             trace: false,
         }
     }
@@ -415,31 +429,14 @@ impl Decoder {
             || pps.chroma_qp_offset_list_enabled
             || pps.log2_sao_offset_scale_luma != 0
             || pps.log2_sao_offset_scale_chroma != 0;
-        let inputs = SliceInputs {
-            sps: &cur.sps,
-            pps: &cur.pps,
-            sh: &sh,
-            tiles: &cur.tiles,
-            pic: &mut cur.pic,
-            st: &mut cur.state,
-            store: &mut cur.store,
-            rbsp: &rbsp,
-            scaling: cur.scaling.as_ref(),
-            refs: &refs,
-            poc,
-            ablate: self.ablate,
+        cur.pending_slices.push(PendingSlice {
+            sh,
+            rbsp,
+            refs,
             slice_addr_rs: cur.slice_addr_rs,
             slice_idx,
-        };
-        let r = if range {
-            SliceDecoder::<true>::new(inputs).and_then(super::ctu::SliceDecoder::decode)
-        } else {
-            SliceDecoder::<false>::new(inputs).and_then(super::ctu::SliceDecoder::decode)
-        };
-        if let Err(e) = r {
-            cur.errored = true;
-            return Err(e);
-        }
+            range,
+        });
         Ok(())
     }
 
@@ -644,6 +641,15 @@ impl Decoder {
             oh as usize,
         );
         pic.poc = poc;
+        if let Some(ref vui) = sps.vui {
+            pic.colour_primaries = vui.colour_primaries;
+            pic.transfer_characteristics = vui.transfer_characteristics;
+            pic.matrix_coeffs = vui.matrix_coeffs;
+        } else {
+            pic.colour_primaries = 2;
+            pic.transfer_characteristics = 2;
+            pic.matrix_coeffs = 2;
+        }
         // Sequence-invariant tables: reuse unless the SPS or tiles changed.
         if !self.seq_tables.as_ref().is_some_and(|t| t.matches(&sps, &tiles)) {
             self.seq_tables = Some(crate::pic::SeqTables::build(&sps, &tiles));
@@ -699,6 +705,7 @@ impl Decoder {
             slice_addr_rs: sh.segment_address as i32,
             expected_hash: self.pending_hash.take(),
             scaling,
+            pending_slices: Vec::new(),
         });
         self.first_in_sequence = false;
         Ok(())
@@ -827,14 +834,115 @@ impl Decoder {
         }
     }
 
+    fn decode_pending_slices(&mut self, cur: &mut CurrentPicture) {
+        let slices = core::mem::take(&mut cur.pending_slices);
+        if slices.is_empty() {
+            return;
+        }
+        let ctb_w = cur.state.ctb_w;
+        let can_par_slices = slices.len() > 1
+            && crate::parallel_workers() > 1
+            && !cur.pps.tiles_enabled
+            && ctb_w > 0
+            && slices.iter().all(|s| {
+                !s.sh.dependent_slice_segment && (s.sh.segment_address as usize) % ctb_w == 0
+            });
+
+        if can_par_slices {
+            let pic_ptr = &mut cur.pic as *mut Picture as usize;
+            let st_ptr = &mut cur.state as *mut PicState as usize;
+            let sps = &cur.sps;
+            let pps = &cur.pps;
+            let tiles = &cur.tiles;
+            let scaling = cur.scaling.as_ref();
+            let poc = cur.poc;
+            let ablate = self.ablate;
+            let errored = core::sync::atomic::AtomicBool::new(false);
+
+            crate::parallel_for(slices.len(), |s0, s1| {
+                let mut local_store = CtxStore::default();
+                for idx in s0..s1 {
+                    let ps = &slices[idx];
+                    let inputs = SliceInputs {
+                        sps,
+                        pps,
+                        sh: &ps.sh,
+                        tiles,
+                        pic: unsafe { &mut *(pic_ptr as *mut Picture) },
+                        st: unsafe { &mut *(st_ptr as *mut PicState) },
+                        store: &mut local_store,
+                        rbsp: &ps.rbsp,
+                        scaling,
+                        refs: &ps.refs,
+                        poc,
+                        ablate,
+                        slice_addr_rs: ps.slice_addr_rs,
+                        slice_idx: ps.slice_idx,
+                    };
+                    let r = if ps.range {
+                        SliceDecoder::<true>::decode_auto(inputs, false)
+                    } else {
+                        SliceDecoder::<false>::decode_auto(inputs, false)
+                    };
+                    if r.is_err() {
+                        errored.store(true, core::sync::atomic::Ordering::Relaxed);
+                    }
+                }
+            });
+            if errored.load(core::sync::atomic::Ordering::Relaxed) {
+                cur.errored = true;
+            }
+            return;
+        }
+
+        // Single-slice (use WPP wavefront SMP if available) or dependent/tiled slices (sequential)
+        let allow_wpp = slices.len() == 1;
+        for ps in &slices {
+            let inputs = SliceInputs {
+                sps: &cur.sps,
+                pps: &cur.pps,
+                sh: &ps.sh,
+                tiles: &cur.tiles,
+                pic: &mut cur.pic,
+                st: &mut cur.state,
+                store: &mut cur.store,
+                rbsp: &ps.rbsp,
+                scaling: cur.scaling.as_ref(),
+                refs: &ps.refs,
+                poc: cur.poc,
+                ablate: self.ablate,
+                slice_addr_rs: ps.slice_addr_rs,
+                slice_idx: ps.slice_idx,
+            };
+            let r = if ps.range {
+                SliceDecoder::<true>::decode_auto(inputs, allow_wpp)
+            } else {
+                SliceDecoder::<false>::decode_auto(inputs, allow_wpp)
+            };
+            if r.is_err() {
+                cur.errored = true;
+                break;
+            }
+        }
+    }
+
     fn finish_picture(&mut self) {
         let Some(mut cur) = self.cur.take() else {
             return;
         };
         self.stats.pictures += 1;
+        if !self.headers_only {
+            self.decode_pending_slices(&mut cur);
+        }
         Self::clear_uncovered(&mut cur);
         if !self.headers_only {
-            crate::filters::apply_in_loop_filters(&mut cur, &mut self.filter_scratch);
+            let is_slnr = matches!(
+                cur.nal_type,
+                NalType::TrailN | NalType::TsaN | NalType::StsaN | NalType::RadlN | NalType::RaslN
+            );
+            if !(self.skip_nonref_loop_filter && is_slnr) {
+                crate::filters::apply_in_loop_filters(&mut cur, &mut self.filter_scratch);
+            }
             // Compress the motion field to 16×16 for later TMVP (§8.5.3.2.9).
             let st = &cur.state;
             let w16 = st.width.div_ceil(16);

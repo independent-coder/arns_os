@@ -410,34 +410,34 @@ impl ComputedStyle {
             "#root" | "html" | "body" => {
                 s.display = Display::Flex;
                 s.flex_direction = FlexDirection::Column;
-                s.size.width = percent(1.0);
+                s.size.width = percent(1.0_f32);
                 if tag == "body" {
-                    s.padding = Rect::length(16.0);
-                    s.gap = Size { width: length(0.0), height: length(10.0) };
+                    s.padding = Rect::length(16.0_f32);
+                    s.gap = Size { width: length(0.0_f32), height: length(10.0_f32) };
                 }
             }
             "h1" => {
                 s.display = Display::Block;
                 font_scale = 2;
                 color = if dark_mode { (125, 207, 255) } else { (22, 74, 178) };
-                s.margin = Rect { left: length(0.0), right: length(0.0), top: length(6.0), bottom: length(6.0) };
+                s.margin = Rect { left: length(0.0_f32), right: length(0.0_f32), top: length(6.0_f32), bottom: length(6.0_f32) };
             }
             "h2" => {
                 s.display = Display::Block;
                 font_scale = 2;
                 color = if dark_mode { (224, 175, 104) } else { (156, 84, 18) };
-                s.margin = Rect { left: length(0.0), right: length(0.0), top: length(4.0), bottom: length(4.0) };
+                s.margin = Rect { left: length(0.0_f32), right: length(0.0_f32), top: length(4.0_f32), bottom: length(4.0_f32) };
             }
             "h3" | "h4" => {
                 s.display = Display::Block;
                 color = if dark_mode { (158, 206, 106) } else { (30, 122, 68) };
-                s.margin = Rect { left: length(0.0), right: length(0.0), top: length(3.0), bottom: length(3.0) };
+                s.margin = Rect { left: length(0.0_f32), right: length(0.0_f32), top: length(3.0_f32), bottom: length(3.0_f32) };
             }
             "p" | "ul" | "ol" => {
                 s.display = Display::Flex;
                 s.flex_direction = FlexDirection::Column;
-                s.gap = Size { width: length(0.0), height: length(4.0) };
-                s.margin = Rect { left: length(0.0), right: length(0.0), top: length(2.0), bottom: length(4.0) };
+                s.gap = Size { width: length(0.0_f32), height: length(4.0_f32) };
+                s.margin = Rect { left: length(0.0_f32), right: length(0.0_f32), top: length(2.0_f32), bottom: length(4.0_f32) };
             }
             "div" | "section" | "article" | "main" | "header" | "footer" | "nav" | "aside" | "li" => {
                 s.display = Display::Flex;
@@ -453,7 +453,7 @@ impl ComputedStyle {
                 s.flex_direction = FlexDirection::Row;
                 s.align_items = Some(AlignItems::Center);
                 s.justify_content = Some(JustifyContent::Center);
-                s.padding = Rect { left: length(10.0), right: length(10.0), top: length(6.0), bottom: length(6.0) };
+                s.padding = Rect { left: length(10.0_f32), right: length(10.0_f32), top: length(6.0_f32), bottom: length(6.0_f32) };
                 bg = Some(if dark_mode { (42, 54, 86) } else { (215, 224, 244) });
                 border_color = Some(if dark_mode { (122, 162, 247) } else { (46, 108, 224) });
                 border_w = 1;
@@ -461,7 +461,7 @@ impl ComputedStyle {
             }
             "code" | "pre" => {
                 s.display = Display::Block;
-                s.padding = Rect::length(6.0);
+                s.padding = Rect::length(6.0_f32);
                 bg = Some(if dark_mode { (24, 31, 48) } else { (232, 236, 246) });
                 color = if dark_mode { (168, 232, 176) } else { (32, 92, 54) };
                 radius = 4;
@@ -702,7 +702,7 @@ fn apply_declaration(st: &mut ComputedStyle, name: &str, raw_val: &str, vars: &B
             if let Some(first) = low.split_whitespace().next() {
                 if let Ok(g) = first.parse::<f32>() {
                     st.taffy.flex_grow = g.max(0.0);
-                    st.taffy.flex_basis = length(0.0);
+                    st.taffy.flex_basis = length(0.0_f32);
                 }
             }
         }
@@ -718,7 +718,7 @@ fn apply_declaration(st: &mut ComputedStyle, name: &str, raw_val: &str, vars: &B
                     cnt_s.parse::<usize>().unwrap_or(2).clamp(1, 6)
                 };
                 for _ in 0..count {
-                    tracks.push(fr(1.0));
+                    tracks.push(fr(1.0_f32));
                 }
             } else {
                 for tok in low.split_whitespace() {
@@ -727,7 +727,7 @@ fn apply_declaration(st: &mut ComputedStyle, name: &str, raw_val: &str, vars: &B
                     } else if let Some(px) = parse_px(tok) {
                         tracks.push(length(px));
                     } else {
-                        tracks.push(fr(1.0));
+                        tracks.push(fr(1.0_f32));
                     }
                 }
             }
@@ -794,7 +794,7 @@ fn apply_declaration(st: &mut ComputedStyle, name: &str, raw_val: &str, vars: &B
                 }
                 if st.border_color.is_some() && st.border_w == 0 {
                     st.border_w = 1;
-                    st.taffy.border = Rect::length(1.0);
+                    st.taffy.border = Rect::length(1.0_f32);
                 }
             }
         }
@@ -803,7 +803,7 @@ fn apply_declaration(st: &mut ComputedStyle, name: &str, raw_val: &str, vars: &B
                 st.border_color = Some(c);
                 if st.border_w == 0 {
                     st.border_w = 1;
-                    st.taffy.border = Rect::length(1.0);
+                    st.taffy.border = Rect::length(1.0_f32);
                 }
             }
         }

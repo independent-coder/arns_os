@@ -3,7 +3,7 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, Ordering};
 use pc_keyboard::{DecodedKey, KeyCode};
-use spin::Mutex;
+use spin::{Mutex, Once};
 
 use crate::{ac97, fat32, fb, interrupts, mouse, ramfs};
 
@@ -11,11 +11,100 @@ static ACTIVE: AtomicBool = AtomicBool::new(false);
 
 pub use crate::codecs::mp4::decode_aac_to_pcm;
 use crate::codecs::avi::{decode_jpeg_frame, parse_video};
+use crate::codecs::mkv::{
+    MkvAudioCodec, StreamingMkv, try_open_arnsfs_streaming_mkv, try_open_http_streaming_mkv,
+    try_open_ntfs_streaming_mkv,
+};
 use crate::codecs::mp4::{
     AudioTrack, StreamBackend, VideoCodec, avcc_sample_to_annex_b, avcc_sample_to_annex_b_into,
     build_aac_wav_from_chunk_stream, build_mp3_from_offset, build_wav_bytes, build_wav_from_offset,
-    try_open_http_mp4, try_open_streaming_mp4,
+    try_open_http_mp4, try_open_streaming_mp4, try_open_streaming_mp4_ntfs,
 };
+
+/// Precomputed 10-bit SMPTE ST.2084 (PQ) EOTF -> linear luminance + linear -> sRGB gamma LUTs
+/// for cinema-grade, zero-`powf`-per-pixel HDR10 BT.2020 -> SDR Rec.709 tone-mapping!
+struct HdrLuts {
+    pq_to_lin: [f32; 1024],
+    lin_to_srgb: [u8; 4096],
+}
+
+static HDR_LUTS: Once<HdrLuts> = Once::new();
+
+fn hdr_luts() -> &'static HdrLuts {
+    HDR_LUTS.call_once(|| {
+        const M1: f32 = 2610.0 / 16384.0;
+        const M2: f32 = 2523.0 / 32.0;
+        const C1: f32 = 3424.0 / 4096.0;
+        const C2: f32 = 2413.0 / 128.0;
+        const C3: f32 = 2392.0 / 128.0;
+        // Scale 10,000-nit PQ peak relative to 203-nit SDR reference white (~49.26x)
+        const PQ_SCALE: f32 = 10000.0 / 203.0;
+
+        let mut pq_to_lin = [0.0f32; 1024];
+        for i in 0..1024 {
+            let n = (i as f32) / 1023.0;
+            let np = libm::powf(n, 1.0 / M2);
+            let num = (np - C1).max(0.0);
+            let den = (C2 - C3 * np).max(1e-6);
+            pq_to_lin[i] = libm::powf(num / den, 1.0 / M1) * PQ_SCALE;
+        }
+
+        let mut lin_to_srgb = [0u8; 4096];
+        for i in 0..4096 {
+            let x = (i as f32) / 4095.0;
+            let s = if x <= 0.0031308 {
+                12.92 * x
+            } else {
+                1.055 * libm::powf(x, 1.0 / 2.4) - 0.055
+            };
+            lin_to_srgb[i] = (s * 255.0 + 0.5).clamp(0.0, 255.0) as u8;
+        }
+        HdrLuts { pq_to_lin, lin_to_srgb }
+    })
+}
+
+#[inline]
+fn tonemap_hdr10_bt2020_pixel(y10: i32, cb10: i32, cr10: i32, luts: &HdrLuts) -> (u32, u32, u32) {
+    // Limited-range 10-bit BT.2020 YCbCr -> non-linear R'G'B' [0..1]
+    let y = ((y10 - 64) as f32) * (1.0 / 876.0);
+    let cb = ((cb10 - 512) as f32) * (1.0 / 896.0);
+    let cr = ((cr10 - 512) as f32) * (1.0 / 896.0);
+
+    let r_p = (y + 1.4746 * cr).clamp(0.0, 1.0);
+    let g_p = (y - 0.16455 * cb - 0.57135 * cr).clamp(0.0, 1.0);
+    let b_p = (y + 1.8814 * cb).clamp(0.0, 1.0);
+
+    // PQ EOTF lookup (10-bit) -> linear BT.2020 light
+    let r_lin2020 = luts.pq_to_lin[(r_p * 1023.0) as usize];
+    let g_lin2020 = luts.pq_to_lin[(g_p * 1023.0) as usize];
+    let b_lin2020 = luts.pq_to_lin[(b_p * 1023.0) as usize];
+
+    // BT.2020 -> BT.709 linear gamut conversion
+    let r_lin = (1.6605 * r_lin2020 - 0.5876 * g_lin2020 - 0.0728 * b_lin2020).max(0.0);
+    let g_lin = (-0.1246 * r_lin2020 + 1.1329 * g_lin2020 - 0.0083 * b_lin2020).max(0.0);
+    let b_lin = (-0.0182 * r_lin2020 - 0.1006 * g_lin2020 + 1.1187 * b_lin2020).max(0.0);
+
+    // ACES filmic tone-mapping curve (preserves highlights & contrast)
+    #[inline]
+    fn aces(x: f32) -> f32 {
+        let a = 2.51;
+        let b = 0.03;
+        let c = 2.43;
+        let d = 0.59;
+        let e = 0.14;
+        ((x * (a * x + b)) / (x * (c * x + d) + e)).clamp(0.0, 1.0)
+    }
+
+    let r_tm = aces(r_lin);
+    let g_tm = aces(g_lin);
+    let b_tm = aces(b_lin);
+
+    (
+        luts.lin_to_srgb[(r_tm * 4095.0) as usize] as u32,
+        luts.lin_to_srgb[(g_tm * 4095.0) as usize] as u32,
+        luts.lin_to_srgb[(b_tm * 4095.0) as usize] as u32,
+    )
+}
 /// `rusty_h264::Decoder` uses a `no_std` single-threaded `RefCell` shim internally;
 /// it is exclusively owned inside `STATE: Mutex<Option<VideoState>>` and never shared.
 struct SendH264Decoder(rusty_h264::Decoder);
@@ -51,6 +140,7 @@ struct VideoState {
     codec: VideoCodec,
     raw: Vec<u8>,
     stream_src: Option<StreamBackend>,
+    mkv_stream: Option<StreamingMkv>,
     hls: Option<HlsLiveState>,
     stream_file_len: usize,
     stream_cache_off: usize,
@@ -61,6 +151,11 @@ struct VideoState {
     mpeg_seq_hdr: Vec<u8>,
     h264_dec: Option<SendH264Decoder>,
     h265_dec: Option<rusty_h265::Decoder>,
+    ac3_dec: Option<oxideav_ac3::Ac3StereoDecoder>,
+    mkv_pcm_scratch: Vec<i16>,
+    mkv_aud_bytes: u64,
+    mkv_aud_pkts: u64,
+    mkv_bg_fetch: Option<(usize, crate::http::IncrementalHttpRange)>,
     h264_extradata: Vec<u8>,   // Annex-B SPS + PPS (or VPS + SPS + PPS for HEVC)
     h264_nal_len_size: usize,  // 0 = Annex-B, 1..=4 = MP4 length-prefixed AVCC/HVCC
     h264_keyframes: Vec<usize>,
@@ -88,6 +183,8 @@ struct VideoState {
     looping: bool,
     show_hud: bool,
     show_info: bool,
+    hdr_tonemap: bool,
+    fast_hevc_lf: bool,
     dirty: bool,
     prev_mouse_left: bool,
     // Stats
@@ -569,6 +666,111 @@ fn hevc_frame_to_rgb(frame: &rusty_h265::Frame, out: &mut Vec<u8>) {
     }
 }
 
+fn drain_mkv_audio(st: &mut VideoState) {
+    let Some(ref mut mst) = st.mkv_stream else { return };
+    if matches!(mst.audio_codec, MkvAudioCodec::Ac3 | MkvAudioCodec::Eac3) {
+        let Some(ref mut dec) = st.ac3_dec else { return };
+        for _ in 0..8 {
+            let Some(pkt) = mst.pop_audio_packet() else { break };
+            let pkt_len = pkt.len() as u64;
+            st.mkv_pcm_scratch.clear();
+            if let Some(_sr) = dec.decode_frame_stereo(&pkt, &mut st.mkv_pcm_scratch) {
+                st.mkv_aud_bytes = st.mkv_aud_bytes.saturating_add(pkt_len);
+                st.mkv_aud_pkts = st.mkv_aud_pkts.saturating_add(1);
+                if !st.mkv_pcm_scratch.is_empty() {
+                    ac97::push_live_pcm_48k_capped(&st.mkv_pcm_scratch, 1_152_000);
+                }
+            }
+            ac97::poll();
+        }
+    }
+}
+
+fn step_mkv_bg_prefetch(st: &mut VideoState, max_packets: usize) {
+    if !st.filename.starts_with("http://") {
+        return;
+    }
+    if st.mkv_bg_fetch.is_none() {
+        let req = st.mkv_stream.as_ref().and_then(|m| m.prefetch_request());
+        if let Some((off, len)) = req {
+            if let Some(f) = crate::http::IncrementalHttpRange::start(&st.filename, off, len) {
+                st.mkv_bg_fetch = Some((off, f));
+            }
+        }
+    }
+    if let Some((off, ref mut f)) = st.mkv_bg_fetch {
+        match f.step(max_packets) {
+            crate::http::FetchStep::Pending => {}
+            crate::http::FetchStep::Done(body) => {
+                if let Some(ref mut mst) = st.mkv_stream {
+                    mst.install_prefetch(off, body);
+                }
+                st.mkv_bg_fetch = None;
+            }
+            crate::http::FetchStep::Failed => {
+                st.mkv_bg_fetch = None;
+            }
+        }
+    }
+}
+
+/// If the active MKV window is almost exhausted and a background prefetch is already in flight,
+/// finish draining it cleanly instead of letting `ensure_window` open a competing TCP socket.
+fn finish_mkv_bg_if_near_end(st: &mut VideoState) {
+    let near_end = st
+        .mkv_stream
+        .as_ref()
+        .map(|m| m.win_remaining() < 512 * 1024)
+        .unwrap_or(false);
+    if near_end && st.mkv_bg_fetch.is_some() {
+        let start = interrupts::ticks();
+        while st.mkv_bg_fetch.is_some()
+            && interrupts::ticks().wrapping_sub(start) < interrupts::TIMER_HZ * 2
+        {
+            ac97::poll();
+            step_mkv_bg_prefetch(st, 512);
+        }
+    }
+}
+
+fn seek_mkv_to_secs(st: &mut VideoState, target_secs: u64) {
+    st.mkv_bg_fetch = None;
+    let Some(ref mut mst) = st.mkv_stream else { return };
+    let clamped = if mst.duration_secs > 0 {
+        target_secs.min(mst.duration_secs.saturating_sub(1))
+    } else {
+        target_secs
+    };
+    if !mst.seek_to_secs(clamped) {
+        return;
+    }
+    let has_ac3 = matches!(mst.audio_codec, MkvAudioCodec::Ac3 | MkvAudioCodec::Eac3);
+    if st.codec == VideoCodec::H265 {
+        let mut d = rusty_h265::Decoder::new();
+        d.skip_nonref_loop_filter = st.fast_hevc_lf;
+        st.h265_dec = Some(d);
+    } else if st.codec == VideoCodec::H264 {
+        st.h264_dec = Some(SendH264Decoder(rusty_h264::Decoder::new()));
+        st.h264_reorder.clear();
+    }
+    if let Some(ref mut adec) = st.ac3_dec {
+        adec.reset();
+    }
+    st.h264_primed = false;
+    st.last_decoded = None;
+    st.play_start_tick = interrupts::ticks();
+    st.play_start_frame = st.cur_frame;
+    if has_ac3 {
+        ac97::start_live_stream(&st.filename);
+    }
+    // Decode first frame at the new Cue position immediately
+    if st.codec == VideoCodec::H265 {
+        let _ = decode_next_h265_display_frame(st);
+    }
+    drain_mkv_audio(st);
+    st.dirty = true;
+}
+
 fn pop_next_h265_frame(st: &mut VideoState) -> Option<rusty_h265::Frame> {
     for _ in 0..16 {
         let next_res = st.h265_dec.as_mut()?.next_frame();
@@ -581,7 +783,25 @@ fn pop_next_h265_frame(st: &mut VideoState) -> Option<rusty_h265::Frame> {
                 return Some(frame);
             }
             Err(rusty_h265::Error::Again) => {
-                if st.h264_decode_idx < st.frames.len() {
+                if st.mkv_stream.is_some() {
+                    let pkt = st.mkv_stream.as_mut()?.next_video_packet();
+                    if let Some(pkt) = pkt {
+                        let prime = !st.h264_primed;
+                        avcc_sample_to_annex_b_into(
+                            &pkt,
+                            st.h264_nal_len_size,
+                            &st.h264_extradata,
+                            prime,
+                            &mut st.h264_au_buf,
+                        );
+                        st.h264_primed = true;
+                        let _ = st.h265_dec.as_mut()?.push_annexb(&st.h264_au_buf, None);
+                    } else {
+                        let dec = st.h265_dec.as_mut()?;
+                        dec.flush();
+                        return dec.next_frame().ok();
+                    }
+                } else if st.h264_decode_idx < st.frames.len() {
                     let (off, len) = st.frames[st.h264_decode_idx];
                     st.h264_decode_idx += 1;
                     let prime = !st.h264_primed;
@@ -1007,7 +1227,7 @@ fn step_hls_bg_fetch(st: &mut VideoState, max_reads: usize) {
     let now = interrupts::ticks();
     let low_buf = st.frames.len().saturating_sub(st.h264_decode_idx) < 120;
 
-    let mut cur = core::mem::replace(&mut hls.bg_fetch, HlsBgFetch::Idle);
+    let cur = core::mem::replace(&mut hls.bg_fetch, HlsBgFetch::Idle);
     match cur {
         HlsBgFetch::Idle => {
             if low_buf && now.saturating_sub(hls.last_poll_tick) >= (interrupts::TIMER_HZ / 4).max(1) {
@@ -1286,9 +1506,28 @@ fn start_internal(
         crate::vga_buffer::clear_color();
     }
 
-    // Fast zero-RAM Streaming path: HTTP/HTTPS Range stream OR large ArnsFS MP4 (> 32 MiB)!
+    // Auto-prefix `http://` for bare `host:port/path` URLs (e.g. `video 10.0.2.2:8000/1`)
+    let auto_http_owned;
+    let display_name = if fat_path.is_none()
+        && ntfs_path.is_none()
+        && !display_name.starts_with("http://")
+        && !display_name.starts_with("https://")
+        && display_name
+            .split('/')
+            .next()
+            .map(|host| host.contains(':') && host.chars().next().map(|c| c.is_ascii_alphanumeric()).unwrap_or(false))
+            .unwrap_or(false)
+    {
+        auto_http_owned = alloc::format!("http://{}", display_name);
+        auto_http_owned.as_str()
+    } else {
+        display_name
+    };
+
+    // Fast zero-RAM Streaming path: HTTP/HTTPS Range stream OR large ArnsFS MP4/MKV (> 32 MiB)!
     let is_http = display_name.starts_with("http://") || display_name.starts_with("https://");
     let mut hls_live_state: Option<HlsLiveState> = None;
+    let mut mkv_stream: Option<StreamingMkv> = None;
     let (raw, parsed, stream_src, stream_file_len) = if is_http && display_name.to_ascii_lowercase().contains(".m3u8") {
         if from_gui {
             draw_loading_overlay(
@@ -1338,25 +1577,22 @@ fn start_internal(
                 (Vec::new(), p, Some(StreamBackend::Http(display_name.to_string())), flen)
             }
             Err(e) => {
-                // Automatic Matroska (`.mkv`) HTTP Range fallback (e.g. HEVC/H.264 MKV streams!)
+                // Automatic Zero-RAM Streaming Matroska (`.mkv`) HTTP Range fallback (supports 60+ GB 4K Blu-ray remuxes!)
                 if e.contains("missing ftyp") {
                     if !from_gui {
-                        crate::println!("ArnsVideo: Detected Matroska (.mkv) stream — buffering Clusters over HTTP Range...");
+                        crate::println!("ArnsVideo: Detected Matroska (.mkv) stream — opening 0-RAM HTTP Range streamer...");
                     }
-                    match crate::codecs::mkv::try_open_http_mkv(display_name) {
-                        Ok((raw_mkv, p, total_len)) => {
-                            let buf_sz = crate::shell::fmt_size(raw_mkv.len() as u64);
+                    match try_open_http_streaming_mkv(display_name) {
+                        Ok((mst, p, total_len)) => {
                             let tot_sz = crate::shell::fmt_size(total_len as u64);
                             if !from_gui {
                                 crate::println!(
-                                    "ArnsVideo: MKV ready ({} / {} buffered, {} frames)!",
-                                    buf_sz,
-                                    tot_sz,
-                                    p.frames.len()
+                                    "ArnsVideo: Streaming MKV {} ({}x{}, 0 MiB full-file RAM)!",
+                                    tot_sz, p.width, p.height
                                 );
                             }
-                            let flen = raw_mkv.len();
-                            (raw_mkv, p, None, flen)
+                            mkv_stream = Some(mst);
+                            (Vec::new(), p, None, total_len)
                         }
                         Err(e2) => {
                             if !from_gui {
@@ -1374,7 +1610,14 @@ fn start_internal(
             }
         }
     } else if fat_path.is_none() && ntfs_path.is_none() {
-        if let Some((p, flen)) = try_open_streaming_mp4(display_name) {
+        if let Some((mst, p, flen)) = try_open_arnsfs_streaming_mkv(display_name) {
+            let sz_str = crate::shell::fmt_size(flen as u64);
+            if !from_gui {
+                crate::println!("ArnsVideo: Streaming MKV {} directly from disk (0 MiB full-file RAM)...", sz_str);
+            }
+            mkv_stream = Some(mst);
+            (Vec::new(), p, None, flen)
+        } else if let Some((p, flen)) = try_open_streaming_mp4(display_name) {
             let sz_str = crate::shell::fmt_size(flen as u64);
             if from_gui {
                 draw_loading_overlay(
@@ -1390,12 +1633,16 @@ fn start_internal(
         } else {
             let Some(r) = ramfs::read(display_name) else {
                 if !from_gui {
-                    let (_, free, _) = crate::allocator::stats();
-                    crate::println!(
-                        "ArnsVideo: Cannot load '{}' (not found or not enough free RAM — {} MiB free).",
-                        display_name,
-                        free / (1024 * 1024)
-                    );
+                    if ramfs::file_size(display_name).is_none() {
+                        crate::println!("ArnsVideo: File not found: '{}'", display_name);
+                    } else {
+                        let (_, free, _) = crate::allocator::stats();
+                        crate::println!(
+                            "ArnsVideo: Not enough free RAM to buffer '{}' ({} MiB free).",
+                            display_name,
+                            free / (1024 * 1024)
+                        );
+                    }
                 }
                 return;
             };
@@ -1423,30 +1670,45 @@ fn start_internal(
             (r, p, None, flen)
         }
     } else if let Some(np) = ntfs_path {
-        let r = match crate::ntfs::read_file(np) {
-            Ok(data) => data,
-            Err(e) => {
-                if !from_gui {
-                    crate::println!("ArnsVideo: Cannot load '{}' from NTFS ({}).", display_name, e);
-                }
-                return;
+        if let Some((mst, p, flen)) = try_open_ntfs_streaming_mkv(np) {
+            let sz_str = crate::shell::fmt_size(flen as u64);
+            if !from_gui {
+                crate::println!("ArnsVideo: Streaming MKV {} directly from NTFS (0 MiB full-file RAM)...", sz_str);
             }
-        };
-        let sz_str = crate::shell::fmt_size(r.len() as u64);
-        if !from_gui {
-            crate::println!("ArnsVideo: Buffered {} from NTFS — parsing container & indexing tracks...", sz_str);
+            mkv_stream = Some(mst);
+            (Vec::new(), p, None, flen)
+        } else if let Some((p, flen)) = try_open_streaming_mp4_ntfs(np) {
+            let sz_str = crate::shell::fmt_size(flen as u64);
+            if !from_gui {
+                crate::println!("ArnsVideo: Streaming MP4 {} directly from NTFS (0 MiB full-file RAM)...", sz_str);
+            }
+            (Vec::new(), p, Some(StreamBackend::Ntfs(np.to_string())), flen)
+        } else {
+            let r = match crate::ntfs::read_file(np) {
+                Ok(data) => data,
+                Err(e) => {
+                    if !from_gui {
+                        crate::println!("ArnsVideo: Cannot load '{}' from NTFS ({}).", display_name, e);
+                    }
+                    return;
+                }
+            };
+            let sz_str = crate::shell::fmt_size(r.len() as u64);
+            if !from_gui {
+                crate::println!("ArnsVideo: Buffered {} from NTFS — parsing container & indexing tracks...", sz_str);
+            }
+            let p = match parse_video(&r) {
+                Ok(p) => p,
+                Err(e) => {
+                    if !from_gui {
+                        crate::println!("ArnsVideo error: {}", e);
+                    }
+                    return;
+                }
+            };
+            let flen = r.len();
+            (r, p, None, flen)
         }
-        let p = match parse_video(&r) {
-            Ok(p) => p,
-            Err(e) => {
-                if !from_gui {
-                    crate::println!("ArnsVideo error: {}", e);
-                }
-                return;
-            }
-        };
-        let flen = r.len();
-        (r, p, None, flen)
     } else {
         let Some(r) = fat_path.and_then(|fp| fat32::read_file(fp).ok()) else {
             if !from_gui {
@@ -1491,12 +1753,29 @@ fn start_internal(
         Vec::new()
     };
 
+    let fast_hevc_lf = is_h265 && parsed.width >= 2560;
+    let h265_dec = if is_h265 {
+        let mut d = rusty_h265::Decoder::new();
+        d.skip_nonref_loop_filter = fast_hevc_lf;
+        Some(d)
+    } else {
+        None
+    };
+    let mkv_has_ac3 = mkv_stream
+        .as_ref()
+        .map(|m| matches!(m.audio_codec, MkvAudioCodec::Ac3 | MkvAudioCodec::Eac3))
+        .unwrap_or(false);
+    if mkv_has_ac3 {
+        ac97::start_live_stream(display_name);
+    }
+
     let mut st = VideoState {
         filename: display_name.to_string(),
         container: parsed.container,
         codec: parsed.codec,
         raw,
         stream_src,
+        mkv_stream,
         hls: hls_live_state,
         stream_file_len,
         stream_cache_off: 0,
@@ -1506,7 +1785,12 @@ fn start_internal(
         mpeg_push_idx: 0,
         mpeg_seq_hdr: seq_hdr,
         h264_dec: if is_h264 { Some(SendH264Decoder(rusty_h264::Decoder::new())) } else { None },
-        h265_dec: if is_h265 { Some(rusty_h265::Decoder::new()) } else { None },
+        h265_dec,
+        ac3_dec: if mkv_has_ac3 { Some(oxideav_ac3::Ac3StereoDecoder::new()) } else { None },
+        mkv_pcm_scratch: Vec::with_capacity(4096),
+        mkv_aud_bytes: 0,
+        mkv_aud_pkts: 0,
+        mkv_bg_fetch: None,
         h264_extradata: parsed.h264_extradata,
         h264_nal_len_size: parsed.h264_nal_len_size,
         h264_keyframes: parsed.h264_keyframes,
@@ -1533,6 +1817,8 @@ fn start_internal(
         looping: true,
         show_hud: true,
         show_info: false,
+        hdr_tonemap: true,
+        fast_hevc_lf,
         dirty: true,
         prev_mouse_left: false,
         frames_rendered: 0,
@@ -1659,6 +1945,21 @@ pub fn handle_key(key: DecodedKey) {
                 st.dirty = true;
             }
         }
+        DecodedKey::Unicode('t') | DecodedKey::Unicode('T') => {
+            if let Some(st) = STATE.lock().as_mut() {
+                st.hdr_tonemap = !st.hdr_tonemap;
+                st.dirty = true;
+            }
+        }
+        DecodedKey::Unicode('d') | DecodedKey::Unicode('D') => {
+            if let Some(st) = STATE.lock().as_mut() {
+                st.fast_hevc_lf = !st.fast_hevc_lf;
+                if let Some(ref mut dec) = st.h265_dec {
+                    dec.skip_nonref_loop_filter = st.fast_hevc_lf;
+                }
+                st.dirty = true;
+            }
+        }
         _ => {}
     }
 
@@ -1676,15 +1977,28 @@ pub fn handle_key(key: DecodedKey) {
         }
     } else if let Some(delta_secs) = seek_delta {
         if let Some(st) = STATE.lock().as_mut() {
-            let delta_frames = delta_secs * (st.fps_num as isize);
-            let max_f = st.frames.len().saturating_sub(1) as isize;
-            let next = (st.cur_frame as isize + delta_frames).clamp(0, max_f) as usize;
-            seek_to_frame(st, next);
+            if let Some(ref mst) = st.mkv_stream {
+                let cur_s = (mst.cur_time_ms / 1000) as isize;
+                let next_s = (cur_s + delta_secs).max(0) as u64;
+                seek_mkv_to_secs(st, next_s);
+            } else {
+                let delta_frames = delta_secs * ((st.fps_num / st.fps_den.max(1)).max(1) as isize);
+                let max_f = st.frames.len().saturating_sub(1) as isize;
+                let next = (st.cur_frame as isize + delta_frames).clamp(0, max_f) as usize;
+                seek_to_frame(st, next);
+            }
         }
     } else if let Some(pct) = seek_pct {
         if let Some(st) = STATE.lock().as_mut() {
-            let next = (st.frames.len() * pct) / 100;
-            seek_to_frame(st, next);
+            if let Some(ref mst) = st.mkv_stream {
+                let dur = mst.duration_secs;
+                if dur > 0 {
+                    seek_mkv_to_secs(st, (dur * pct as u64) / 100);
+                }
+            } else {
+                let next = (st.frames.len() * pct) / 100;
+                seek_to_frame(st, next);
+            }
         }
     }
 }
@@ -1702,7 +2016,20 @@ pub fn update() {
             return;
         };
 
-        if !st.paused && !st.frames.is_empty() {
+        if !st.paused && st.mkv_stream.is_some() {
+            let now = interrupts::ticks();
+            let elapsed_ticks = now.wrapping_sub(st.play_start_tick);
+            let target = st.play_start_frame
+                + ((elapsed_ticks * st.fps_num) / (interrupts::TIMER_HZ * st.fps_den)) as usize;
+            if target > st.cur_frame {
+                st.cur_frame = st.cur_frame.saturating_add(1);
+                // Re-anchor clock on >1 frame drift so playback never bursts at 2x speed after a stall
+                if target > st.cur_frame + 1 {
+                    st.play_start_frame = st.cur_frame;
+                    st.play_start_tick = now;
+                }
+            }
+        } else if !st.paused && !st.frames.is_empty() {
             let now = interrupts::ticks();
             let elapsed_ticks = now.wrapping_sub(st.play_start_tick);
             let target = st.play_start_frame
@@ -1760,12 +2087,26 @@ pub fn update() {
         let mleft = (mbtn & 1) != 0;
         let (fb_w, fb_h) = fb::dimensions();
         if mleft && !st.prev_mouse_left && st.show_hud && fb_w > 260 && fb_h > 44 {
-            let bar_x = 120usize;
-            let bar_w = fb_w.saturating_sub(240);
+            let tot_secs_click = if let Some(ref mst) = st.mkv_stream {
+                mst.duration_secs
+            } else {
+                let fps = (st.fps_num / st.fps_den.max(1)).max(1);
+                (st.frames.len() as u64) / fps
+            };
+            let bar_x = if tot_secs_click >= 3600 { 172usize } else { 120usize };
+            let bar_w = fb_w.saturating_sub(bar_x + 140);
             let by = fb_h - 38;
             if mx >= bar_x && mx < bar_x + bar_w && my >= by && my <= by + 20 {
-                let target = ((mx - bar_x) * st.frames.len()) / bar_w.max(1);
-                seek_to_frame(st, target);
+                if let Some(ref mst) = st.mkv_stream {
+                    let dur = mst.duration_secs;
+                    if dur > 0 {
+                        let target_s = ((mx - bar_x) as u64 * dur) / (bar_w.max(1) as u64);
+                        seek_mkv_to_secs(st, target_s);
+                    }
+                } else {
+                    let target = ((mx - bar_x) * st.frames.len()) / bar_w.max(1);
+                    seek_to_frame(st, target);
+                }
             }
         }
         st.prev_mouse_left = mleft;
@@ -1825,14 +2166,15 @@ pub fn update() {
                 }
             } else if st.codec == VideoCodec::H265 {
                 let prev = st.last_decoded.unwrap_or(0);
-                if st.cur_frame < prev || st.cur_frame.saturating_sub(prev) > 120 {
+                if st.mkv_stream.is_none() && (st.cur_frame < prev || st.cur_frame.saturating_sub(prev) > 120) {
                     seek_h265_to_frame(st, st.cur_frame);
                     decoded_ok = st.last_hevc.is_some();
                     decoded_in_step = 1;
                 } else {
-                    let steps = st.cur_frame.saturating_sub(prev).clamp(1, 2);
+                    let steps = if st.mkv_stream.is_some() { 1 } else { st.cur_frame.saturating_sub(prev).clamp(1, 2) };
                     let mut final_f = None;
                     for _ in 0..steps {
+                        finish_mkv_bg_if_near_end(st);
                         if let Some(f) = pop_next_h265_frame(st) {
                             final_f = Some(f);
                             decoded_in_step += 1;
@@ -1846,6 +2188,25 @@ pub fn update() {
                         st.last_h = f.height;
                         st.last_hevc = Some(f);
                         decoded_ok = true;
+                        drain_mkv_audio(st);
+                        step_mkv_bg_prefetch(st, 512);
+                    } else if st.mkv_stream.as_ref().map(|m| m.eof).unwrap_or(false) {
+                        if st.looping {
+                            st.mkv_bg_fetch = None;
+                            if let Some(ref mut mst) = st.mkv_stream {
+                                mst.seek_to_start();
+                            }
+                            let mut d = rusty_h265::Decoder::new();
+                            d.skip_nonref_loop_filter = st.fast_hevc_lf;
+                            st.h265_dec = Some(d);
+                            st.h264_primed = false;
+                            st.cur_frame = 0;
+                            st.play_start_frame = 0;
+                            st.play_start_tick = interrupts::ticks();
+                        } else {
+                            st.paused = true;
+                            st.dirty = true;
+                        }
                     }
                 }
             } else if let Some(&(off, len)) = st.frames.get(st.cur_frame) {
@@ -1879,9 +2240,13 @@ pub fn update() {
             should_render = true;
         }
 
-        // Between rendered frames (idle time!), advance truly non-blocking HLS background download (0 ms wait!)
-        if !should_render && !st.paused && st.hls.as_ref().map(|h| h.media_url.starts_with("https://")).unwrap_or(false) {
-            step_hls_bg_fetch(st, 12);
+        // Between rendered frames (idle time!), advance truly non-blocking background downloads (0 ms wait!)
+        if !should_render && !st.paused {
+            if st.mkv_stream.is_some() {
+                step_mkv_bg_prefetch(st, 512);
+            } else if st.hls.as_ref().map(|h| h.media_url.starts_with("https://")).unwrap_or(false) {
+                step_hls_bg_fetch(st, 12);
+            }
         }
     }
 
@@ -1891,7 +2256,11 @@ pub fn update() {
 }
 
 fn fmt_mmss(secs: u64) -> String {
-    format!("{:02}:{:02}", secs / 60, secs % 60)
+    if secs >= 3600 {
+        format!("{:02}:{:02}:{:02}", secs / 3600, (secs % 3600) / 60, secs % 60)
+    } else {
+        format!("{:02}:{:02}", secs / 60, secs % 60)
+    }
 }
 
 fn render() {
@@ -2059,6 +2428,12 @@ fn render() {
                         let y_stride = yp.stride;
                         let c_stride = up.stride;
                         let downscale = iw > draw_w && ih > draw_h;
+                        let is_hdr10 = st.hdr_tonemap
+                            && p.bit_depth_luma >= 10
+                            && (p.transfer_characteristics == 16 || p.matrix_coeffs == 9);
+                        let luts = if is_hdr10 { Some(hdr_luts()) } else { None };
+                        let y_to10 = p.bit_depth_luma.saturating_sub(10);
+                        let c_to10 = p.bit_depth_chroma.saturating_sub(10);
                         crate::smp::parallel_for(draw_h, |y0, y1| {
                             let base_ptr = buf_ptr as *mut u32;
                             for dy in y0..y1 {
@@ -2069,40 +2444,125 @@ fn render() {
                                 let c_row = ((cy0 + sy) / sh) * c_stride;
                                 let row_dst = (oy + dy) * stride + ox;
                                 let dst = unsafe { core::slice::from_raw_parts_mut(base_ptr.add(row_dst), draw_w) };
-                                for dx in 0..draw_w {
-                                    let sx = x_lut[dx];
-                                    let y_raw = if downscale {
-                                        let sx1 = (sx + 1).min(iw - 1);
-                                        ((y_data[y_row + sx] >> y_shift) as i32
-                                            + (y_data[y_row + sx1] >> y_shift) as i32
-                                            + (y_data[y_row1 + sx] >> y_shift) as i32
-                                            + (y_data[y_row1 + sx1] >> y_shift) as i32
-                                            + 2) >> 2
-                                    } else {
-                                        (y_data[y_row + sx] >> y_shift) as i32
-                                    };
-                                    let yv = y_raw - 16;
-                                    let (cb, cr) = if mono {
-                                        (0i32, 0i32)
-                                    } else {
-                                        let co = c_row + (cx0 + sx) / sw;
-                                        (
-                                            ((u_data[co] >> c_shift) as i32) - 128,
-                                            ((v_data[co] >> c_shift) as i32) - 128,
-                                        )
-                                    };
-                                    let c298 = 298 * yv + 128;
-                                    let r = ((c298 + 409 * cr) >> 8).clamp(0, 255) as u32;
-                                    let g = ((c298 - 100 * cb - 208 * cr) >> 8).clamp(0, 255) as u32;
-                                    let b = ((c298 + 516 * cb) >> 8).clamp(0, 255) as u32;
-                                    dst[dx] = if is_rgb_order {
-                                        r | (g << 8) | (b << 16)
-                                    } else {
-                                        b | (g << 8) | (r << 16)
-                                    };
+                                if let Some(hlut) = luts {
+                                    for dx in 0..draw_w {
+                                        let sx = x_lut[dx];
+                                        let y10 = if downscale {
+                                            let sx1 = (sx + 1).min(iw - 1);
+                                            ((y_data[y_row + sx] >> y_to10) as i32
+                                                + (y_data[y_row + sx1] >> y_to10) as i32
+                                                + (y_data[y_row1 + sx] >> y_to10) as i32
+                                                + (y_data[y_row1 + sx1] >> y_to10) as i32
+                                                + 2) >> 2
+                                        } else {
+                                            (y_data[y_row + sx] >> y_to10) as i32
+                                        };
+                                        let (cb10, cr10) = if mono {
+                                            (512i32, 512i32)
+                                        } else {
+                                            let co = c_row + (cx0 + sx) / sw;
+                                            (
+                                                (u_data[co] >> c_to10) as i32,
+                                                (v_data[co] >> c_to10) as i32,
+                                            )
+                                        };
+                                        let (r, g, b) = tonemap_hdr10_bt2020_pixel(y10, cb10, cr10, hlut);
+                                        dst[dx] = if is_rgb_order {
+                                            r | (g << 8) | (b << 16)
+                                        } else {
+                                            b | (g << 8) | (r << 16)
+                                        };
+                                    }
+                                } else {
+                                    for dx in 0..draw_w {
+                                        let sx = x_lut[dx];
+                                        let y_raw = if downscale {
+                                            let sx1 = (sx + 1).min(iw - 1);
+                                            ((y_data[y_row + sx] >> y_shift) as i32
+                                                + (y_data[y_row + sx1] >> y_shift) as i32
+                                                + (y_data[y_row1 + sx] >> y_shift) as i32
+                                                + (y_data[y_row1 + sx1] >> y_shift) as i32
+                                                + 2) >> 2
+                                        } else {
+                                            (y_data[y_row + sx] >> y_shift) as i32
+                                        };
+                                        let yv = y_raw - 16;
+                                        let (cb, cr) = if mono {
+                                            (0i32, 0i32)
+                                        } else {
+                                            let co = c_row + (cx0 + sx) / sw;
+                                            (
+                                                ((u_data[co] >> c_shift) as i32) - 128,
+                                                ((v_data[co] >> c_shift) as i32) - 128,
+                                            )
+                                        };
+                                        let c298 = 298 * yv + 128;
+                                        let r = ((c298 + 409 * cr) >> 8).clamp(0, 255) as u32;
+                                        let g = ((c298 - 100 * cb - 208 * cr) >> 8).clamp(0, 255) as u32;
+                                        let b = ((c298 + 516 * cb) >> 8).clamp(0, 255) as u32;
+                                        dst[dx] = if is_rgb_order {
+                                            r | (g << 8) | (b << 16)
+                                        } else {
+                                            b | (g << 8) | (r << 16)
+                                        };
+                                    }
                                 }
                             }
                         });
+                    }
+                } else {
+                    let is_hdr10 = st.hdr_tonemap
+                        && p.bit_depth_luma >= 10
+                        && (p.transfer_characteristics == 16 || p.matrix_coeffs == 9);
+                    let luts = if is_hdr10 { Some(hdr_luts()) } else { None };
+                    let y_to10 = p.bit_depth_luma.saturating_sub(10);
+                    let c_to10 = p.bit_depth_chroma.saturating_sub(10);
+                    let y_data = &yp.data;
+                    let u_data = &up.data;
+                    let v_data = &vp.data;
+                    let y_stride = yp.stride;
+                    let c_stride = up.stride;
+                    for dy in 0..draw_h {
+                        let sy = ((dy * ih) / draw_h).min(ih - 1);
+                        let y_row = (cy0 + sy) * y_stride + cx0;
+                        let c_row = ((cy0 + sy) / sh) * c_stride;
+                        let py = oy + dy;
+                        if let Some(hlut) = luts {
+                            for dx in 0..draw_w {
+                                let sx = x_lut[dx];
+                                let y10 = (y_data[y_row + sx] >> y_to10) as i32;
+                                let (cb10, cr10) = if mono {
+                                    (512i32, 512i32)
+                                } else {
+                                    let co = c_row + (cx0 + sx) / sw;
+                                    (
+                                        (u_data[co] >> c_to10) as i32,
+                                        (v_data[co] >> c_to10) as i32,
+                                    )
+                                };
+                                let (r, g, b) = tonemap_hdr10_bt2020_pixel(y10, cb10, cr10, hlut);
+                                f.put_pixel(ox + dx, py, r as u8, g as u8, b as u8);
+                            }
+                        } else {
+                            for dx in 0..draw_w {
+                                let sx = x_lut[dx];
+                                let yv = ((y_data[y_row + sx] >> y_shift) as i32) - 16;
+                                let (cb, cr) = if mono {
+                                    (0i32, 0i32)
+                                } else {
+                                    let co = c_row + (cx0 + sx) / sw;
+                                    (
+                                        ((u_data[co] >> c_shift) as i32) - 128,
+                                        ((v_data[co] >> c_shift) as i32) - 128,
+                                    )
+                                };
+                                let c298 = 298 * yv + 128;
+                                let r = ((c298 + 409 * cr) >> 8).clamp(0, 255) as u8;
+                                let g = ((c298 - 100 * cb - 208 * cr) >> 8).clamp(0, 255) as u8;
+                                let b = ((c298 + 516 * cb) >> 8).clamp(0, 255) as u8;
+                                f.put_pixel(ox + dx, py, r, g, b);
+                            }
+                        }
                     }
                 }
             }
@@ -2174,6 +2634,12 @@ fn render() {
                 }
             } else if st.hls.as_ref().map(|h| h.audio_started).unwrap_or(false) {
                 String::from("HLS AAC 48kHz")
+            } else if let Some(ref mst) = st.mkv_stream {
+                if mst.audio_codec != MkvAudioCodec::None {
+                    format!("{} {}Hz {}ch", mst.audio_codec.name(), mst.audio_sample_rate, mst.audio_channels)
+                } else {
+                    String::from("No Audio")
+                }
             } else {
                 String::from("No Audio")
             };
@@ -2185,21 +2651,52 @@ fn render() {
             };
             let status = if st.paused { "PAUSED" } else { "PLAYING" };
             let loop_s = if st.looping { "LOOP" } else { "ONCE" };
-            let right_hdr = format!("Vol:{}% [{}|{}]", ac97::volume(), status, loop_s);
-            let short_name = if st.filename.len() > 36 {
-                format!("{}...", &st.filename[..33])
+            let hdr_tag = if let Some(ref hf) = st.last_hevc {
+                if hf.picture.bit_depth_luma >= 10
+                    && (hf.picture.transfer_characteristics == 16 || hf.picture.matrix_coeffs == 9)
+                {
+                    if st.hdr_tonemap { " HDR10->SDR" } else { " HDR10-RAW" }
+                } else {
+                    ""
+                }
             } else {
-                st.filename.clone()
+                ""
             };
+            let right_hdr = format!("Vol:{}% [{}|{}]{}", ac97::volume(), status, loop_s, hdr_tag);
+            let display_title = st
+                .mkv_stream
+                .as_ref()
+                .filter(|m| !m.title.is_empty())
+                .map(|m| m.title.as_str())
+                .unwrap_or(st.filename.as_str());
+            let short_name = if display_title.len() > 36 {
+                format!("{}...", &display_title[..33])
+            } else {
+                String::from(display_title)
+            };
+            let disp_fps = (st.fps_num + st.fps_den / 2) / st.fps_den.max(1);
             let left_hdr_full = format!(
                 "ArnsVideo | {} | {} {}x{} @ {}fps | {}",
-                short_name, codec_lbl, st.width, st.height, st.fps_num, aud_lbl
+                short_name, codec_lbl, st.width, st.height, disp_fps, aud_lbl
             );
             crate::ui::draw_top_bar(f, top_h, &left_hdr_full, Some(&right_hdr), theme);
 
             let by = fb_h - bot_h;
-            let cur_secs = (st.cur_frame as u64) / st.fps_num.max(1);
-            let tot_secs = (st.frames.len() as u64) / st.fps_num.max(1);
+            let (cur_secs, tot_secs, bar_cur, bar_tot) = if let Some(ref mst) = st.mkv_stream {
+                let cur_s = mst.cur_time_ms / 1000;
+                let tot_s = mst.duration_secs;
+                let est_cur = ((mst.cur_time_ms.saturating_mul(st.fps_num)) / (1000 * st.fps_den.max(1))) as usize;
+                let est_tot = ((tot_s.saturating_mul(st.fps_num)) / st.fps_den.max(1)).max(1) as usize;
+                (cur_s, tot_s, est_cur.min(est_tot.saturating_sub(1)), est_tot)
+            } else {
+                let fps = (st.fps_num / st.fps_den.max(1)).max(1);
+                (
+                    (st.cur_frame as u64) / fps,
+                    (st.frames.len() as u64) / fps,
+                    st.cur_frame,
+                    st.frames.len(),
+                )
+            };
             crate::ui::video::draw_transport_bar(
                 f,
                 by,
@@ -2207,9 +2704,9 @@ fn render() {
                 &crate::ui::VideoTransportState {
                     cur_secs,
                     total_secs: tot_secs,
-                    cur_frame: st.cur_frame,
-                    total_frames: st.frames.len(),
-                    hints: "Space:Play/Pause  <-/->:+/-5s  PgUp/Dn:+/-30s  0-9:Jump%  I:Info  H/F:HUD  L:Loop  Up/Dn:Vol  Esc:Quit",
+                    cur_frame: bar_cur,
+                    total_frames: bar_tot,
+                    hints: "Space:Play/Pause  <-/->:+/-5s  T:HDR10->SDR  D:4KFastLF  I:Info  H/F:HUD  L:Loop  Esc:Quit",
                 },
                 theme,
             );
@@ -2217,7 +2714,21 @@ fn render() {
 
         // Extensive toggleable Video & File Info Card (I)
         if st.show_info {
-            let total_secs = ((st.frames.len() as u64) / st.fps_num.max(1)).max(1);
+            let fps_int = (st.fps_num / st.fps_den.max(1)).max(1);
+            let fps_x100 = (st.fps_num * 100 + st.fps_den / 2) / st.fps_den.max(1);
+            let fps_str = if st.fps_den > 1 && (fps_x100 % 100) != 0 {
+                format!("{}.{:02}", fps_x100 / 100, fps_x100 % 100)
+            } else {
+                format!("{}", fps_x100 / 100)
+            };
+            let (cur_secs_info, total_secs, tot_frames_info) = if let Some(ref mst) = st.mkv_stream {
+                let dur = mst.duration_secs.max(1);
+                let est_frames = ((dur * st.fps_num) / st.fps_den.max(1)) as usize;
+                (mst.cur_time_ms / 1000, dur, est_frames)
+            } else {
+                let dur = ((st.frames.len() as u64) / fps_int).max(1);
+                ((st.cur_frame as u64) / fps_int, dur, st.frames.len())
+            };
             let file_kib = st.stream_file_len / 1024;
             let file_mib = file_kib / 1024;
             let total_kbps = ((st.stream_file_len as u64) * 8) / (total_secs * 1000).max(1);
@@ -2231,6 +2742,16 @@ fn render() {
                 )
             } else if st.hls.as_ref().map(|h| h.audio_started).unwrap_or(false) {
                 (String::from("HLS AAC 48kHz 2ch (live)"), 0usize, 0u64)
+            } else if let Some(ref mst) = st.mkv_stream {
+                if mst.audio_codec != MkvAudioCodec::None {
+                    (
+                        format!("{} {}Hz {}ch (live)", mst.audio_codec.name(), mst.audio_sample_rate, mst.audio_channels),
+                        0usize,
+                        0u64,
+                    )
+                } else {
+                    (String::from("None"), 0usize, 0u64)
+                }
             } else {
                 (String::from("None"), 0usize, 0u64)
             };
@@ -2246,17 +2767,38 @@ fn render() {
                 VideoCodec::Mjpeg => "MJPEG (zune-jpeg)",
                 VideoCodec::Mpeg1 => "MPEG-1 (plmpeg YUV420)",
                 VideoCodec::H264 => "H.264/AVC (rusty_h264 YUV420)",
-                VideoCodec::H265 => "H.265/HEVC (rusty_h265 SIMD)",
+                VideoCodec::H265 => "H.265/HEVC (rusty_h265 SIMD+SMP)",
+            };
+            let aud_track_line = if let Some(ref a) = st.audio {
+                format!("Aud Track : {} KiB ({} chunks)", a.total_bytes / 1024, a.chunks.len())
+            } else if st.mkv_stream.is_some() {
+                format!("Aud Track : {} KiB ({} pkts decoded)", st.mkv_aud_bytes / 1024, st.mkv_aud_pkts)
+            } else {
+                String::from("Aud Track : 0 KiB (0 chunks)")
+            };
+            let pos_frame = if let Some(ref mst) = st.mkv_stream {
+                ((mst.cur_time_ms.saturating_mul(st.fps_num)) / (1000 * st.fps_den.max(1))) as usize + 1
+            } else {
+                st.cur_frame + 1
+            };
+            let file_display = if let Some(ref mst) = st.mkv_stream {
+                if !mst.title.is_empty() {
+                    format!("{} ({})", mst.title, st.filename)
+                } else {
+                    st.filename.clone()
+                }
+            } else {
+                st.filename.clone()
             };
             let lines = [
-                format!("File      : {}", st.filename),
+                format!("File      : {}", file_display),
                 format!("Container : {} ({} MiB / {} KiB)", st.container, file_mib, file_kib),
                 format!("Video     : {}", codec_s),
-                format!("Res / FPS : {}x{} @ {}fps (live: {}fps)", st.width, st.height, st.fps_num, st.live_fps),
+                format!("Res / FPS : {}x{} @ {}fps (live: {}fps)", st.width, st.height, fps_str, st.live_fps),
                 format!("Bitrate   : {} kbps total ({}k vid / {}k aud)", total_kbps, vid_kbps, aud_kbps),
                 format!("Audio     : {}", aud_desc),
-                format!("Aud Track : {} KiB ({} chunks)", aud_bytes / 1024, st.audio.as_ref().map(|a| a.chunks.len()).unwrap_or(0)),
-                format!("Position  : frame {}/{} ({}/{})", st.cur_frame + 1, st.frames.len(), fmt_mmss((st.cur_frame as u64) / st.fps_num.max(1)), fmt_mmss(total_secs)),
+                aud_track_line,
+                format!("Position  : frame {}/{} ({}/{})", pos_frame, tot_frames_info, fmt_mmss(cur_secs_info), fmt_mmss(total_secs)),
                 format!("Decode    : {}.{:01} ms/frame avg", avg_dec_us / 1000, (avg_dec_us % 1000) / 100),
                 format!("Counters  : {} rendered | {} dropped", st.frames_rendered, st.frames_dropped),
             ];

@@ -81,6 +81,10 @@ pub struct Picture {
     /// Crop rectangle in luma samples: left, top, width, height.
     pub crop: (usize, usize, usize, usize),
     pub poc: i32,
+    /// VUI color metadata (ITU-T H.273): primaries (9=BT.2020), transfer (16=PQ HDR10, 18=HLG), matrix (9=BT.2020).
+    pub colour_primaries: u8,
+    pub transfer_characteristics: u8,
+    pub matrix_coeffs: u8,
     /// Motion field compressed to 16×16 (§8.5.3.2.9 collocated motion), row-major.
     pub motion16: Vec<Motion>,
     /// Width of `motion16` in 16×16 units (0 = no motion field).
@@ -136,6 +140,9 @@ impl Picture {
             chroma_format_idc,
             crop: (0, 0, width, height),
             poc: 0,
+            colour_primaries: 2,
+            transfer_characteristics: 2,
+            matrix_coeffs: 2,
             motion16: Vec::new(),
             motion16_w: 0,
         }

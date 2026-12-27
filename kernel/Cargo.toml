@@ -1,8 +1,11 @@
 [package]
 name = "arns_os"
-version = "1.6.0"
+version = "1.7.0"
 edition = "2024"
 license = "Apache-2.0"
+
+[features]
+selftest = []
 
 [dependencies]
 bootloader_api = "0.11"
@@ -30,7 +33,9 @@ rusty_flac = { version = "0.5", default-features = false, features = ["libm"] }
 rusty_h264 = { version = "0.16", default-features = false, features = ["libm", "asm"] }
 rusty_h265 = { path = "../crates/rusty_h265", default-features = false, features = ["simd"] }
 rusty_aac = { path = "../crates/rusty_aac", default-features = false }
+oxideav_ac3 = { path = "../crates/oxideav_ac3" }
 arns_ai = { path = "../crates/arns_ai" }
+arns_cc = { path = "../crates/arns_cc" }
 arns_codecs = { path = "../crates/arns_codecs" }
 arns_css = { path = "../crates/arns_css" }
 arns_gb = { path = "../crates/arns_gb" }
@@ -38,6 +43,7 @@ arns_js = { path = "../crates/arns_js" }
 arns_media = { path = "../crates/arns_media" }
 arns_net = { path = "../crates/arns_net" }
 arns_render = { path = "../crates/arns_render" }
+arns_tts = { path = "../crates/arns_tts" }
 arns_ui = { path = "../crates/arns_ui" }
 miniz_oxide = { version = "0.8", default-features = false, features = ["with-alloc"] }
 aes = { version = "0.8", default-features = false }
@@ -67,6 +73,9 @@ opt-level = 3
 opt-level = 3
 
 [profile.dev.package.rusty_aac]
+opt-level = 3
+
+[profile.dev.package.oxideav_ac3]
 opt-level = 3
 
 [profile.release]

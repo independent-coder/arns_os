@@ -472,6 +472,13 @@ pub fn handle_key(key: DecodedKey) {
             st.rendered_hd = false;
             st.dirty = true;
         }
+        DecodedKey::Unicode('r') | DecodedKey::Unicode('R') => {
+            st.yaw = 0.65;
+            st.pitch = 0.32;
+            st.dist = 2.65;
+            st.rendered_hd = false;
+            st.dirty = true;
+        }
         DecodedKey::Unicode('h') | DecodedKey::Unicode('H') => {
             st.show_hud = !st.show_hud;
             st.dirty = true;
@@ -656,7 +663,7 @@ fn render(full_res: bool) {
             f.draw_str_8x8(10, 8, clip, 224, 232, 250, 1);
 
             let bot = format!(
-                "Drag/WASD:Orbit  Scroll/+/-:Zoom  [/]:Power  1-4:Palette  Space:{}  U:UltraHD({})  H:HUD  F12:PNG  Esc:Quit",
+                "Drag/WASD:Orbit  Scroll/+/-:Zoom  [/]:Power  1-4:Palette  Space:{}  U:UltraHD({})  R:Reset  H:HUD  F12:PNG  Esc:Quit",
                 if paused { "PAUSED" } else { "SPIN" },
                 if ultra_hd { "ON" } else { "OFF" }
             );

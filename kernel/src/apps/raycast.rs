@@ -784,8 +784,8 @@ fn render(s: &RayState, f: &mut Framebuffer, fb_w: usize, fb_h: usize) {
         let by = view_y + 44;
         f.fill_rect(bx, by, bw, bh, 14, 24, 40);
         f.draw_rect_outline(bx, by, bw, bh, 74, 244, 160);
-        f.draw_str_8x8(bx + 70, by + 18, "SECTEUR NETTOYE!", 74, 244, 160, 2);
-        let sc = format!("Score: {}  |  R: Recommencer", s.score);
+        f.draw_str_8x8(bx + 50, by + 18, "SECTOR CLEARED!", 74, 244, 160, 2);
+        let sc = format!("Score: {}  |  R: Restart", s.score);
         f.draw_str_8x8(bx + 54, by + 56, &sc, 235, 245, 255, 1);
     }
 
@@ -793,7 +793,7 @@ fn render(s: &RayState, f: &mut Framebuffer, fb_w: usize, fb_h: usize) {
     f.fill_rect(0, 0, fb_w, hud_top, 14, 20, 34);
     f.fill_rect(0, hud_top - 2, fb_w, 2, 56, 189, 248);
     let top_txt = format!(
-        "ARNSRAY 3D HD 2.0  |  SCORE: {:05}  |  GEMMES: {}/6  |  DRONES: {}/4",
+        "ARNSRAY 3D HD 2.0  |  SCORE: {:05}  |  GEMS: {}/6  |  DRONES: {}/4",
         s.score,
         6 - s.gems_left,
         4 - s.drones_left
@@ -806,7 +806,7 @@ fn render(s: &RayState, f: &mut Framebuffer, fb_w: usize, fb_h: usize) {
     f.draw_str_8x8(
         12,
         bot_y + 8,
-        "WASD: Bouger/Strafe | Souris/Q-E: Tourner | Shift: Sprint | Clic/SPACE: Tirer | M: Carte | R: Reset | ESC: Quitter",
+        "WASD: Move/Strafe | Mouse/Q-E: Turn | Shift: Sprint | Click/SPACE: Shoot | M: Map | R: Reset | ESC: Quit",
         145,
         175,
         205,

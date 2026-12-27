@@ -1,0 +1,11 @@
+[package]
+name = "oxideav_ac3"
+version = "0.0.13"
+edition = "2024"
+license = "MIT"
+description = "Pure-Rust #![no_std] AC-3 / E-AC-3 (Dolby Digital) audio decoder (ported from OxideAV/oxideav-ac3)"
+publish = false
+
+[dependencies]
+libm = "0.2"
+spin = "0.9"

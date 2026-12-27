@@ -244,13 +244,17 @@ impl Framebuffer {
             return;
         }
         unsafe {
-            for py in y..y1 {
-                let off = (py * self.stride + x) * self.bpp;
-                core::ptr::copy_nonoverlapping(
-                    (self.back.as_ptr() as *const u8).add(off),
-                    self.vram.add(off),
-                    row_bytes,
-                );
+            let src_base = self.back.as_ptr() as *const u8;
+            if row_bytes >= 64 {
+                for py in y..y1 {
+                    let off = (py * self.stride + x) * self.bpp;
+                    Self::copy_to_vram_fast(src_base.add(off), self.vram.add(off), row_bytes);
+                }
+            } else {
+                for py in y..y1 {
+                    let off = (py * self.stride + x) * self.bpp;
+                    core::ptr::copy_nonoverlapping(src_base.add(off), self.vram.add(off), row_bytes);
+                }
             }
         }
     }
@@ -361,17 +365,39 @@ impl Framebuffer {
         self.fill_rect(x + w - 1, y, 1, h, r, g, b);
     }
 
-    pub fn draw_char_8x8(
+    pub fn draw_unicode_8x8(
         &mut self,
         x: usize,
         y: usize,
-        ch: u8,
+        ch: char,
         r: u8,
         g: u8,
         b: u8,
         scale: usize,
     ) {
-        let glyph = crate::font::get_glyph(ch as char);
+        let glyph = crate::font::get_glyph(ch);
+        if scale == 1 && self.is_u32_fb() {
+            if x >= self.width || y >= self.height {
+                return;
+            }
+            let px = self.pack_rgb(r, g, b);
+            let max_gy = 8.min(self.height - y);
+            let max_gx = 8.min(self.width - x);
+            let stride = self.stride;
+            for gy in 0..max_gy {
+                let bits = glyph[gy];
+                if bits == 0 {
+                    continue;
+                }
+                let row_base = (y + gy) * stride + x;
+                for gx in 0..max_gx {
+                    if (bits & (1 << gx)) != 0 {
+                        self.back[row_base + gx] = px;
+                    }
+                }
+            }
+            return;
+        }
         for gy in 0..8usize {
             let bits = glyph[gy];
             if bits == 0 {
@@ -385,6 +411,19 @@ impl Framebuffer {
         }
     }
 
+    pub fn draw_char_8x8(
+        &mut self,
+        x: usize,
+        y: usize,
+        ch: u8,
+        r: u8,
+        g: u8,
+        b: u8,
+        scale: usize,
+    ) {
+        self.draw_unicode_8x8(x, y, ch as char, r, g, b, scale);
+    }
+
     pub fn draw_str_8x8(
         &mut self,
         mut x: usize,
@@ -396,8 +435,8 @@ impl Framebuffer {
         scale: usize,
     ) {
         let step = 8 * scale;
-        for &byte in s.as_bytes() {
-            self.draw_char_8x8(x, y, byte, r, g, b, scale);
+        for ch in s.chars() {
+            self.draw_unicode_8x8(x, y, ch, r, g, b, scale);
             x += step;
         }
     }
@@ -569,11 +608,27 @@ pub fn tick_and_draw_fps(f: &mut Framebuffer) {
     }
     if show_fps() {
         let fps = HD_FPS_CURRENT.load(Ordering::Relaxed);
-        let label = format!("FPS:{:>2}", fps);
-        let bw = label.len() * 8 + 8;
+        let mut buf = [b' '; 16];
+        buf[0..4].copy_from_slice(b"FPS:");
+        let mut n = fps;
+        let len = if n >= 100 {
+            buf[4] = b'0' + ((n / 100) % 10) as u8;
+            buf[5] = b'0' + ((n / 10) % 10) as u8;
+            buf[6] = b'0' + (n % 10) as u8;
+            7
+        } else {
+            if n >= 10 {
+                buf[4] = b'0' + (n / 10) as u8;
+                n %= 10;
+            }
+            buf[5] = b'0' + n as u8;
+            6
+        };
+        let label = unsafe { core::str::from_utf8_unchecked(&buf[..len]) };
+        let bw = len * 8 + 8;
         let bx = f.width.saturating_sub(bw + 4);
         f.fill_rect(bx, 4, bw, 16, 12, 16, 26);
-        f.draw_str_8x8(bx + 4, 8, &label, 120, 255, 140, 1);
+        f.draw_str_8x8(bx + 4, 8, label, 120, 255, 140, 1);
     }
 }
 

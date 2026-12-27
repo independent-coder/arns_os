@@ -117,7 +117,7 @@ pub struct PicState {
     /// Any coding unit in the picture opted out of the loop filters
     /// (`cu_transquant_bypass_flag`, or PCM with `pcm_loop_filter_disabled`).
     /// Set as it is parsed, so the filters need not scan the map to learn it.
-    pub any_bypass: bool,
+    pub any_bypass: core::sync::atomic::AtomicBool,
     /// Per 4×4: deblocking boundary strength (§8.7.2.4) of the block's left
     /// edge (`bs_v`) and top edge (`bs_h`); 0 = no edge or not filtered.
     ///
@@ -261,7 +261,7 @@ impl PicState {
         // it (a lost slice), and every coding unit writes its whole area --
         // including `nz = 0`, which used to need its own per-picture clear.
         self.cell.fill(Cell::default());
-        self.any_bypass = false;
+        self.any_bypass.store(false, core::sync::atomic::Ordering::Relaxed);
         self.bs_v.fill(0);
         self.bs_h.fill(0);
         self.motion.fill(Motion::default());
@@ -296,7 +296,7 @@ impl PicState {
             ctb_done: vec![false; nctb],
             tile_id,
             cell: vec![Cell::default(); n4],
-            any_bypass: false,
+            any_bypass: core::sync::atomic::AtomicBool::new(false),
             bs_v: vec![0; n4],
             bs_h: vec![0; n4],
             motion: vec![Motion::default(); n4],

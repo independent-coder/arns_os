@@ -55,6 +55,7 @@ struct TreeRow {
     file_count: usize,
     is_dir: bool,
     ext: String,
+    #[allow(dead_code)]
     mtime: u64,
 }
 

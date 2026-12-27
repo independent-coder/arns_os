@@ -36,6 +36,7 @@ pub mod seigneurie;
 pub mod sheet;
 pub mod snake;
 pub mod sortviz;
+pub mod speak;
 pub mod video;
 pub mod viewer;
 pub mod wm;

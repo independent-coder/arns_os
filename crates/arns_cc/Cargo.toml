@@ -1,0 +1,8 @@
+[package]
+name = "arns_cc"
+version = "1.7.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "100% Pure-Rust #![no_std] Self-Hosting ArnsScript -> x86_64 ELF64 Native Compiler for ArnsOS Ring 3"
+
+[dependencies]

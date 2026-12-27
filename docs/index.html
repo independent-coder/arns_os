@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>ArnsOS v1.6.0 Documentation — Pure-Rust x86_64 Bare-Metal OS</title>
-  <meta name="description" content="Complete technical documentation and command reference for ArnsOS v1.6.0, a freestanding 100% pure Rust (#![no_std], 0% C) 64-bit x86_64 bare-metal operating system." />
+  <title>ArnsOS v1.7.0 Documentation — Pure-Rust x86_64 Bare-Metal OS</title>
+  <meta name="description" content="Complete technical documentation and command reference for ArnsOS v1.7.0, a freestanding 100% pure Rust (#![no_std], 0% C) 64-bit x86_64 bare-metal operating system." />
   <link rel="stylesheet" href="style.css" />
 </head>
 <body>
@@ -15,7 +15,7 @@
       <a class="brand-link" href="#overview">
         <span class="brand-mark">A</span>
         <span>ArnsOS Docs</span>
-        <span class="ver-pill">v1.6.0</span>
+        <span class="ver-pill">v1.7.0</span>
       </a>
     </div>
     <div class="topbar-right">
@@ -60,7 +60,7 @@
         <!-- OVERVIEW -->
         <div id="overview" class="doc-header">
           <div class="doc-eyebrow">Technical Reference Manual</div>
-          <h1>ArnsOS v1.6.0</h1>
+          <h1>ArnsOS v1.7.0</h1>
           <p class="doc-lead">
             A freestanding 64-bit (<code>x86_64</code>) operating system written 100% in pure Rust (<code>#![no_std]</code>, 0% C),
             booting natively on QEMU (BIOS &amp; UEFI) and real bare-metal hardware in a ~12 MiB image.
@@ -83,7 +83,7 @@
         <div class="spec-grid">
           <div class="spec-card">
             <h4>Kernel &amp; SMP</h4>
-            <p>Higher-Half <code>0xFFFFFFFF80000000</code>, ACPI MADT + LAPIC work-stealing SMP (12+ cores), SSE2/AVX2/FMA3/AVX-512F, Ring 3 ELF64 + 13 syscalls.</p>
+            <p>Higher-Half <code>0xFFFFFFFF80000000</code>, ACPI MADT + LAPIC work-stealing SMP (12+ cores), SSE2/AVX2/FMA3/AVX-512F, Ring 3 ELF64 + 23 syscalls (ABI v2), self-hosting <code>compile</code>/<code>asm</code>.</p>
           </div>
           <div class="spec-card">
             <h4>Local AI, 3D &amp; Media</h4>
@@ -103,7 +103,7 @@
         <section id="screenshots">
           <h2>Native Screenshots</h2>
           <p>
-            All screenshots below were captured natively inside ArnsOS (<code>v1.3.0</code>–<code>v1.6.0</code>, December 2026) using the built-in pure-Rust screenshot engine (<code>F12</code> / <code>screenshot</code>). Visuals and UI are subject to change as development progresses. Click any image to inspect full-screen.
+            All screenshots below were captured natively inside ArnsOS (<code>v1.3.0</code>–<code>v1.7.0</code>, December 2026) using the built-in pure-Rust screenshot engine (<code>F12</code> / <code>screenshot</code>). Visuals and UI are subject to change as development progresses. Click any image to inspect full-screen.
           </p>
           <div class="gallery">
             <figure class="shot">
@@ -272,7 +272,7 @@ cargo run --release -- --uefi --xhci-hid</code></pre>
                 <tr data-cat="sys"><td><code>reboot</code></td><td><span class="cat-badge cat-sys">System</span></td><td><code>reboot</code></td><td>Flush filesystems and perform a hardware CPU/ACPI system reset.</td></tr>
 
                 <!-- SHELL & MATH -->
-                <tr data-cat="shell"><td><code>help</code></td><td><span class="cat-badge">Shell</span></td><td><code>help [sys|net|audio|files|shell|gfx|games]</code></td><td>Display categorized command reference tables.</td></tr>
+                <tr data-cat="shell"><td><code>help</code></td><td><span class="cat-badge">Shell</span></td><td><code>help [sys|net|audio|files|shell|gfx|games|ai]</code></td><td>Display categorized command reference tables.</td></tr>
                 <tr data-cat="shell"><td><code>clear</code></td><td><span class="cat-badge">Shell</span></td><td><code>clear</code></td><td>Clear the HD text console buffer.</td></tr>
                 <tr data-cat="shell"><td><code>echo</code></td><td><span class="cat-badge">Shell</span></td><td><code>echo &lt;text...&gt;</code></td><td>Print text with <code>$VAR</code> environment variable expansion.</td></tr>
                 <tr data-cat="shell"><td><code>table</code></td><td><span class="cat-badge">Shell</span></td><td><code>table &lt;H1|H2&gt; &lt;r1c1|r1c2&gt; ...</code></td><td>Render a formatted Unicode box-drawing ASCII table.</td></tr>
@@ -313,7 +313,9 @@ cargo run --release -- --uefi --xhci-hid</code></pre>
                 <tr data-cat="files"><td><code>sheet</code></td><td><span class="cat-badge cat-files">Files</span></td><td><code>sheet [file]</code> / <code>excel</code></td><td>Interactive HD spreadsheet application with formulas.</td></tr>
                 <tr data-cat="files"><td><code>run</code></td><td><span class="cat-badge cat-files">Files</span></td><td><code>run &lt;file.as&gt; [args]</code> / <code>run -e "&lt;code&gt;"</code></td><td>Execute an ArnsScript 3.0 script file or inline one-liner.</td></tr>
                 <tr data-cat="files"><td><code>arns</code></td><td><span class="cat-badge cat-files">Files</span></td><td><code>arns</code> / <code>script</code></td><td>Launch the interactive ArnsScript 3.0 REPL (<code>as&gt;</code>).</td></tr>
-                <tr data-cat="files"><td><code>exec</code></td><td><span class="cat-badge cat-files">Files</span></td><td><code>exec &lt;file.elf&gt;</code> / <code>./&lt;file.elf&gt;</code></td><td>Load and execute an isolated Ring 3 ELF64 userspace binary.</td></tr>
+                <tr data-cat="files"><td><code>compile</code></td><td><span class="cat-badge cat-files">Files</span></td><td><code>compile &lt;source.as&gt; [out.elf]</code></td><td>Self-hosting ArnsScript → native <code>x86_64</code> ELF64 AOT compiler (<code>crates/arns_cc</code>).</td></tr>
+                <tr data-cat="files"><td><code>asm</code></td><td><span class="cat-badge cat-files">Files</span></td><td><code>asm &lt;source.asm&gt; [out.elf]</code></td><td>Self-hosting <code>x86_64</code> assembler → standalone Ring 3 ELF64 binary (<code>crates/arns_cc</code>).</td></tr>
+                <tr data-cat="files"><td><code>exec</code></td><td><span class="cat-badge cat-files">Files</span></td><td><code>exec &lt;file.elf&gt; [args...]</code> / <code>./&lt;file.elf&gt;</code></td><td>Load and execute an isolated Ring 3 ELF64 userspace binary (e.g. <code>doom.elf</code>, <code>plasma.elf</code>).</td></tr>
 
                 <!-- NETWORKING -->
                 <tr data-cat="net"><td><code>net</code></td><td><span class="cat-badge cat-net">Network</span></td><td><code>net</code> / <code>ifconfig</code></td><td>Show active NIC (e1000 / RTL8125 / RTL8168), MAC, IPv4, gateway, and DNS.</td></tr>
@@ -331,6 +333,7 @@ cargo run --release -- --uefi --xhci-hid</code></pre>
                 <!-- AI -->
                 <tr data-cat="ai"><td><code>ai</code></td><td><span class="cat-badge cat-ai">AI</span></td><td><code>ai &lt;model.gguf&gt; ["prompt"]</code> / <code>llm</code></td><td>Local bare-metal GGUF v2/v3 LLM chat &amp; single-shot inference (AVX-512F / AVX2+FMA3 / SSE2 + SMP).</td></tr>
                 <tr data-cat="ai"><td><code>ai info</code></td><td><span class="cat-badge cat-ai">AI</span></td><td><code>ai info &lt;model.gguf&gt;</code></td><td>Inspect GGUF architecture, layer/head dimensions, quantization, RoPE style, and detected chat template.</td></tr>
+                <tr data-cat="ai"><td><code>speak</code></td><td><span class="cat-badge cat-ai">AI</span></td><td><code>speak [text]</code></td><td>ArnsSpeak — offline bilingual FR/EN Klatt-80 formant speech &amp; singing synthesizer (<code>crates/arns_tts</code>).</td></tr>
 
                 <!-- MEDIA & GFX -->
                 <tr data-cat="gfx"><td><code>view</code></td><td><span class="cat-badge cat-gfx">Media &amp; GFX</span></td><td><code>view [-no_limit] [file|dir|url]</code></td><td>ArnsView 3.0 — HD photo viewer, 4-col gallery grid, live color/filter studio, RGB histogram, EXIF, slideshow.</td></tr>
@@ -341,7 +344,7 @@ cargo run --release -- --uefi --xhci-hid</code></pre>
                 <tr data-cat="gfx"><td><code>galaxy</code></td><td><span class="cat-badge cat-gfx">Graphics</span></td><td><code>galaxy [1..4]</code> / <code>space</code> / <code>nebula</code></td><td>ArnsGalaxy 3D — 4-core SMP pure-math volumetric barred spiral galaxy, Quasar polar jets &amp; ACES tone-mapped deep space raymarcher.</td></tr>
                 <tr data-cat="gfx"><td><code>dither</code></td><td><span class="cat-badge cat-gfx">Media &amp; GFX</span></td><td><code>dither [file]</code> / <code>ditherboy</code></td><td>ArnsDither 2.0 — interactive cumulative glitch/dither effect stack with live OSD &amp; PNG export.</td></tr>
                 <tr data-cat="gfx"><td><code>bytebeat</code></td><td><span class="cat-badge cat-audio">Audio</span></td><td><code>bytebeat</code> / <code>bb</code></td><td>ArnsByteBeat 2.0 — live ByteBeat expression synth VM, clipboard support, draggable panels &amp; 4 audio-reactive visualizers.</td></tr>
-                <tr data-cat="games"><td><code>gb</code></td><td><span class="cat-badge cat-games">Games</span></td><td><code>gb [rom.gb]</code> / <code>gameboy</code></td><td>ArnsGB — pure-Rust Game Boy (DMG) emulator with PPU, 4-channel APU audio &amp; save states.</td></tr>
+                <tr data-cat="games"><td><code>gb</code></td><td><span class="cat-badge cat-games">Games</span></td><td><code>gb [rom.gb|rom.gbc]</code> / <code>gameboy</code></td><td>ArnsGB Studio — pure-Rust Game Boy &amp; Game Boy Color (DMG/CGB) emulator with 15-bit palettes, 4-channel APU audio &amp; save states.</td></tr>
                 <tr data-cat="net"><td><code>miner</code></td><td><span class="cat-badge cat-net">Network</span></td><td><code>miner [pool]</code> / <code>btc</code></td><td>ArnsMiner — multi-core SMP SHA-256d midstate Bitcoin miner with live Stratum v1 pool support.</td></tr>
                 <tr data-cat="sys"><td><code>hasher</code></td><td><span class="cat-badge cat-sys">System</span></td><td><code>hasher [file]</code> / <code>checksum</code></td><td>ArnsHasher — 8-algorithm file/text hash comparator (CRC32, Adler32, FNV1a, MD5, SHA-1/256/512, BLAKE2s).</td></tr>
                 <tr data-cat="sys"><td><code>js</code></td><td><span class="cat-badge cat-sys">System</span></td><td><code>js &lt;code|file.js&gt;</code></td><td>ArnsJS — pure-Rust ES2023+ JavaScript engine (<code>quickrs-core</code>) for CLI &amp; ArnsWeb inline scripts.</td></tr>
@@ -575,6 +578,16 @@ end</code></pre>
                 <tr><td><code>10</code></td><td><code>SYS_FILE_READ</code></td><td><code>path_ptr, path_len, dst, max</code></td><td>Read a file from ArnsFS into user memory</td></tr>
                 <tr><td><code>11</code></td><td><code>SYS_GETPID</code></td><td>—</td><td>Return current Ring 3 process ID</td></tr>
                 <tr><td><code>12</code></td><td><code>SYS_UPTIME_MS</code></td><td>—</td><td>Return system uptime in milliseconds</td></tr>
+                <tr><td><code>13</code></td><td><code>SYS_MMAP</code></td><td><code>rdi = num_pages</code></td><td>Map RW user pages into dynamic Ring 3 heap (up to 1.73 GiB)</td></tr>
+                <tr><td><code>14</code></td><td><code>SYS_FB_BLIT</code></td><td><code>ptr, w, h, dst_xy, scale</code></td><td>Fast RGB32 framebuffer blit with auto-centering &amp; integer scaling</td></tr>
+                <tr><td><code>15</code></td><td><code>SYS_AUDIO_START</code></td><td><code>title_ptr, title_len</code></td><td>Initialize 48 kHz 16-bit stereo AC'97 live audio stream</td></tr>
+                <tr><td><code>16</code></td><td><code>SYS_AUDIO_PUSH</code></td><td><code>pcm_ptr, sample_count</code></td><td>Push interleaved 48 kHz stereo PCM samples to audio ring</td></tr>
+                <tr><td><code>17</code></td><td><code>SYS_MOUSE_STATE</code></td><td><code>out_i64x3_ptr</code></td><td>Read HD mouse coordinates <code>(x, y)</code> and button mask</td></tr>
+                <tr><td><code>18</code></td><td><code>SYS_OPEN</code></td><td><code>path_ptr, path_len</code></td><td>Open a file across ArnsFS, <code>/fat/</code>, or <code>/ntfs/</code></td></tr>
+                <tr><td><code>19</code></td><td><code>SYS_READ_AT</code></td><td><code>fd, offset, dst, len</code></td><td>Stream up to 4 MiB per call from an open file descriptor</td></tr>
+                <tr><td><code>20</code></td><td><code>SYS_FILE_SIZE</code></td><td><code>fd</code></td><td>Query total byte size of an open file descriptor</td></tr>
+                <tr><td><code>21</code></td><td><code>SYS_CLOSE</code></td><td><code>fd</code></td><td>Close an open file descriptor</td></tr>
+                <tr><td><code>22</code></td><td><code>SYS_GET_ARGS</code></td><td><code>dst_ptr, dst_len</code></td><td>Copy CLI arguments passed to <code>exec &lt;file.elf&gt; [args...]</code></td></tr>
               </tbody>
             </table>
           </div>
@@ -616,7 +629,7 @@ end</code></pre>
           <section id="credits">
             <h2>Credits &amp; Third-Party Licenses</h2>
             <p>
-              <strong>ArnsOS</strong> and its first-party workspace crates (<code>arns_ai</code>, <code>arns_codecs</code>, <code>arns_css</code>, <code>arns_gb</code>, <code>arns_js</code>, <code>arns_media</code>, <code>arns_net</code>, <code>arns_render</code>, <code>arns_std</code>, <code>arns_ui</code>) are licensed under the <a href="https://github.com/independent-coder/arns_os/blob/master/LICENSE" target="_blank" rel="noopener">Apache-2.0 License</a>. ArnsOS is built in 100% pure Rust (<code>#![no_std]</code>, 0% C) thanks to these open-source crates:
+              <strong>ArnsOS</strong> and its first-party workspace crates (<code>arns_ai</code>, <code>arns_cc</code>, <code>arns_codecs</code>, <code>arns_css</code>, <code>arns_doom</code>, <code>arns_gb</code>, <code>arns_js</code>, <code>arns_media</code>, <code>arns_net</code>, <code>arns_render</code>, <code>arns_sdk</code>, <code>arns_std</code>, <code>arns_tts</code>, <code>arns_ui</code>) are licensed under the <a href="https://github.com/independent-coder/arns_os/blob/master/LICENSE" target="_blank" rel="noopener">Apache-2.0 License</a>. ArnsOS is built in 100% pure Rust (<code>#![no_std]</code>, 0% C) thanks to these open-source crates:
             </p>
             <div class="table-wrap">
               <table>
@@ -624,6 +637,7 @@ end</code></pre>
                 <tbody>
                   <tr><td><code>rusty_h265</code> &amp; <code>rusty_h265-accel</code> (v1.0.0)</td><td>Apache-2.0</td><td>Vendored <code>#![no_std]</code> H.265/HEVC decoder with bare-metal SSE4.1/AVX2 SIMD.</td></tr>
                   <tr><td><code>rusty_aac</code> (v2.3.0)</td><td>Apache-2.0</td><td>Vendored <code>#![no_std]</code> AAC-LC / HE-AAC audio decoder (MP4, M4A &amp; live HLS).</td></tr>
+                  <tr><td><code>oxideav_ac3</code> (v0.0.13)</td><td>MIT</td><td>Vendored <code>#![no_std]</code> AC-3 / E-AC-3 (Dolby Digital / Dolby Digital Plus) stereo audio decoder for MKV streams.</td></tr>
                   <tr><td><code>rusty_h264</code> &amp; <code>rusty_h264-accel</code> (v0.16)</td><td>BSD-2-Clause</td><td>H.264/AVC video decoder with vendored <code>#![no_std]</code> SIMD acceleration.</td></tr>
                   <tr><td><code>quickrs-core</code> (<a href="https://github.com/eugenehp/quickjs-rs" target="_blank" rel="noopener">quickjs-rs</a>)</td><td>MIT</td><td>Pure-Rust <code>#![no_std]</code> ES2023+ JavaScript engine powering <code>ArnsJS</code> &amp; <code>ArnsWeb</code>.</td></tr>
                   <tr><td><code>taffy</code> (v0.7) &amp; <code>simplecss</code> (v0.2)</td><td>MIT</td><td>W3C CSS Flexbox/Grid layout engine &amp; stylesheet parser in <code>arns_css</code>.</td></tr>
@@ -639,8 +653,8 @@ end</code></pre>
           </section>
 
           <footer>
-            <strong>ArnsOS v1.6.0</strong> — Licensed under <a href="https://github.com/independent-coder/arns_os/blob/master/LICENSE" target="_blank" rel="noopener">Apache-2.0</a>.
-            Built in 100% pure Rust (<code>#![no_std]</code>) with vendored ports of <code>rusty_h265</code> &amp; <code>rusty_h265-accel</code> (Apache-2.0), <code>rusty_aac</code> (Apache-2.0), <code>rusty_h264-accel</code> (BSD-2-Clause), plus <code>quickrs-core</code> (MIT), <code>taffy</code> (MIT), <code>simplecss</code> (MIT), <code>x25519-dalek</code> (BSD-3-Clause), and RustCrypto (MIT/Apache-2.0).
+            <strong>ArnsOS v1.7.0</strong> — Licensed under <a href="https://github.com/independent-coder/arns_os/blob/master/LICENSE" target="_blank" rel="noopener">Apache-2.0</a>.
+            Built in 100% pure Rust (<code>#![no_std]</code>) with vendored ports of <code>rusty_h265</code> &amp; <code>rusty_h265-accel</code> (Apache-2.0), <code>rusty_aac</code> (Apache-2.0), <code>oxideav_ac3</code> (MIT), <code>rusty_h264-accel</code> (BSD-2-Clause), plus <code>quickrs-core</code> (MIT), <code>taffy</code> (MIT), <code>simplecss</code> (MIT), <code>x25519-dalek</code> (BSD-3-Clause), and RustCrypto (MIT/Apache-2.0).
           </footer>
         </section>
       </article>

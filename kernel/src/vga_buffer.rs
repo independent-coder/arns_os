@@ -680,6 +680,7 @@ pub fn hide_cursor() {
     });
 }
 
+#[allow(dead_code)]
 pub fn set_cursor(row: usize, col: usize) {
     let (cols, rows) = grid_dims();
     interrupts::without_interrupts(|| {
@@ -701,6 +702,7 @@ pub fn current_col() -> usize {
     interrupts::without_interrupts(|| WRITER.lock().col)
 }
 
+#[allow(dead_code)]
 pub fn redraw_input(start_col: usize, text: &[u8], cursor: usize, prev_len: usize) {
     redraw_input_selected(start_col, text, cursor, prev_len, None);
 }

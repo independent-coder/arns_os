@@ -493,21 +493,41 @@ impl<S: IoRead + IoWrite> Tls13Stream<S> {
             if inner_ct != CT_HANDSHAKE {
                 continue;
             }
+            const MAX_HS_BUF: usize = 256 * 1024;
+            if hs_buf.len().saturating_add(plain.len()) > MAX_HS_BUF {
+                return Err("TLS handshake buffer limit exceeded");
+            }
             hs_buf.extend_from_slice(&plain);
 
             // Parse complete handshake messages from `hs_buf`
             while hs_buf.len() >= 4 {
                 let mtype = hs_buf[0];
                 let mlen = ((hs_buf[1] as usize) << 16) | ((hs_buf[2] as usize) << 8) | (hs_buf[3] as usize);
+                if 4 + mlen > MAX_HS_BUF {
+                    return Err("TLS handshake message too large");
+                }
                 if hs_buf.len() < 4 + mlen {
                     break;
                 }
                 let msg: Vec<u8> = hs_buf.drain(..4 + mlen).collect();
-                transcript.extend_from_slice(&msg);
                 if mtype == HS_FINISHED {
+                    let mut s_fin_key = vec![0u8; suite.hash_len()];
+                    hkdf_expand_label(suite, &s_hs_secret, b"finished", &[], &mut s_fin_key);
+                    let th_sfin = transcript_hash(suite, &transcript);
+                    let expected = hmac_sign(suite, &s_fin_key, &th_sfin);
+                    let got = &msg[4..];
+                    let mut diff = (expected.len() != got.len()) as u8;
+                    for (&a, &b) in expected.iter().zip(got.iter()) {
+                        diff |= a ^ b;
+                    }
+                    if diff != 0 {
+                        return Err("TLS Server Finished MAC mismatch");
+                    }
+                    transcript.extend_from_slice(&msg);
                     got_server_finished = true;
                     break;
                 }
+                transcript.extend_from_slice(&msg);
             }
         }
 

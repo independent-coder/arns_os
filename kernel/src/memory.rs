@@ -17,6 +17,7 @@ struct SimpleFrameAllocator {
     regions: Vec<(u64, u64)>,
     region_idx: usize,
     next_addr: u64,
+    free_frames: Vec<PhysFrame<Size4KiB>>,
 }
 
 /// Select the largest usable physical RAM region for the dynamic kernel heap,
@@ -92,10 +93,14 @@ impl SimpleFrameAllocator {
             regions,
             region_idx: 0,
             next_addr: 0,
+            free_frames: Vec::new(),
         }
     }
 
     fn alloc_frame_4k(&mut self) -> Option<PhysFrame<Size4KiB>> {
+        if let Some(frame) = self.free_frames.pop() {
+            return Some(frame);
+        }
         while self.region_idx < self.regions.len() {
             let (start, end) = self.regions[self.region_idx];
             if self.next_addr < start {
@@ -328,8 +333,9 @@ pub fn map_user_page(virt_addr: u64, writable: bool, executable: bool) -> Option
     let page = Page::<Size4KiB>::containing_address(VirtAddr::new(v));
     unsafe {
         // Unmap if an earlier user process left this virtual page mapped
-        if let Ok((_, flusher)) = st.mapper.unmap(page) {
+        if let Ok((old_frame, flusher)) = st.mapper.unmap(page) {
             flusher.flush();
+            st.frame_alloc.free_frames.push(old_frame);
         }
         st.mapper
             .map_to(page, frame, flags, &mut st.frame_alloc)
@@ -363,8 +369,9 @@ pub fn unmap_user_page(virt_addr: u64) {
     };
     let v = virt_addr & !0xFFF;
     let page = Page::<Size4KiB>::containing_address(VirtAddr::new(v));
-    if let Ok((_, flusher)) = st.mapper.unmap(page) {
+    if let Ok((old_frame, flusher)) = st.mapper.unmap(page) {
         flusher.flush();
+        st.frame_alloc.free_frames.push(old_frame);
     }
 }
 

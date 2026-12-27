@@ -1,4 +1,8 @@
-//! Game Boy 64 KiB Memory Bus, Timers (DIV/TIMA/TMA/TAC), Joypad Matrix & OAM DMA.
+//! Game Boy / Game Boy Color (DMG/CGB) Memory Bus, 32 KiB Banked WRAM,
+//! Timers (DIV/TIMA/TMA/TAC), Joypad Matrix, OAM DMA, GDMA/HDMA & Double-Speed Switch.
+
+use alloc::vec;
+use alloc::vec::Vec;
 
 use crate::apu::Apu;
 use crate::cart::Cartridge;
@@ -20,7 +24,10 @@ pub struct Bus {
     pub cart: Cartridge,
     pub ppu: Ppu,
     pub apu: Apu,
-    pub wram: [u8; 0x2000],
+    pub cgb_mode: bool,
+    /// 32 KiB WRAM (8 banks of 4 KiB on CGB; banks 0..=1 used on DMG).
+    pub wram: Vec<u8>,
+    pub wram_bank: u8, // SVBK (0xFF70): 1..=7
     pub hram: [u8; 0x7F],
     pub ie: u8,
     pub iflag: u8,
@@ -36,13 +43,28 @@ pub struct Bus {
     // Serial stub
     sb: u8,
     sc: u8,
+    // CGB Double-Speed (KEY1, 0xFF4D)
+    pub double_speed: bool,
+    speed_prepare: bool,
+    // CGB VRAM DMA (HDMA1..HDMA5, 0xFF51..=0xFF55)
+    hdma_src: u16,
+    hdma_dst: u16,
+    hdma_blocks: u8, // remaining 16-byte blocks (1..=128)
+    hdma_active: bool,
+    // CGB IR & undocumented R/W registers
+    rp: u8,
+    undoc_ff72: u8,
+    undoc_ff73: u8,
+    undoc_ff74: u8,
+    undoc_ff75: u8,
 }
 
 #[derive(Clone)]
 pub struct BusState {
     pub cart: crate::cart::CartState,
     pub ppu: Ppu,
-    pub wram: [u8; 0x2000],
+    pub wram: Vec<u8>,
+    pub wram_bank: u8,
     pub hram: [u8; 0x7F],
     pub ie: u8,
     pub iflag: u8,
@@ -53,6 +75,17 @@ pub struct BusState {
     pub tac: u8,
     pub sb: u8,
     pub sc: u8,
+    pub double_speed: bool,
+    pub speed_prepare: bool,
+    pub hdma_src: u16,
+    pub hdma_dst: u16,
+    pub hdma_blocks: u8,
+    pub hdma_active: bool,
+    pub rp: u8,
+    pub undoc_ff72: u8,
+    pub undoc_ff73: u8,
+    pub undoc_ff74: u8,
+    pub undoc_ff75: u8,
 }
 
 impl Bus {
@@ -60,7 +93,8 @@ impl Bus {
         BusState {
             cart: self.cart.snapshot(),
             ppu: self.ppu.clone(),
-            wram: self.wram,
+            wram: self.wram.clone(),
+            wram_bank: self.wram_bank,
             hram: self.hram,
             ie: self.ie,
             iflag: self.iflag,
@@ -71,13 +105,27 @@ impl Bus {
             tac: self.tac,
             sb: self.sb,
             sc: self.sc,
+            double_speed: self.double_speed,
+            speed_prepare: self.speed_prepare,
+            hdma_src: self.hdma_src,
+            hdma_dst: self.hdma_dst,
+            hdma_blocks: self.hdma_blocks,
+            hdma_active: self.hdma_active,
+            rp: self.rp,
+            undoc_ff72: self.undoc_ff72,
+            undoc_ff73: self.undoc_ff73,
+            undoc_ff74: self.undoc_ff74,
+            undoc_ff75: self.undoc_ff75,
         }
     }
 
     pub fn restore(&mut self, s: &BusState) {
         self.cart.restore(&s.cart);
         self.ppu = s.ppu.clone();
-        self.wram = s.wram;
+        if self.wram.len() == s.wram.len() {
+            self.wram.copy_from_slice(&s.wram);
+        }
+        self.wram_bank = s.wram_bank;
         self.hram = s.hram;
         self.ie = s.ie;
         self.iflag = s.iflag;
@@ -88,14 +136,28 @@ impl Bus {
         self.tac = s.tac;
         self.sb = s.sb;
         self.sc = s.sc;
+        self.double_speed = s.double_speed;
+        self.speed_prepare = s.speed_prepare;
+        self.hdma_src = s.hdma_src;
+        self.hdma_dst = s.hdma_dst;
+        self.hdma_blocks = s.hdma_blocks;
+        self.hdma_active = s.hdma_active;
+        self.rp = s.rp;
+        self.undoc_ff72 = s.undoc_ff72;
+        self.undoc_ff73 = s.undoc_ff73;
+        self.undoc_ff74 = s.undoc_ff74;
+        self.undoc_ff75 = s.undoc_ff75;
     }
 
     pub fn new(cart: Cartridge) -> Self {
+        let cgb_mode = cart.cgb_mode;
         Self {
             cart,
-            ppu: Ppu::new(),
+            ppu: Ppu::new(cgb_mode),
             apu: Apu::new(),
-            wram: [0; 0x2000],
+            cgb_mode,
+            wram: vec![0u8; 0x8000],
+            wram_bank: 1,
             hram: [0; 0x7F],
             ie: 0,
             iflag: 0xE1,
@@ -108,6 +170,26 @@ impl Bus {
             tac: 0,
             sb: 0,
             sc: 0,
+            double_speed: false,
+            speed_prepare: false,
+            hdma_src: 0,
+            hdma_dst: 0x8000,
+            hdma_blocks: 0,
+            hdma_active: false,
+            rp: 0x02,
+            undoc_ff72: 0,
+            undoc_ff73: 0,
+            undoc_ff74: 0,
+            undoc_ff75: 0,
+        }
+    }
+
+    /// Execute CGB double-speed switch when `STOP` is executed with KEY1 bit 0 set.
+    pub fn perform_speed_switch(&mut self) {
+        if self.cgb_mode && self.speed_prepare {
+            self.double_speed = !self.double_speed;
+            self.speed_prepare = false;
+            self.div_counter = 0;
         }
     }
 
@@ -145,13 +227,43 @@ impl Bus {
         0xC0 | (self.joyp_sel & 0x30) | lo
     }
 
+    #[inline]
+    fn active_wram_bank(&self) -> usize {
+        if self.cgb_mode {
+            let b = (self.wram_bank & 0x07) as usize;
+            if b == 0 { 1 } else { b }
+        } else {
+            1
+        }
+    }
+
+    #[inline]
+    fn copy_hdma_block(&mut self) {
+        let src = self.hdma_src & 0xFFF0;
+        let dst = 0x8000 | (self.hdma_dst & 0x1FF0);
+        for i in 0..16u16 {
+            let b = self.read8(src.wrapping_add(i));
+            self.ppu.write_vram(dst.wrapping_add(i), b);
+        }
+        self.hdma_src = src.wrapping_add(16);
+        self.hdma_dst = 0x8000 | (dst.wrapping_add(16) & 0x1FFF);
+    }
+
     pub fn read8(&self, addr: u16) -> u8 {
         match addr {
             0x0000..=0x7FFF => self.cart.read_rom(addr),
-            0x8000..=0x9FFF => self.ppu.vram[(addr - 0x8000) as usize],
+            0x8000..=0x9FFF => self.ppu.read_vram(addr),
             0xA000..=0xBFFF => self.cart.read_ram(addr),
-            0xC000..=0xDFFF => self.wram[(addr - 0xC000) as usize],
-            0xE000..=0xFDFF => self.wram[(addr - 0xE000) as usize],
+            0xC000..=0xCFFF => self.wram[(addr - 0xC000) as usize],
+            0xD000..=0xDFFF => {
+                let bank = self.active_wram_bank();
+                self.wram[bank * 0x1000 + (addr - 0xD000) as usize]
+            }
+            0xE000..=0xEFFF => self.wram[(addr - 0xE000) as usize],
+            0xF000..=0xFDFF => {
+                let bank = self.active_wram_bank();
+                self.wram[bank * 0x1000 + (addr - 0xF000) as usize]
+            }
             0xFE00..=0xFE9F => self.ppu.oam[(addr - 0xFE00) as usize],
             0xFEA0..=0xFEFF => 0xFF,
             0xFF00 => self.read_joyp(),
@@ -175,6 +287,30 @@ impl Bus {
             0xFF49 => self.ppu.obp1,
             0xFF4A => self.ppu.wy,
             0xFF4B => self.ppu.wx,
+            // CGB registers
+            0xFF4D if self.cgb_mode => {
+                0x7E | (if self.double_speed { 0x80 } else { 0 }) | (if self.speed_prepare { 0x01 } else { 0 })
+            }
+            0xFF4F if self.cgb_mode => (self.ppu.vram_bank & 1) | 0xFE,
+            0xFF55 if self.cgb_mode => {
+                if self.hdma_active {
+                    self.hdma_blocks.saturating_sub(1) & 0x7F
+                } else {
+                    0xFF
+                }
+            }
+            0xFF56 if self.cgb_mode => (self.rp & 0xC1) | 0x3E,
+            0xFF68 if self.cgb_mode => self.ppu.bcps | 0x40,
+            0xFF69 if self.cgb_mode => self.ppu.read_bcpd(),
+            0xFF6A if self.cgb_mode => self.ppu.ocps | 0x40,
+            0xFF6B if self.cgb_mode => self.ppu.read_ocpd(),
+            0xFF6C if self.cgb_mode => (self.ppu.opri & 1) | 0xFE,
+            0xFF70 if self.cgb_mode => (self.wram_bank & 0x07) | 0xF8,
+            0xFF72 if self.cgb_mode => self.undoc_ff72,
+            0xFF73 if self.cgb_mode => self.undoc_ff73,
+            0xFF74 if self.cgb_mode => self.undoc_ff74,
+            0xFF75 if self.cgb_mode => (self.undoc_ff75 & 0x70) | 0x8F,
+            0xFF76 | 0xFF77 if self.cgb_mode => 0x00,
             0xFF80..=0xFFFE => self.hram[(addr - 0xFF80) as usize],
             0xFFFF => self.ie,
             _ => 0xFF,
@@ -184,10 +320,18 @@ impl Bus {
     pub fn write8(&mut self, addr: u16, val: u8) {
         match addr {
             0x0000..=0x7FFF => self.cart.write_rom(addr, val),
-            0x8000..=0x9FFF => self.ppu.vram[(addr - 0x8000) as usize] = val,
+            0x8000..=0x9FFF => self.ppu.write_vram(addr, val),
             0xA000..=0xBFFF => self.cart.write_ram(addr, val),
-            0xC000..=0xDFFF => self.wram[(addr - 0xC000) as usize] = val,
-            0xE000..=0xFDFF => self.wram[(addr - 0xE000) as usize] = val,
+            0xC000..=0xCFFF => self.wram[(addr - 0xC000) as usize] = val,
+            0xD000..=0xDFFF => {
+                let bank = self.active_wram_bank();
+                self.wram[bank * 0x1000 + (addr - 0xD000) as usize] = val;
+            }
+            0xE000..=0xEFFF => self.wram[(addr - 0xE000) as usize] = val,
+            0xF000..=0xFDFF => {
+                let bank = self.active_wram_bank();
+                self.wram[bank * 0x1000 + (addr - 0xF000) as usize] = val;
+            }
             0xFE00..=0xFE9F => self.ppu.oam[(addr - 0xFE00) as usize] = val,
             0xFEA0..=0xFEFF => {}
             0xFF00 => self.joyp_sel = val & 0x30,
@@ -226,6 +370,61 @@ impl Bus {
             0xFF49 => self.ppu.obp1 = val,
             0xFF4A => self.ppu.wy = val,
             0xFF4B => self.ppu.wx = val,
+            // CGB registers
+            0xFF4D if self.cgb_mode => {
+                self.speed_prepare = (val & 0x01) != 0;
+            }
+            0xFF4F if self.cgb_mode => {
+                self.ppu.vram_bank = val & 0x01;
+            }
+            0xFF51 if self.cgb_mode => {
+                self.hdma_src = (self.hdma_src & 0x00F0) | ((val as u16) << 8);
+            }
+            0xFF52 if self.cgb_mode => {
+                self.hdma_src = (self.hdma_src & 0xFF00) | ((val as u16) & 0x00F0);
+            }
+            0xFF53 if self.cgb_mode => {
+                self.hdma_dst = 0x8000 | (self.hdma_dst & 0x00F0) | (((val as u16) & 0x1F) << 8);
+            }
+            0xFF54 if self.cgb_mode => {
+                self.hdma_dst = 0x8000 | (self.hdma_dst & 0x1F00) | ((val as u16) & 0x00F0);
+            }
+            0xFF55 if self.cgb_mode => {
+                let is_hblank_mode = (val & 0x80) != 0;
+                if self.hdma_active && !is_hblank_mode {
+                    // Cancel active HBlank DMA
+                    self.hdma_active = false;
+                } else {
+                    let blocks = (val & 0x7F) + 1;
+                    if is_hblank_mode {
+                        self.hdma_blocks = blocks;
+                        self.hdma_active = true;
+                    } else {
+                        // General-Purpose DMA: transfer all blocks immediately
+                        for _ in 0..blocks {
+                            self.copy_hdma_block();
+                        }
+                        self.hdma_blocks = 0;
+                        self.hdma_active = false;
+                    }
+                }
+            }
+            0xFF56 if self.cgb_mode => {
+                self.rp = (val & 0xC1) | 0x02;
+            }
+            0xFF68 if self.cgb_mode => self.ppu.bcps = val & 0xBF,
+            0xFF69 if self.cgb_mode => self.ppu.write_bcpd(val),
+            0xFF6A if self.cgb_mode => self.ppu.ocps = val & 0xBF,
+            0xFF6B if self.cgb_mode => self.ppu.write_ocpd(val),
+            0xFF6C if self.cgb_mode => self.ppu.opri = val & 0x01,
+            0xFF70 if self.cgb_mode => {
+                let b = val & 0x07;
+                self.wram_bank = if b == 0 { 1 } else { b };
+            }
+            0xFF72 if self.cgb_mode => self.undoc_ff72 = val,
+            0xFF73 if self.cgb_mode => self.undoc_ff73 = val,
+            0xFF74 if self.cgb_mode => self.undoc_ff74 = val,
+            0xFF75 if self.cgb_mode => self.undoc_ff75 = val & 0x70,
             0xFF80..=0xFFFE => self.hram[(addr - 0xFF80) as usize] = val,
             0xFFFF => self.ie = val,
             _ => {}
@@ -243,9 +442,10 @@ impl Bus {
         self.write8(addr.wrapping_add(1), (val >> 8) as u8);
     }
 
-    /// Advance Timer, PPU, and APU by `cycles` T-cycles.
-    pub fn tick(&mut self, cycles: u32) {
-        // Timer (falling-edge bit detection on div_counter)
+    /// Advance Timer (at CPU clock), PPU & APU (at base 4.19 MHz clock).
+    /// Returns base (4.19 MHz) T-cycles elapsed.
+    pub fn tick(&mut self, cpu_cycles: u32) -> u32 {
+        // Timer runs at CPU speed (doubles in CGB double-speed mode)
         let tac_en = (self.tac & 0x04) != 0;
         let bit_mask: u16 = match self.tac & 0x03 {
             0 => 1 << 9, // 4096 Hz (1024 T-cycles)
@@ -254,10 +454,10 @@ impl Bus {
             _ => 1 << 7, // 16384 Hz (256 T-cycles)
         };
         let old_div = self.div_counter;
-        self.div_counter = self.div_counter.wrapping_add(cycles as u16);
+        self.div_counter = self.div_counter.wrapping_add(cpu_cycles as u16);
         if tac_en {
             let period = (bit_mask as u32) * 2;
-            let ticks = ((old_div as u32 & (period - 1)) + cycles) / period;
+            let ticks = ((old_div as u32 & (period - 1)) + cpu_cycles) / period;
             for _ in 0..ticks {
                 let (next, ov) = self.tima.overflowing_add(1);
                 if ov {
@@ -269,13 +469,24 @@ impl Bus {
             }
         }
 
-        // PPU
-        let ppu_irq = self.ppu.step(cycles);
+        // PPU and APU always run at base 4.19 MHz speed
+        let base_cycles = if self.double_speed { cpu_cycles >> 1 } else { cpu_cycles };
+
+        let ppu_irq = self.ppu.step(base_cycles);
         if ppu_irq != 0 {
             self.iflag |= ppu_irq;
         }
 
-        // APU
-        self.apu.step(cycles);
+        // Trigger 16-byte HBlank DMA block when entering HBlank on a visible scanline
+        if self.hdma_active && self.ppu.entered_hblank {
+            self.copy_hdma_block();
+            self.hdma_blocks = self.hdma_blocks.saturating_sub(1);
+            if self.hdma_blocks == 0 {
+                self.hdma_active = false;
+            }
+        }
+
+        self.apu.step(base_cycles);
+        base_cycles
     }
 }

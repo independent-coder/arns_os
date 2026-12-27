@@ -900,7 +900,8 @@ fn inspect_mp4_trak(trak: &[u8], idx: usize, movie_dur_s: f64) {
                         "Opus" => "Opus",
                         "fLaC" => "FLAC",
                         "alac" => "ALAC",
-                        "ac-3" => "Dolby AC-3",
+                        "ac-3" => "Dolby Digital (AC-3)",
+                        "ec-3" => "Dolby Digital Plus (E-AC-3)",
                         _ => codec,
                     };
                     println!(
@@ -1040,16 +1041,43 @@ fn inspect_aac_adts(data: &[u8]) {
 }
 
 pub fn run(filename: &str) {
+    // Support remote HTTP/HTTPS URLs (including bare host:port/path like 10.0.2.2:8000/1) via 256 KiB Range probe
+    let looks_http = filename.starts_with("http://")
+        || filename.starts_with("https://")
+        || (filename.contains(':') && filename.contains('/') && !filename.starts_with('/'));
+    if looks_http {
+        let url = if filename.starts_with("http://") || filename.starts_with("https://") {
+            String::from(filename)
+        } else {
+            format!("http://{}", filename)
+        };
+        match crate::http::fetch_range_with_total(&url, 0, 256 * 1024) {
+            Ok((head, total_opt)) if !head.is_empty() => {
+                let total = total_opt.unwrap_or(head.len());
+                run_inner(&url, total, true, &head);
+                return;
+            }
+            Ok(_) => {
+                println!("Empty HTTP response for '{}'", url);
+                return;
+            }
+            Err(e) => {
+                println!("HTTP probe failed for '{}': {}", url, e);
+                return;
+            }
+        }
+    }
+
     let Some(file_size) = ramfs::file_size(filename) else {
         println!("File not found: '{}'", filename);
         return;
     };
 
-    // Avoid OOM on huge multi-GB files (e.g. 4K MP4s): only load full buffer if <= 16 MiB
+    // Avoid OOM on huge multi-GB files (e.g. 4K MP4/MKV): only load full buffer if <= 16 MiB
     const MAX_FULL_READ: usize = 16 * 1024 * 1024;
     let streaming = file_size > MAX_FULL_READ;
     let data = if streaming {
-        match ramfs::read_slice(filename, 0, 65536) {
+        match ramfs::read_slice(filename, 0, 256 * 1024) {
             Some(v) => v,
             None => {
                 println!("Failed to read header of '{}'", filename);
@@ -1080,6 +1108,14 @@ fn run_inner(filename: &str, file_size: usize, streaming: bool, data: &[u8]) {
         "JPEG / Exif / JFIF"
     } else if is_mp4_header(&data) {
         "MP4 / MOV / M4A (ISO-BMFF)"
+    } else if data.len() >= 4 && data[0..4] == [0x1A, 0x45, 0xDF, 0xA3] {
+        "Matroska / WebM (EBML / MKV)"
+    } else if data.len() >= 6 && data[0] == 0x0B && data[1] == 0x77 {
+        if ((data[5] >> 3) & 0x1F) > 10 {
+            "Dolby Digital Plus (E-AC-3)"
+        } else {
+            "Dolby Digital (AC-3)"
+        }
     } else if data.len() >= 4 && &data[0..4] == b"IAZ1" {
         "IAZ (Image ArnsZip)"
     } else if data.len() >= 14 && &data[0..4] == b"AAZ1" {
@@ -1166,6 +1202,12 @@ fn run_inner(filename: &str, file_size: usize, streaming: bool, data: &[u8]) {
 
     if is_mp4_header(&data) {
         inspect_mp4_streaming(filename, file_size as u64, &data);
+        return;
+    } else if data.len() >= 4 && data[0..4] == [0x1A, 0x45, 0xDF, 0xA3] {
+        inspect_mkv(&data, file_size as u64);
+        return;
+    } else if data.len() >= 6 && data[0] == 0x0B && data[1] == 0x77 {
+        inspect_ac3(&data, file_size as u64);
         return;
     } else if data.len() >= 4 && &data[0..4] == b"PK\x03\x04" {
         let nlen = u16::from_le_bytes([data[26], data[27]]) as usize;
@@ -1613,6 +1655,401 @@ fn inspect_mp3(data: &[u8]) {
                 println!("  Est. Dur.  : {}:{:02}", dur_s / 60, dur_s % 60);
             }
             break;
+        }
+    }
+}
+
+// ============================= MATROSKA / MKV (EBML) & DOLBY AC-3 INSPECTOR =============================
+
+fn ebml_read_id(data: &[u8], pos: usize) -> Option<(u32, usize)> {
+    let b0 = *data.get(pos)?;
+    if b0 == 0 {
+        return None;
+    }
+    let len = b0.leading_zeros() as usize + 1;
+    if len > 4 || pos + len > data.len() {
+        return None;
+    }
+    let mut id = 0u32;
+    for i in 0..len {
+        id = (id << 8) | (data[pos + i] as u32);
+    }
+    Some((id, len))
+}
+
+fn ebml_read_size(data: &[u8], pos: usize) -> Option<(Option<usize>, usize)> {
+    let b0 = *data.get(pos)?;
+    if b0 == 0 {
+        return None;
+    }
+    let len = b0.leading_zeros() as usize + 1;
+    if len > 8 || pos + len > data.len() {
+        return None;
+    }
+    let mask = 0xFFu8 >> len;
+    let mut val = (b0 & mask) as u64;
+    let mut all_ones = (b0 & mask) == mask;
+    for i in 1..len {
+        let b = data[pos + i];
+        val = (val << 8) | (b as u64);
+        if b != 0xFF {
+            all_ones = false;
+        }
+    }
+    if all_ones {
+        Some((None, len))
+    } else {
+        Some((Some(val as usize), len))
+    }
+}
+
+fn ebml_read_uint(bytes: &[u8]) -> u64 {
+    let mut v = 0u64;
+    for &b in bytes.iter().take(8) {
+        v = (v << 8) | (b as u64);
+    }
+    v
+}
+
+fn ebml_read_float(bytes: &[u8]) -> f64 {
+    if bytes.len() == 4 {
+        f32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as f64
+    } else if bytes.len() == 8 {
+        f64::from_be_bytes([
+            bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+        ])
+    } else {
+        0.0
+    }
+}
+
+fn mkv_codec_label(codec_id: &str) -> &'static str {
+    match codec_id {
+        "V_MPEGH/ISO/HEVC" => "H.265 / HEVC",
+        "V_MPEG4/ISO/AVC" => "H.264 / AVC",
+        "V_VP9" => "VP9",
+        "V_VP8" => "VP8",
+        "V_AV1" => "AV1",
+        "V_MPEG2" => "MPEG-2",
+        "A_AC3" => "Dolby Digital (AC-3)",
+        "A_EAC3" => "Dolby Digital Plus (E-AC-3)",
+        "A_TRUEHD" => "Dolby TrueHD / Atmos",
+        "A_DTS" => "DTS / DTS-HD",
+        "A_AAC" | "A_AAC/MPEG4/LC" | "A_AAC/MPEG2/LC" => "AAC",
+        "A_FLAC" => "FLAC Lossless",
+        "A_OPUS" => "Opus",
+        "A_VORBIS" => "Vorbis",
+        "A_MPEG/L3" => "MP3",
+        "A_PCM/INT/LIT" | "A_PCM/INT/BIG" => "PCM",
+        "S_HDMV/PGS" => "Blu-ray PGS Subtitles",
+        "S_TEXT/UTF8" => "SRT Subtitles",
+        "S_TEXT/ASS" | "S_TEXT/SSA" => "ASS/SSA Subtitles",
+        _ => "",
+    }
+}
+
+fn inspect_mkv(data: &[u8], file_size: u64) {
+    let mut pos = 0usize;
+    let total = data.len();
+
+    // 1. Parse EBML Header (0x1A45DFA3) for DocType
+    let Some((ebml_id, id_len)) = ebml_read_id(data, pos) else { return };
+    if ebml_id != 0x1A45DFA3 {
+        return;
+    }
+    pos += id_len;
+    let Some((ebml_sz, sz_len)) = ebml_read_size(data, pos) else { return };
+    pos += sz_len;
+    let ebml_end = pos.saturating_add(ebml_sz.unwrap_or(0)).min(total);
+    let mut doctype = String::new();
+    let mut ep = pos;
+    while ep < ebml_end {
+        let Some((id, il)) = ebml_read_id(data, ep) else { break };
+        ep += il;
+        let Some((sz, sl)) = ebml_read_size(data, ep) else { break };
+        ep += sl;
+        let end = ep.saturating_add(sz.unwrap_or(0)).min(ebml_end);
+        if id == 0x4282 {
+            doctype = core::str::from_utf8(&data[ep..end]).unwrap_or("").trim_end_matches('\0').to_string();
+        }
+        ep = end;
+    }
+    if !doctype.is_empty() {
+        println!("  DocType    : {}", doctype);
+    }
+    pos = ebml_end;
+
+    // 2. Locate Segment (0x18538067)
+    let mut seg_pos = None;
+    let mut seg_end = total;
+    for _ in 0..8 {
+        if pos >= total {
+            break;
+        }
+        let Some((id, il)) = ebml_read_id(data, pos) else { break };
+        pos += il;
+        let Some((sz, sl)) = ebml_read_size(data, pos) else { break };
+        pos += sl;
+        let end = sz.map(|s| pos.saturating_add(s).min(total)).unwrap_or(total);
+        if id == 0x18538067 {
+            seg_pos = Some(pos);
+            seg_end = end;
+            break;
+        }
+        if end <= pos {
+            break;
+        }
+        pos = end;
+    }
+    let Some(mut cur) = seg_pos else { return };
+
+    let mut scale_ns: u64 = 1_000_000;
+    let mut duration_ticks: f64 = 0.0;
+    let mut title = String::new();
+    let mut muxing_app = String::new();
+    let mut writing_app = String::new();
+
+    // 3. Walk Segment children until first Cluster (0x1F43B675)
+    while cur < seg_end {
+        let Some((id, il)) = ebml_read_id(data, cur) else { break };
+        cur += il;
+        let Some((sz, sl)) = ebml_read_size(data, cur) else { break };
+        cur += sl;
+        let end = sz.map(|s| cur.saturating_add(s).min(seg_end)).unwrap_or(seg_end);
+
+        match id {
+            0x1F43B675 => break, // First Cluster
+            0x1549A966 => {
+                // Info
+                let mut ip = cur;
+                while ip < end {
+                    let Some((iid, iil)) = ebml_read_id(data, ip) else { break };
+                    ip += iil;
+                    let Some((isz, isl)) = ebml_read_size(data, ip) else { break };
+                    ip += isl;
+                    let iend = ip.saturating_add(isz.unwrap_or(0)).min(end);
+                    match iid {
+                        0x2AD7B1 => {
+                            let s = ebml_read_uint(&data[ip..iend]);
+                            if s > 0 { scale_ns = s; }
+                        }
+                        0x4489 => duration_ticks = ebml_read_float(&data[ip..iend]),
+                        0x7BA9 => title = core::str::from_utf8(&data[ip..iend]).unwrap_or("").trim_end_matches('\0').to_string(),
+                        0x4D80 => muxing_app = core::str::from_utf8(&data[ip..iend]).unwrap_or("").trim_end_matches('\0').to_string(),
+                        0x5741 => writing_app = core::str::from_utf8(&data[ip..iend]).unwrap_or("").trim_end_matches('\0').to_string(),
+                        _ => {}
+                    }
+                    ip = iend;
+                }
+                if !title.is_empty() {
+                    println!("  Title      : {}", title);
+                }
+                if !muxing_app.is_empty() {
+                    println!("  MuxingApp  : {}", muxing_app);
+                }
+                if !writing_app.is_empty() {
+                    println!("  WritingApp : {}", writing_app);
+                }
+                if duration_ticks > 0.0 {
+                    let dur_secs = ((duration_ticks * (scale_ns as f64)) / 1_000_000_000.0) as u64;
+                    let kbps = if dur_secs > 0 { (file_size * 8) / (dur_secs * 1000) } else { 0 };
+                    if dur_secs >= 3600 {
+                        println!(
+                            "  Duration   : {:02}:{:02}:{:02} | Avg Bitrate: {} kbps",
+                            dur_secs / 3600,
+                            (dur_secs % 3600) / 60,
+                            dur_secs % 60,
+                            kbps
+                        );
+                    } else {
+                        println!(
+                            "  Duration   : {:02}:{:02} | Avg Bitrate: {} kbps",
+                            dur_secs / 60,
+                            dur_secs % 60,
+                            kbps
+                        );
+                    }
+                }
+            }
+            0x1654AE6B => {
+                // Tracks
+                let mut tp = cur;
+                while tp < end {
+                    let Some((tid, til)) = ebml_read_id(data, tp) else { break };
+                    tp += til;
+                    let Some((tsz, tsl)) = ebml_read_size(data, tp) else { break };
+                    tp += tsl;
+                    let tend = tp.saturating_add(tsz.unwrap_or(0)).min(end);
+                    if tid == 0xAE {
+                        // TrackEntry
+                        let mut p = tp;
+                        let mut tnum = 0u64;
+                        let mut ttype = 0u64;
+                        let mut codec_id = String::new();
+                        let mut lang = String::new();
+                        let mut def_dur_ns = 0u64;
+                        let mut w = 0usize;
+                        let mut h = 0usize;
+                        let mut sr = 0u32;
+                        let mut ch = 0u16;
+                        let mut bd = 0u16;
+                        while p < tend {
+                            let Some((fid, fil)) = ebml_read_id(data, p) else { break };
+                            p += fil;
+                            let Some((fsz, fsl)) = ebml_read_size(data, p) else { break };
+                            p += fsl;
+                            let fend = p.saturating_add(fsz.unwrap_or(0)).min(tend);
+                            match fid {
+                                0xD7 => tnum = ebml_read_uint(&data[p..fend]),
+                                0x83 => ttype = ebml_read_uint(&data[p..fend]),
+                                0x86 => codec_id = core::str::from_utf8(&data[p..fend]).unwrap_or("").trim_end_matches('\0').to_string(),
+                                0x22B59C => lang = core::str::from_utf8(&data[p..fend]).unwrap_or("").trim_end_matches('\0').to_string(),
+                                0x23E383 => def_dur_ns = ebml_read_uint(&data[p..fend]),
+                                0xE0 => {
+                                    // Video settings
+                                    let mut vp = p;
+                                    while vp < fend {
+                                        let Some((vid, vil)) = ebml_read_id(data, vp) else { break };
+                                        vp += vil;
+                                        let Some((vsz, vsl)) = ebml_read_size(data, vp) else { break };
+                                        vp += vsl;
+                                        let vend = vp.saturating_add(vsz.unwrap_or(0)).min(fend);
+                                        match vid {
+                                            0xB0 => w = ebml_read_uint(&data[vp..vend]) as usize,
+                                            0xBA => h = ebml_read_uint(&data[vp..vend]) as usize,
+                                            _ => {}
+                                        }
+                                        vp = vend;
+                                    }
+                                }
+                                0xE1 => {
+                                    // Audio settings
+                                    let mut ap = p;
+                                    while ap < fend {
+                                        let Some((aid, ail)) = ebml_read_id(data, ap) else { break };
+                                        ap += ail;
+                                        let Some((asz, asl)) = ebml_read_size(data, ap) else { break };
+                                        ap += asl;
+                                        let aend = ap.saturating_add(asz.unwrap_or(0)).min(fend);
+                                        match aid {
+                                            0xB5 => sr = ebml_read_float(&data[ap..aend]) as u32,
+                                            0x9F => ch = ebml_read_uint(&data[ap..aend]) as u16,
+                                            0x6264 => bd = ebml_read_uint(&data[ap..aend]) as u16,
+                                            _ => {}
+                                        }
+                                        ap = aend;
+                                    }
+                                }
+                                _ => {}
+                            }
+                            p = fend;
+                        }
+                        let nice = mkv_codec_label(&codec_id);
+                        let cname = if nice.is_empty() { codec_id.as_str() } else { nice };
+                        let lang_tag = if lang.is_empty() { String::new() } else { format!(" [{}]", lang) };
+                        match ttype {
+                            1 => {
+                                let fps_x100 = if def_dur_ns >= 4_000_000 && def_dur_ns <= 200_000_000 {
+                                    (100_000_000_000u64 + def_dur_ns / 2) / def_dur_ns
+                                } else {
+                                    0
+                                };
+                                println!(
+                                    "  Track #{:<2}  : Video | {} ({}) | {}x{} | {}.{:02} fps{}",
+                                    tnum, cname, codec_id, w, h, fps_x100 / 100, fps_x100 % 100, lang_tag
+                                );
+                            }
+                            2 => {
+                                if bd > 0 {
+                                    println!(
+                                        "  Track #{:<2}  : Audio | {} ({}) | {} Hz | {} ch | {}-bit{}",
+                                        tnum, cname, codec_id, sr, ch, bd, lang_tag
+                                    );
+                                } else {
+                                    println!(
+                                        "  Track #{:<2}  : Audio | {} ({}) | {} Hz | {} ch{}",
+                                        tnum, cname, codec_id, sr, ch, lang_tag
+                                    );
+                                }
+                            }
+                            17 => {
+                                println!(
+                                    "  Track #{:<2}  : Sub   | {} ({}){}",
+                                    tnum, cname, codec_id, lang_tag
+                                );
+                            }
+                            _ => {
+                                println!("  Track #{:<2}  : Type {} | {}{}", tnum, ttype, cname, lang_tag);
+                            }
+                        }
+                    }
+                    tp = tend;
+                }
+            }
+            _ => {}
+        }
+        if end <= cur {
+            break;
+        }
+        cur = end;
+    }
+}
+
+fn inspect_ac3(data: &[u8], file_size: u64) {
+    if data.len() < 7 || data[0] != 0x0B || data[1] != 0x77 {
+        return;
+    }
+    let bsid = (data[5] >> 3) & 0x1F;
+    if bsid > 10 {
+        let fscod = (data[4] >> 6) & 0x03;
+        let sr = match fscod {
+            0 => 48000,
+            1 => 44100,
+            2 => 32000,
+            _ => match (data[4] >> 4) & 0x03 {
+                0 => 24000,
+                1 => 22050,
+                2 => 16000,
+                _ => 0,
+            },
+        };
+        let acmod = (data[4] >> 1) & 0x07;
+        let lfe = (data[4] & 1) != 0;
+        let ch_str = match (acmod, lfe) {
+            (7, true) => "5.1 (6ch)",
+            (7, false) => "5.0 (5ch)",
+            (2, false) => "2.0 Stereo",
+            (2, true) => "2.1 (3ch)",
+            (1, false) => "1.0 Mono",
+            _ => "Multi-channel",
+        };
+        println!("  Stream     : Dolby Digital Plus (E-AC-3, bsid={})", bsid);
+        println!("  Audio      : {} Hz | {}", sr, ch_str);
+    } else {
+        const AC3_BITRATES: [u32; 19] = [
+            32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 384, 448, 512, 576, 640,
+        ];
+        let fscod = (data[4] >> 6) & 0x03;
+        let frmsizecod = (data[4] & 0x3F) as usize;
+        let sr = match fscod { 0 => 48000, 1 => 44100, 2 => 32000, _ => 0 };
+        let kbps = AC3_BITRATES.get(frmsizecod / 2).copied().unwrap_or(0);
+        let acmod = (data[6] >> 5) & 0x07;
+        let ch_str = match acmod {
+            0 => "1+1 Dual Mono",
+            1 => "1.0 Mono",
+            2 => "2.0 Stereo",
+            3 => "3.0 (L,C,R)",
+            4 => "2.1/3.0 (L,R,S)",
+            5 => "4.0 (L,C,R,S)",
+            6 => "4.0 (L,R,Ls,Rs)",
+            7 => "5.0 / 5.1",
+            _ => "Unknown",
+        };
+        println!("  Stream     : Dolby Digital (AC-3, bsid={})", bsid);
+        println!("  Audio      : {} Hz | {} | {} kbps", sr, ch_str, kbps);
+        if kbps > 0 {
+            let dur_s = (file_size * 8) / (kbps as u64 * 1000);
+            println!("  Est. Dur.  : {:02}:{:02}", dur_s / 60, dur_s % 60);
         }
     }
 }

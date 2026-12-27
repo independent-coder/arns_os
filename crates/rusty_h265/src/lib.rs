@@ -26,10 +26,40 @@
 //! ```
 
 #![no_std]
-#![forbid(unsafe_code)]
-#![allow(unused, unexpected_cfgs)]
+#![allow(unused, unexpected_cfgs, unsafe_code)]
 
 extern crate alloc;
+
+/// Function pointer type for optional SMP parallel-for acceleration.
+pub type ParallelForFn = fn(total: usize, f: &(dyn Fn(usize, usize) + Sync));
+
+static PARALLEL_FOR_FN: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+static PARALLEL_WORKERS: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(1);
+
+/// Register an external SMP work-stealing `parallel_for` callback (e.g. from the OS kernel).
+pub fn set_parallel_for(workers: usize, f: ParallelForFn) {
+    PARALLEL_WORKERS.store(workers.max(1), core::sync::atomic::Ordering::Relaxed);
+    PARALLEL_FOR_FN.store(f as *const () as usize, core::sync::atomic::Ordering::Release);
+}
+
+#[inline]
+pub(crate) fn parallel_workers() -> usize {
+    PARALLEL_WORKERS.load(core::sync::atomic::Ordering::Relaxed)
+}
+
+#[inline]
+pub(crate) fn parallel_for<F: Fn(usize, usize) + Sync>(total: usize, f: F) {
+    if total == 0 {
+        return;
+    }
+    let ptr = PARALLEL_FOR_FN.load(core::sync::atomic::Ordering::Acquire);
+    if total == 1 || ptr == 0 || parallel_workers() <= 1 {
+        f(0, total);
+    } else {
+        let func: ParallelForFn = unsafe { core::mem::transmute(ptr) };
+        func(total, &f);
+    }
+}
 
 #[allow(unused_macros)]
 macro_rules! eprintln {

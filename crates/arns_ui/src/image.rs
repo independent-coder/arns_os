@@ -110,6 +110,9 @@ impl ImageView {
         let ch = c.height();
 
         if !bilinear || (rw == sw && rh == sh) {
+            let step_x = ((sw as u64) << 16) / rw.max(1) as u64;
+            let max_x = src_w - 1;
+            let max_dx = rw.min(cw.saturating_sub(ox));
             for dy in 0..rh {
                 let py = oy + dy;
                 if py >= ch {
@@ -117,20 +120,20 @@ impl ImageView {
                 }
                 let sy = sy0 + ((dy as u64 * sh as u64) / rh.max(1) as u64) as usize;
                 let row_off = sy.min(src_h - 1) * src_w * 3;
-                for dx in 0..rw {
-                    let px = ox + dx;
-                    if px >= cw {
-                        break;
-                    }
-                    let sx = sx0 + ((dx as u64 * sw as u64) / rw.max(1) as u64) as usize;
-                    let off = row_off + sx.min(src_w - 1) * 3;
-                    c.put_pixel(px, py, rgb24[off], rgb24[off + 1], rgb24[off + 2]);
+                let mut fx = (sx0 as u64) << 16;
+                for dx in 0..max_dx {
+                    let sx = (fx >> 16) as usize;
+                    let off = row_off + sx.min(max_x) * 3;
+                    c.put_pixel(ox + dx, py, rgb24[off], rgb24[off + 1], rgb24[off + 2]);
+                    fx += step_x;
                 }
             }
         } else {
             // Fixed-point 8-bit bilinear interpolation for crisp thumbnails & previews
             let max_sx = (src_w - 1) as u64;
             let max_sy = (src_h - 1) as u64;
+            let step_x = ((sw.saturating_sub(1) as u64) << 16) / rw.saturating_sub(1).max(1) as u64;
+            let max_dx = rw.min(cw.saturating_sub(ox));
             for dy in 0..rh {
                 let py = oy + dy;
                 if py >= ch {
@@ -142,16 +145,14 @@ impl ImageView {
                 let wy = (fy & 0xFF) as u32;
                 let iwy = 256 - wy;
 
-                for dx in 0..rw {
-                    let px = ox + dx;
-                    if px >= cw {
-                        break;
-                    }
-                    let fx = ((dx as u64) * (sw.saturating_sub(1) as u64) * 256) / rw.saturating_sub(1).max(1) as u64;
+                let mut fx16 = 0u64;
+                for dx in 0..max_dx {
+                    let fx = fx16 >> 8;
                     let sx_i = ((sx0 as u64) + (fx >> 8)).min(max_sx) as usize;
                     let sx_n = (sx_i + 1).min(src_w - 1);
                     let wx = (fx & 0xFF) as u32;
                     let iwx = 256 - wx;
+                    fx16 += step_x;
 
                     let o00 = (sy_i * src_w + sx_i) * 3;
                     let o10 = (sy_i * src_w + sx_n) * 3;
@@ -163,6 +164,7 @@ impl ImageView {
                         let bot = rgb24[o01 + ch_i] as u32 * iwx + rgb24[o11 + ch_i] as u32 * wx;
                         ((top * iwy + bot * wy + 32768) >> 16) as u8
                     };
+                    let px = ox + dx;
                     c.put_pixel(px, py, bilerp(0), bilerp(1), bilerp(2));
                 }
             }

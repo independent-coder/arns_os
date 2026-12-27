@@ -1,0 +1,9 @@
+[package]
+name = "arns_doom"
+version = "1.7.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "100% Pure-Rust #![no_std] WAD-compatible Doom Engine for ArnsOS Ring 3"
+
+[dependencies]
+libm = "0.2"

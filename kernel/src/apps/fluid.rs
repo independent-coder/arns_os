@@ -478,7 +478,7 @@ pub fn handle_key(key: DecodedKey) {
         DecodedKey::Unicode(' ') => b' ',
         DecodedKey::Unicode('u') | DecodedKey::Unicode('U') => b'u',
         DecodedKey::Unicode('a') | DecodedKey::Unicode('A') => b'a',
-        DecodedKey::Unicode('c') | DecodedKey::Unicode('C') => b'c',
+        DecodedKey::Unicode('c') | DecodedKey::Unicode('C') | DecodedKey::Unicode('r') | DecodedKey::Unicode('R') => b'c',
         DecodedKey::Unicode('h') | DecodedKey::Unicode('H') => b'h',
         DecodedKey::Unicode('1') => b'1',
         DecodedKey::Unicode('2') => b'2',

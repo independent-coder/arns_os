@@ -496,3 +496,34 @@ fn hex_digit(b: u8) -> Option<u8> {
 pub fn luminance(c: CssColor) -> u32 {
     (c.0 as u32 * 299 + c.1 as u32 * 587 + c.2 as u32 * 114) / 1000
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn css_props_merge_preserves_unset_and_overrides_set() {
+        let mut base = CssProps {
+            color: Some((255, 255, 255)),
+            bg: Some((10, 20, 30)),
+            display: Some(CssDisplay::Block),
+            ..Default::default()
+        };
+        let over = CssProps {
+            color: Some((0, 128, 255)),
+            align: Some(TextAlign::Center),
+            ..Default::default()
+        };
+        base.merge_from(&over);
+        assert_eq!(base.color, Some((0, 128, 255)));
+        assert_eq!(base.bg, Some((10, 20, 30)));
+        assert!(base.align == Some(TextAlign::Center));
+    }
+
+    #[test]
+    fn luminance_bounds() {
+        assert_eq!(luminance((0, 0, 0)), 0);
+        assert_eq!(luminance((255, 255, 255)), 255);
+        assert!(luminance((0, 255, 0)) > luminance((0, 0, 255)));
+    }
+}

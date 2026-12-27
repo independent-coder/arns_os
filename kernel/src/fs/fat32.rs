@@ -212,12 +212,15 @@ impl Fat32Volume {
     }
 
     fn total_clusters(&self) -> u32 {
-        let data_start_rel =
-            self.reserved_sectors as u32 + (self.num_fats as u32) * self.fat_size_sectors;
-        if self.total_sectors <= data_start_rel {
+        if self.sectors_per_cluster == 0 {
             return 0;
         }
-        (self.total_sectors - data_start_rel) / (self.sectors_per_cluster as u32)
+        let data_start_rel = (self.reserved_sectors as u64)
+            .saturating_add((self.num_fats as u64).saturating_mul(self.fat_size_sectors as u64));
+        if (self.total_sectors as u64) <= data_start_rel {
+            return 0;
+        }
+        (((self.total_sectors as u64) - data_start_rel) / (self.sectors_per_cluster as u64)) as u32
     }
 
     fn cluster_to_lba(&self, cluster: u32) -> Option<u64> {
@@ -615,6 +618,83 @@ impl Fat32Volume {
         }
 
         Ok(out)
+    }
+
+    fn file_size(&self, path: &str) -> Result<u64, &'static str> {
+        let (parent_cluster, leaf) = self.resolve_parent(path)?;
+        let entries = self.read_dir_cluster(parent_cluster)?;
+        let entry = entries
+            .into_iter()
+            .find(|e| e.name.eq_ignore_ascii_case(&leaf) || format_sfn(&e.short_name).eq_ignore_ascii_case(&leaf))
+            .ok_or("File not found.")?;
+        if entry.is_dir {
+            return Err("Path is a directory, not a file.");
+        }
+        Ok(entry.size as u64)
+    }
+
+    fn read_file_range(&self, path: &str, offset: u64, out: &mut [u8]) -> Result<usize, &'static str> {
+        let (parent_cluster, leaf) = self.resolve_parent(path)?;
+        let entries = self.read_dir_cluster(parent_cluster)?;
+        let entry = entries
+            .into_iter()
+            .find(|e| e.name.eq_ignore_ascii_case(&leaf) || format_sfn(&e.short_name).eq_ignore_ascii_case(&leaf))
+            .ok_or("File not found.")?;
+        if entry.is_dir {
+            return Err("Path is a directory, not a file.");
+        }
+        let fsize = entry.size as u64;
+        if offset >= fsize || out.is_empty() || entry.first_cluster < 2 {
+            return Ok(0);
+        }
+
+        let to_read = (fsize - offset).min(out.len() as u64) as usize;
+        let cluster_bytes = self.cluster_size_bytes() as u64;
+        let start_cluster_idx = (offset / cluster_bytes) as usize;
+        let mut cluster_byte_off = (offset % cluster_bytes) as usize;
+
+        // Walk FAT chain to the starting cluster
+        let mut cur = entry.first_cluster;
+        for _ in 0..start_cluster_idx {
+            match self.read_fat_entry(cur) {
+                Some(n) if n >= 2 && n < 0x0FFF_FFF8 => cur = n,
+                _ => return Ok(0),
+            }
+        }
+
+        let spc = self.sectors_per_cluster as usize;
+        let mut sec_buf = [0u8; 512];
+        let mut done = 0usize;
+
+        while done < to_read {
+            let Some(base_lba) = self.cluster_to_lba(cur) else {
+                break;
+            };
+            let mut sec_in_cluster = cluster_byte_off / 512;
+            let mut sec_off = cluster_byte_off % 512;
+            cluster_byte_off = 0;
+
+            while sec_in_cluster < spc && done < to_read {
+                if !self.dev.read_sector(base_lba + sec_in_cluster as u64, &mut sec_buf) {
+                    return Err("Disk read error while streaming FAT32 file.");
+                }
+                let avail = 512 - sec_off;
+                let take = avail.min(to_read - done);
+                out[done..done + take].copy_from_slice(&sec_buf[sec_off..sec_off + take]);
+                done += take;
+                sec_off = 0;
+                sec_in_cluster += 1;
+            }
+
+            if done < to_read {
+                match self.read_fat_entry(cur) {
+                    Some(n) if n >= 2 && n < 0x0FFF_FFF8 => cur = n,
+                    _ => break,
+                }
+            }
+        }
+
+        Ok(done)
     }
 
     fn write_data_clusters(&self, data: &[u8]) -> Result<u32, &'static str> {
@@ -1310,6 +1390,14 @@ pub fn list_dir(path: &str) -> Result<Vec<FatDirEntry>, &'static str> {
 
 pub fn read_file(path: &str) -> Result<Vec<u8>, &'static str> {
     with_active(|v| v.read_file(path))
+}
+
+pub fn file_size(path: &str) -> Result<u64, &'static str> {
+    with_active(|v| v.file_size(path))
+}
+
+pub fn read_file_range(path: &str, offset: u64, out: &mut [u8]) -> Result<usize, &'static str> {
+    with_active(|v| v.read_file_range(path, offset, out))
 }
 
 pub fn write_file(path: &str, data: &[u8]) -> Result<(), &'static str> {

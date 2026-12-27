@@ -17,6 +17,8 @@ mod net;
 mod perf_hud;
 mod sched;
 mod script;
+#[cfg(feature = "selftest")]
+mod selftest;
 mod services;
 mod shell;
 mod smp;
@@ -27,7 +29,7 @@ mod vga_buffer;
 
 pub use apps::{
     ai, arnsmpeg, blackhole, breakout, browser, bytebeat, crunch, dirstat, dither, editor, exif, explorer, fire, fluid, fonted, galaxy, gb, gfx_demo, grapher, hasher, hex, htop, mandel, mandelbulb, matrix, miner, paint, pathtrace, piano, player, raster, raycast, sand,
-    seigneurie, sheet, snake, sortviz, video, viewer, wm,
+    seigneurie, sheet, snake, sortviz, speak, video, viewer, wm,
 };
 pub use codecs::{archive, arnsaaz, arnszip};
 pub use drivers::{ac97, ahci, ata, e1000, fb, hda, mouse, nvme, pci, rtc, rtl8125, rtl8168, sound, usb, xhci};
@@ -226,6 +228,7 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
 
     draw_boot_progress(10, "Waking SMP CPU cores (ACPI MADT / LAPIC)...");
     smp::init(rsdp_addr);
+    rusty_h265::set_parallel_for(smp::online_cpus(), smp::parallel_for_dyn);
     draw_boot_progress(18, "Initializing AHCI SATA & NVMe (Read-Only)...");
     ahci::init();
     nvme::init();
@@ -241,6 +244,17 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
         free_ram_bytes: || allocator::stats().1,
         file_size: ramfs::file_size,
         read_file_range: ramfs::read_slice,
+        ntfs_file_size: |p| ntfs::file_size(p).ok().map(|s| s as usize),
+        ntfs_read_file_range: |p, off, len| {
+            let mut buf = alloc::vec![0u8; len];
+            match ntfs::read_file_range(p, off as u64, &mut buf) {
+                Ok(n) => {
+                    buf.truncate(n);
+                    Some(buf)
+                }
+                Err(_) => None,
+            }
+        },
         http_fetch_range_with_total: http::fetch_range_with_total,
     });
     arns_ai::init_parallel_for(|total, work| smp::parallel_for(total, |a, b| work(a, b)));
@@ -292,6 +306,8 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
     shell::print_prompt();
 
     sched::init();
+    #[cfg(feature = "selftest")]
+    selftest::run_and_exit();
     interrupts::drain_scancodes();
     hlt_loop();
 }
@@ -366,16 +382,19 @@ pub fn hlt_loop() -> ! {
             let ds_on = dirstat::is_active();
             let gb_on = gb::is_active();
             let bb_on = bytebeat::is_active();
+            let speak_on = speak::is_active();
             let dith_on = dither::is_active();
             let miner_on = miner::is_active();
             let hash_on = hasher::is_active();
 
-            if matrix_on || fire_on || snake_on || piano_on || gfx_on || raycast_on || grapher_on || editor_on || sand_on || wm_on || mandel_on || breakout_on || paint_on || viewer_on || browser_on || raster_on || sheet_on || hex_on || htop_on || sort_on || video_on || seig_on || exp_on || player_on || bh_on || gal_on || bulb_on || fluid_on || pt_on || ds_on || gb_on || bb_on || dith_on || miner_on || hash_on {
+            if matrix_on || fire_on || snake_on || piano_on || gfx_on || raycast_on || grapher_on || editor_on || sand_on || wm_on || mandel_on || breakout_on || paint_on || viewer_on || browser_on || raster_on || sheet_on || hex_on || htop_on || sort_on || video_on || seig_on || exp_on || player_on || bh_on || gal_on || bulb_on || fluid_on || pt_on || ds_on || gb_on || bb_on || speak_on || dith_on || miner_on || hash_on {
                 was_active = true;
                 if gb_on {
                     gb::update();
                 } else if bb_on {
                     bytebeat::update();
+                } else if speak_on {
+                    speak::update();
                 } else if dith_on {
                     dither::update();
                 } else if miner_on {
@@ -584,6 +603,8 @@ fn panic(info: &PanicInfo) -> ! {
         "ArnsDither 2.0"
     } else if bytebeat::is_active() {
         "ArnsByteBeat 2.0"
+    } else if speak::is_active() {
+        "ArnsSpeak Studio"
     } else if gb::is_active() {
         "ArnsGB Studio"
     } else if player::is_active() {

@@ -59,6 +59,7 @@ pub fn run(arg: &str) {
         vga_buffer::clear_color();
         println!("Usage:");
         println!("  ai <model.gguf>                  - Interactive streaming chat");
+        println!("  ai <model.gguf> --speak          - Interactive chat with live ArnsSpeak voice");
         println!("  ai <model.gguf> \"<prompt>\"       - Single-shot generation");
         println!("  ai info <model.gguf>             - Inspect GGUF model metadata");
         println!("Supported: GGUF v2/v3 (LLaMA / Qwen2 / SmolLM) in Q4_0, Q8_0, Q4_K, Q5_K, Q6_K, F16, F32.");
@@ -112,6 +113,11 @@ pub fn run(arg: &str) {
         }
         return;
     }
+
+    // Detect optional `--speak` flag
+    let speak_mode = trimmed.contains("--speak");
+    let cleaned_arg = trimmed.replace("--speak", "");
+    let trimmed = cleaned_arg.trim();
 
     // Parse `<model_path>` and optional `"<prompt>"`
     let (model_path, single_prompt) = if let Some(rest) = trimmed.strip_prefix('"') {
@@ -184,6 +190,10 @@ pub fn run(arg: &str) {
         let limit = (prompt_end + max_new).min(model.max_seq_len);
         let mut gen_start_tick = 0u64;
         let mut gen_count = 0usize;
+        let mut speak_buf = String::new();
+        if speak_mode {
+            crate::ac97::start_live_stream("ArnsAI Voice");
+        }
 
         vga_buffer::set_color(Color::LightCyan, Color::Black);
         while pos < limit {
@@ -204,6 +214,15 @@ pub fn run(arg: &str) {
                 }
                 let piece = decode_token(&model, n);
                 print!("{}", piece);
+                if speak_mode {
+                    speak_buf.push_str(&piece);
+                    if piece.contains('.') || piece.contains('!') || piece.contains('?') || piece.contains('\n') {
+                        crate::speak::speak_ai_sentence(&speak_buf);
+                        speak_buf.clear();
+                    } else {
+                        crate::ac97::poll();
+                    }
+                }
                 gen_count += 1;
                 if interrupts::pop_scancode() == Some(0x01) {
                     pos += 1;
@@ -213,6 +232,9 @@ pub fn run(arg: &str) {
             };
             token = next;
             pos += 1;
+        }
+        if speak_mode && !speak_buf.trim().is_empty() {
+            crate::speak::speak_ai_sentence(&speak_buf);
         }
         vga_buffer::clear_color();
         *kv_pos = if keep_history { pos } else { 0 };

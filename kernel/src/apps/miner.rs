@@ -316,6 +316,7 @@ struct StratumClient {
     ack: u32,
     rx_line: String,
     extranonce1: String,
+    #[allow(dead_code)]
     extranonce2_size: usize,
     job_id: String,
     ntime_hex: String,
@@ -641,6 +642,7 @@ enum MinerMode {
 }
 
 impl MinerMode {
+    #[allow(dead_code)]
     fn label(self) -> &'static str {
         match self {
             Self::SoloLocal => "Solo Local",

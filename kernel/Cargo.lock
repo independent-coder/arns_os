@@ -78,15 +78,19 @@ checksum = "57b212daf2e827b1ccdd778b7eb48ba433e58cb0e4f27b43cd6b7a608425a014"
 
 [[package]]
 name = "arns_ai"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "libm",
  "spin",
 ]
 
 [[package]]
+name = "arns_cc"
+version = "1.7.0"
+
+[[package]]
 name = "arns_codecs"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "compcol",
  "miniz_oxide",
@@ -94,7 +98,7 @@ dependencies = [
 
 [[package]]
 name = "arns_css"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "simplecss",
  "taffy",
@@ -102,18 +106,18 @@ dependencies = [
 
 [[package]]
 name = "arns_gb"
-version = "1.6.0"
+version = "1.7.0"
 
 [[package]]
 name = "arns_js"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "quickrs-core",
 ]
 
 [[package]]
 name = "arns_media"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "rusty_aac",
  "spin",
@@ -122,19 +126,20 @@ dependencies = [
 
 [[package]]
 name = "arns_net"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "spin",
 ]
 
 [[package]]
 name = "arns_os"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "aes",
  "aes-gcm",
  "ai-image-webp",
  "arns_ai",
+ "arns_cc",
  "arns_codecs",
  "arns_css",
  "arns_gb",
@@ -142,6 +147,7 @@ dependencies = [
  "arns_media",
  "arns_net",
  "arns_render",
+ "arns_tts",
  "arns_ui",
  "bootloader_api",
  "chacha20poly1305",
@@ -157,6 +163,7 @@ dependencies = [
  "miniz_oxide",
  "nanomp3",
  "no_std_io",
+ "oxideav_ac3",
  "p256",
  "pc-keyboard",
  "pic8259",
@@ -175,14 +182,21 @@ dependencies = [
 
 [[package]]
 name = "arns_render"
-version = "1.6.0"
+version = "1.7.0"
+dependencies = [
+ "libm",
+]
+
+[[package]]
+name = "arns_tts"
+version = "1.7.0"
 dependencies = [
  "libm",
 ]
 
 [[package]]
 name = "arns_ui"
-version = "1.6.0"
+version = "1.7.0"
 
 [[package]]
 name = "arrayvec"
@@ -743,6 +757,14 @@ name = "opaque-debug"
 version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c08d65885ee38876c4f86fa503fb49d7b507c2b62552df7c70b2fce627e06381"
+
+[[package]]
+name = "oxideav_ac3"
+version = "0.0.13"
+dependencies = [
+ "libm",
+ "spin",
+]
 
 [[package]]
 name = "p256"

@@ -176,13 +176,214 @@ fn spawn_clipboard_bridge() {
     });
 }
 
+fn percent_decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
+                if let Ok(v) = u8::from_str_radix(hex, 16) {
+                    out.push(v);
+                    i += 3;
+                    continue;
+                }
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn collect_media_files(root: &Path, prefix: &str, depth: usize, out: &mut Vec<(String, u64)>) {
+    if depth > 2 {
+        return;
+    }
+    let Ok(rd) = std::fs::read_dir(root) else { return };
+    for entry in rd.flatten() {
+        let Ok(meta) = entry.metadata() else { continue };
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let rel = if prefix.is_empty() {
+            name
+        } else {
+            format!("{}/{}", prefix, name)
+        };
+        if meta.is_file() {
+            out.push((rel, meta.len()));
+        } else if meta.is_dir() {
+            collect_media_files(&entry.path(), &rel, depth + 1, out);
+        }
+    }
+}
+
+/// Spawns a 64-bit HTTP/1.1 Range media server on `127.0.0.1:8000` serving `dir`
+/// (reachable inside QEMU at `http://10.0.2.2:8000/` and `http://10.0.2.2:8000/<index or path>`).
+fn spawn_media_server(raw_dir: String) {
+    let dir = raw_dir.trim_matches('"').trim_end_matches(['\\', '/']).to_string();
+    let dir = if dir.len() == 2 && dir.ends_with(':') {
+        format!("{}\\", dir)
+    } else {
+        dir
+    };
+    let Ok(listener) = TcpListener::bind("127.0.0.1:8000") else {
+        eprintln!("Warning: could not bind media server on 127.0.0.1:8000");
+        return;
+    };
+    let mut initial = Vec::new();
+    collect_media_files(Path::new(&dir), "", 0, &mut initial);
+    eprintln!(
+        "[ArnsOS Media Bridge] Serving '{}' ({} file(s)) -> inside QEMU: curl http://10.0.2.2:8000/ or video http://10.0.2.2:8000/1",
+        dir,
+        initial.len()
+    );
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let root = dir.clone();
+            std::thread::spawn(move || {
+                let mut s = stream;
+                let mut req_buf = [0u8; 4096];
+                let Ok(n) = s.read(&mut req_buf) else { return };
+                let req = String::from_utf8_lossy(&req_buf[..n]);
+                let mut lines = req.lines();
+                let Some(first_line) = lines.next() else { return };
+                let mut parts = first_line.split_whitespace();
+                let method = parts.next().unwrap_or("GET");
+                let raw_path = parts.next().unwrap_or("/");
+                let clean_path = raw_path.split('?').next().unwrap_or("/");
+                let rel = percent_decode(clean_path.trim_start_matches('/'));
+
+                // Parse optional Range: bytes=start-end
+                let mut range_hdr: Option<(u64, Option<u64>)> = None;
+                for line in lines {
+                    let low = line.to_ascii_lowercase();
+                    if let Some(rest) = low.strip_prefix("range:") {
+                        let rest = rest.trim();
+                        if let Some(spec) = rest.strip_prefix("bytes=") {
+                            if let Some((a, b)) = spec.split_once('-') {
+                                if let Ok(start) = a.trim().parse::<u64>() {
+                                    let end = b.trim().parse::<u64>().ok();
+                                    range_hdr = Some((start, end));
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Prevent directory traversal
+                if rel.contains("..") {
+                    let _ = s.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                    return;
+                }
+
+                let mut files: Vec<(String, u64)> = Vec::new();
+                collect_media_files(Path::new(&root), "", 0, &mut files);
+                files.sort_by(|a, b| a.0.cmp(&b.0));
+
+                if rel.is_empty() {
+                    let mut body = String::from("ArnsOS Host Media Server (use: video http://10.0.2.2:8000/<#id>)\n\n");
+                    for (idx, (name, sz)) in files.iter().enumerate() {
+                        let gb = (*sz as f64) / (1024.0 * 1024.0 * 1024.0);
+                        if gb >= 1.0 {
+                            body.push_str(&format!("[{:2}] {:6.2} GiB  {}\n", idx + 1, gb, name));
+                        } else {
+                            let mb = (*sz as f64) / (1024.0 * 1024.0);
+                            body.push_str(&format!("[{:2}] {:6.1} MiB  {}\n", idx + 1, mb, name));
+                        }
+                    }
+                    let hdr = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nAccept-Ranges: bytes\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = s.write_all(hdr.as_bytes());
+                    if method != "HEAD" {
+                        let _ = s.write_all(body.as_bytes());
+                    }
+                    return;
+                }
+
+                // Resolve either numeric shortcut (`/1`, `/2`, ...) or relative file path
+                let full = if let Ok(idx) = rel.parse::<usize>() {
+                    if idx >= 1 && idx <= files.len() {
+                        Path::new(&root).join(&files[idx - 1].0)
+                    } else {
+                        Path::new(&root).join(&rel)
+                    }
+                } else {
+                    Path::new(&root).join(&rel)
+                };
+                let Ok(mut f) = OpenOptions::new().read(true).open(&full) else {
+                    let _ = s.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                    return;
+                };
+                let Ok(meta) = f.metadata() else { return };
+                let total = meta.len();
+
+                let (start, end, status) = if let Some((st, en_opt)) = range_hdr {
+                    if st >= total {
+                        let hdr = format!(
+                            "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */{}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                            total
+                        );
+                        let _ = s.write_all(hdr.as_bytes());
+                        return;
+                    }
+                    let en = en_opt.unwrap_or(total - 1).min(total - 1);
+                    (st, en, "206 Partial Content")
+                } else {
+                    (0, total.saturating_sub(1), "200 OK")
+                };
+
+                let len = if total == 0 { 0 } else { end - start + 1 };
+                let hdr = if range_hdr.is_some() {
+                    format!(
+                        "HTTP/1.1 {}\r\nContent-Type: application/octet-stream\r\nAccept-Ranges: bytes\r\nContent-Range: bytes {}-{}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        status, start, end, total, len
+                    )
+                } else {
+                    format!(
+                        "HTTP/1.1 {}\r\nContent-Type: application/octet-stream\r\nAccept-Ranges: bytes\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        status, len
+                    )
+                };
+                if s.write_all(hdr.as_bytes()).is_err() || method == "HEAD" {
+                    return;
+                }
+                if f.seek(SeekFrom::Start(start)).is_err() {
+                    return;
+                }
+                let mut buf = vec![0u8; 256 * 1024];
+                let mut rem = len;
+                while rem > 0 {
+                    let want = (rem as usize).min(buf.len());
+                    let Ok(r) = f.read(&mut buf[..want]) else { break };
+                    if r == 0 {
+                        break;
+                    }
+                    if s.write_all(&buf[..r]).is_err() {
+                        break;
+                    }
+                    rem -= r as u64;
+                }
+            });
+        }
+    });
+}
+
 fn main() {
     ensure_disk_image();
     ensure_fat32_image();
     spawn_clipboard_bridge();
 
-    let uefi_mode = std::env::args().any(|a| a == "--uefi");
-    let xhci_hid = std::env::args().any(|a| a == "--xhci-hid");
+    let args: Vec<String> = std::env::args().collect();
+    let uefi_mode = args.iter().any(|a| a == "--uefi");
+    let xhci_hid = args.iter().any(|a| a == "--xhci-hid");
+    let selftest_mode = args.iter().any(|a| a == "--selftest");
+    for i in 1..args.len() {
+        if (args[i] == "--media" || args[i] == "--share") && i + 1 < args.len() {
+            spawn_media_server(args[i + 1].clone());
+        }
+    }
     let boot_path = if uefi_mode {
         env!("UEFI_PATH")
     } else {
@@ -202,6 +403,8 @@ fn main() {
             cmd.args(["-device", "qemu-xhci,id=xhci"]);
         }
     }
+    let host_cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
+    let smp_cores = host_cores.clamp(4, 6).to_string();
     cmd.arg("-drive")
         .arg(format!("format=raw,file={},index=0,media=disk", boot_path))
         .args(["-device", "ich9-ahci,id=ahci"])
@@ -212,19 +415,38 @@ fn main() {
         .args([
             "-cpu", "max",
             "-m", "4G",
-            "-smp", "4",
+            "-smp", &smp_cores,
             "-device", "VGA,vgamem_mb=64",
-            "-nic", "user,model=e1000,hostfwd=tcp::8080-:80,hostfwd=tcp::2121-:21,hostfwd=tcp::2122-:2122,hostfwd=tcp::2222-:22",
             "-device", "ide-hd,drive=arnsdisk,bus=ahci.0",
             "-device", "usb-ehci,id=ehci",
             "-device", "usb-storage,bus=ehci.0,drive=fatdisk",
+            "-accel", "whpx,kernel-irqchip=off",
+        ]);
+    if selftest_mode {
+        cmd.args([
+            "-display", "none",
+            "-serial", "stdio",
+            "-device", "isa-debug-exit,iobase=0xf4,iosize=0x04",
+            "-no-reboot",
+        ]);
+    } else {
+        cmd.args([
+            "-nic", "user,model=e1000,hostfwd=tcp::8080-:80,hostfwd=tcp::2121-:21,hostfwd=tcp::2122-:2122,hostfwd=tcp::2222-:22",
             "-audiodev", "sdl,id=snd0",
             "-machine", "pcspk-audiodev=snd0",
             "-device", "AC97,audiodev=snd0",
-            "-accel", "whpx,kernel-irqchip=off",
         ]);
+    }
 
     let status = cmd.status().expect("Failed to launch qemu-system-x86_64");
+    if selftest_mode {
+        // isa-debug-exit: value 0x10 -> (0x10 << 1) | 1 = 33 (PASS)
+        if status.code() == Some(33) {
+            std::process::exit(0);
+        }
+        eprintln!("[SELFTEST] QEMU exited with unexpected code {:?}", status.code());
+        std::process::exit(1);
+    }
     if !status.success() {
         std::process::exit(status.code().unwrap_or(1));
     }

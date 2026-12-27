@@ -249,6 +249,10 @@ pub fn init() -> bool {
     true
 }
 
+pub fn is_present() -> bool {
+    RTL8125.lock().is_some()
+}
+
 pub fn mac_address() -> Option<[u8; 6]> {
     RTL8125.lock().as_ref().map(|n| n.mac)
 }

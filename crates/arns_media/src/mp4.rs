@@ -26,6 +26,7 @@ pub struct AudioTrack {
 
 pub enum StreamBackend {
     ArnsFs(String),
+    Ntfs(String),
     Http(String),
 }
 
@@ -33,6 +34,7 @@ impl StreamBackend {
     pub fn read_slice(&self, offset: usize, len: usize) -> Option<Vec<u8>> {
         match self {
             StreamBackend::ArnsFs(name) => host::read_file_range(name, offset, len),
+            StreamBackend::Ntfs(path) => host::ntfs_read_file_range(path, offset, len),
             StreamBackend::Http(url) => host::http_fetch_range_with_total(url, offset, len)
                 .ok()
                 .map(|(b, _)| b),
@@ -651,7 +653,34 @@ pub fn try_open_streaming_mp4(name: &str) -> Option<(ParsedVideo, usize)> {
     if file_len <= 32 * 1024 * 1024 {
         return None;
     }
-    let head = host::read_file_range(name, 0, 12)?;
+    try_open_streaming_mp4_with(
+        file_len,
+        "MP4 (Disk Stream)",
+        |off, len| host::read_file_range(name, off, len),
+    )
+}
+
+pub fn try_open_streaming_mp4_ntfs(path: &str) -> Option<(ParsedVideo, usize)> {
+    let file_len = host::ntfs_file_size(path)?;
+    if file_len <= 32 * 1024 * 1024 {
+        return None;
+    }
+    try_open_streaming_mp4_with(
+        file_len,
+        "MP4 (NTFS Stream)",
+        |off, len| host::ntfs_read_file_range(path, off, len),
+    )
+}
+
+fn try_open_streaming_mp4_with<F>(
+    file_len: usize,
+    label: &'static str,
+    read_range: F,
+) -> Option<(ParsedVideo, usize)>
+where
+    F: Fn(usize, usize) -> Option<Vec<u8>>,
+{
+    let head = read_range(0, 12)?;
     if head.len() < 12 || &head[4..8] != b"ftyp" {
         return None;
     }
@@ -659,7 +688,7 @@ pub fn try_open_streaming_mp4(name: &str) -> Option<(ParsedVideo, usize)> {
     let mut steps = 0usize;
     while pos + 8 <= file_len && steps < 64 {
         steps += 1;
-        let hdr_bytes = host::read_file_range(name, pos, 16)?;
+        let hdr_bytes = read_range(pos, 16)?;
         if hdr_bytes.len() < 8 {
             break;
         }
@@ -677,11 +706,11 @@ pub fn try_open_streaming_mp4(name: &str) -> Option<(ParsedVideo, usize)> {
         }
         if &typ == b"moov" {
             let moov_len = sz - hdr;
-            if moov_len > 32 * 1024 * 1024 {
+            if moov_len > 64 * 1024 * 1024 {
                 return None;
             }
-            let moov_bytes = host::read_file_range(name, pos + hdr, moov_len)?;
-            let parsed = parse_mp4_moov(&moov_bytes, file_len, "MP4 (Disk Stream)").ok()?;
+            let moov_bytes = read_range(pos + hdr, moov_len)?;
+            let parsed = parse_mp4_moov(&moov_bytes, file_len, label).ok()?;
             return Some((parsed, file_len));
         }
         pos += sz;

@@ -129,9 +129,13 @@ pub fn draw_loading_card<C: Canvas>(
     );
 }
 
-/// Format seconds as `MM:SS`.
+/// Format seconds as `MM:SS`, or `HH:MM:SS` when >= 1 hour.
 pub fn fmt_mmss(secs: u64) -> alloc::string::String {
-    format!("{:02}:{:02}", secs / 60, secs % 60)
+    if secs >= 3600 {
+        format!("{:02}:{:02}:{:02}", secs / 3600, (secs % 3600) / 60, secs % 60)
+    } else {
+        format!("{:02}:{:02}", secs / 60, secs % 60)
+    }
 }
 
 /// State needed to draw the bottom media player transport & scrub bar.
@@ -158,14 +162,15 @@ pub fn draw_transport_bar<C: Canvas>(
     let time_s = format!("{} / {}", fmt_mmss(st.cur_secs), fmt_mmss(st.total_secs));
     c.draw_text(10, y + 7, &time_s, theme.text.0, theme.text.1, theme.text.2);
 
-    let bar_x = 120usize;
-    let bar_w = w.saturating_sub(240);
+    let bar_x = if st.total_secs >= 3600 { 172usize } else { 120usize };
+    let fr_s = format!("{}/{}", st.cur_frame + 1, st.total_frames);
+    let fr_w = fr_s.len() * 8 + 20;
+    let bar_w = w.saturating_sub(bar_x + fr_w);
     let bar_y = y + 8;
     let pct = (((st.cur_frame + 1) as u64 * 100) / st.total_frames.max(1) as u64).min(100) as usize;
     crate::draw_progress_bar(c, bar_x, bar_y, bar_w, 8, pct, theme.accent, theme);
     c.draw_rect_outline(bar_x, bar_y, bar_w, 8, theme.border.0, theme.border.1, theme.border.2);
 
-    let fr_s = format!("{}/{}", st.cur_frame + 1, st.total_frames);
     let fx = w.saturating_sub(fr_s.len() * 8 + 10);
     c.draw_text(fx, y + 7, &fr_s, 187, 154, 247);
 

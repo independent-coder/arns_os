@@ -44,7 +44,7 @@ pub fn apply_in_loop_filters(cur: &mut CurrentPicture, scratch: &mut crate::deco
         // Whether any coding unit in this picture forbids loop filtering
         // (PCM with `pcm_loop_filter_disabled_flag`, or transquant bypass).
         // Almost never true, and knowing it removes a lookup per sample.
-        let has_bypass = cur.state.any_bypass;
+        let has_bypass = cur.state.any_bypass.load(core::sync::atomic::Ordering::Relaxed);
         // Route: a picture-level capability gate. Any transquant-bypass or
         // PCM-loop-filter-disabled sample anywhere forces the whole picture
         // onto the per-sample scalar path. One-sided: there is no counter for
@@ -187,105 +187,139 @@ fn deblock(planes: &mut [Plane; 3], st: &PicState, sps: &Sps, pps: &Pps) {
     // luma pass. Four full scans become one half-density scan per direction --
     // 4x fewer iterations -- with the order within each plane unchanged, and
     // luma and chroma are different planes so interleaving them cannot interact.
-    for dir in 0..2 {
-        let bs = if dir == 0 { &st.bs_v[..] } else { &st.bs_h[..] };
-        // Vertical edges live on even columns, horizontal edges on even rows.
-        let (ys, ystep, xs, xstep) = if dir == 0 { (0, 1, 2, 2) } else { (2, 2, 0, 1) };
-        let mut y4 = ys;
-        while y4 < h4 {
-            // NOT row-sliced, unlike the strength scan above -- the same
-            // rewrite was applied here and measured +70 instructions for -4
-            // guards, so it was reverted. The difference is density: that scan
-            // visits every 4x4 block and amortises one row slice over `w4`
-            // iterations, while this one is STRIDED (`xstep` 2, and half the
-            // rows) so the same setup serves half as many reads, against a
-            // loop body large enough that five more live slice pointers cost
-            // real registers.
-            let row_bs = &bs[y4 * w4..y4 * w4 + w4];
-            let mut x4 = xs;
-            while x4 < w4 {
-                // Eight strengths at a time while they are all zero. Most of
-                // the map is: edges live on the 8x8 grid and most grid
-                // positions have no edge or `bS == 0`, and this walk visited
-                // every position one byte at a time -- 34.6 M visits a clip
-                // for 4 M filtered segments. `xstep` is 1 or 2 and 8 is a
-                // multiple of both, so the parity of `x4` survives the jump.
-                // Cannot fail: the slice is exactly eight bytes.
-                if x4 + 8 <= w4 && u64::from_ne_bytes(row_bs[x4..x4 + 8].try_into().unwrap()) == 0 {
-                    x4 += 8;
-                    continue;
-                }
-                let b = row_bs[x4];
-                if b == 0 {
-                    x4 += xstep;
-                    continue;
-                }
-                let i = y4 * w4 + x4;
-                let p = if dir == 0 { i - 1 } else { i - w4 };
-                // `x4 << 2`, not `x4 * 4`: the same value (x4 < w4) with no overflow branch.
-                let f = &st.ctb_filter[st.ctb_of(x4 << 2, y4 << 2)];
-                let qp = (st.cell[p].qp_y as i32 + st.cell[i].qp_y as i32 + 1) >> 1;
-                let no_p = st.cell[p].filter_bypass != 0;
-                let no_q = st.cell[i].filter_bypass != 0;
+    let planes_ptr = planes as *mut [Plane; 3] as usize;
 
-                let qb = (qp + ((f.beta_offset_div2 as i32) << 1)).clamp(0, 51);
-                let beta = (BETA_TABLE[qb as usize] as i32) << sh_y;
-                let qt = (qp + 2 * (b as i32 - 1) + ((f.tc_offset_div2 as i32) << 1)).clamp(0, 53);
-                let tc = (TC_TABLE[qt as usize] as i32) << sh_y;
-                // Compile-time gate: this is the per-EDGE path.
-                if accel::census::ALWAYS {
-                    accel::census::arm(&accel::census::RT_DEBLOCK_LUMA);
-                }
-                let pl = &mut planes[0];
-                accel::deblock::luma_edge(&mut pl.data, pl.stride, x4 << 2, y4 << 2, dir, beta, tc, no_p, no_q, max_y);
-
-                // Chroma: bS == 2 on the chroma 8-grid. None at all in 4:0:0.
-                //
-                // Each 4-sample luma segment filters the chroma samples it
-                // covers: 4 >> s lines along the edge. §8.7.2.5.2 reads one bS
-                // and one QP per 4 CHROMA lines, which along a subsampled axis
-                // spans two luma segments -- but both always lie in the same
-                // 8x8-aligned pair of coding blocks on each side (coding blocks
-                // are at least 8x8, and a transform edge on the 8-grid that
-                // stops half-way would need a transform block straddling it),
-                // so the two readings agree and per-segment filtering is exact.
-                // `gx`/`gy` are powers of two: a mask, not a runtime `%`.
-                let on_chroma_grid = if dir == 0 { x4 & (gx - 1) == 0 } else { y4 & (gy - 1) == 0 };
-                if b == 2 && on_chroma_grid && chroma {
-                    if accel::census::ALWAYS {
-                        accel::census::arm(&accel::census::RT_DEBLOCK_CHROMA);
+    // Pass 0 (dir == 0): Vertical edges — parallelize across pairs of 4x4 rows (disjoint luma/chroma rows).
+    {
+        let bs = &st.bs_v[..];
+        let y_pairs = (h4 + 1) / 2;
+        crate::parallel_for(y_pairs, |p0, p1| {
+            let planes = unsafe { &mut *(planes_ptr as *mut [Plane; 3]) };
+            for pair in p0..p1 {
+                for dy in 0..2usize {
+                    let y4 = pair * 2 + dy;
+                    if y4 >= h4 {
+                        break;
                     }
-                    let lines = if dir == 0 { 4 >> sy } else { 4 >> sx };
-                    for c in 1..3usize {
-                        // §8.7.2.5.5: cQpPicOffset is the PPS offset alone,
-                        // and QpC follows ChromaArrayType: Table 8-10 for
-                        // 4:2:0 (which continues as qPi - 6 past 57),
-                        // Min(qPi, 51) otherwise.
-                        let off = if c == 1 { pps.cb_qp_offset } else { pps.cr_qp_offset };
-                        let qpi = qp + off;
-                        let qpc = if cat != 1 {
-                            qpi.min(51)
-                        } else if qpi < 0 {
-                            qpi
-                        } else if qpi > 57 {
-                            qpi - 6
-                        } else {
-                            CHROMA_QP_420[qpi as usize] as i32
-                        };
-                        let qt = (qpc + 2 + ((f.tc_offset_div2 as i32) << 1)).clamp(0, 53);
-                        let tc = (TC_TABLE[qt as usize] as i32) << sh_c;
-                        let (xc, yc) = ((x4 << 2) >> sx, (y4 << 2) >> sy);
-                        if lines == 2 {
-                            filter_chroma_edge::<2>(&mut planes[c], xc, yc, dir, tc, no_p, no_q, bd_c);
-                        } else {
-                            filter_chroma_edge::<4>(&mut planes[c], xc, yc, dir, tc, no_p, no_q, bd_c);
+                    let row_bs = &bs[y4 * w4..y4 * w4 + w4];
+                    let mut x4 = 2usize;
+                    while x4 < w4 {
+                        if x4 + 8 <= w4 && u64::from_ne_bytes(row_bs[x4..x4 + 8].try_into().unwrap()) == 0 {
+                            x4 += 8;
+                            continue;
                         }
+                        let b = row_bs[x4];
+                        if b == 0 {
+                            x4 += 2;
+                            continue;
+                        }
+                        let i = y4 * w4 + x4;
+                        let p = i - 1;
+                        let f = &st.ctb_filter[st.ctb_of(x4 << 2, y4 << 2)];
+                        let qp = (st.cell[p].qp_y as i32 + st.cell[i].qp_y as i32 + 1) >> 1;
+                        let no_p = st.cell[p].filter_bypass != 0;
+                        let no_q = st.cell[i].filter_bypass != 0;
+
+                        let qb = (qp + ((f.beta_offset_div2 as i32) << 1)).clamp(0, 51);
+                        let beta = (BETA_TABLE[qb as usize] as i32) << sh_y;
+                        let qt = (qp + 2 * (b as i32 - 1) + ((f.tc_offset_div2 as i32) << 1)).clamp(0, 53);
+                        let tc = (TC_TABLE[qt as usize] as i32) << sh_y;
+                        let pl = &mut planes[0];
+                        accel::deblock::luma_edge(&mut pl.data, pl.stride, x4 << 2, y4 << 2, 0, beta, tc, no_p, no_q, max_y);
+
+                        if b == 2 && (x4 & (gx - 1) == 0) && chroma {
+                            let lines = 4 >> sy;
+                            for c in 1..3usize {
+                                let off = if c == 1 { pps.cb_qp_offset } else { pps.cr_qp_offset };
+                                let qpi = qp + off;
+                                let qpc = if cat != 1 {
+                                    qpi.min(51)
+                                } else if qpi < 0 {
+                                    qpi
+                                } else if qpi > 57 {
+                                    qpi - 6
+                                } else {
+                                    CHROMA_QP_420[qpi as usize] as i32
+                                };
+                                let qt = (qpc + 2 + ((f.tc_offset_div2 as i32) << 1)).clamp(0, 53);
+                                let tc = (TC_TABLE[qt as usize] as i32) << sh_c;
+                                let (xc, yc) = ((x4 << 2) >> sx, (y4 << 2) >> sy);
+                                if lines == 2 {
+                                    filter_chroma_edge::<2>(&mut planes[c], xc, yc, 0, tc, no_p, no_q, bd_c);
+                                } else {
+                                    filter_chroma_edge::<4>(&mut planes[c], xc, yc, 0, tc, no_p, no_q, bd_c);
+                                }
+                            }
+                        }
+                        x4 += 2;
                     }
                 }
-                x4 += xstep;
             }
-            y4 += ystep;
-        }
+        });
+    }
+
+    // Pass 1 (dir == 1): Horizontal edges — parallelize across pairs of 4x4 columns (disjoint luma/chroma cols).
+    {
+        let bs = &st.bs_h[..];
+        let x_pairs = (w4 + 1) / 2;
+        crate::parallel_for(x_pairs, |p0, p1| {
+            let planes = unsafe { &mut *(planes_ptr as *mut [Plane; 3]) };
+            for pair in p0..p1 {
+                for dx in 0..2usize {
+                    let x4 = pair * 2 + dx;
+                    if x4 >= w4 {
+                        break;
+                    }
+                    let mut y4 = 2usize;
+                    while y4 < h4 {
+                        let i = y4 * w4 + x4;
+                        let b = bs[i];
+                        if b == 0 {
+                            y4 += 2;
+                            continue;
+                        }
+                        let p = i - w4;
+                        let f = &st.ctb_filter[st.ctb_of(x4 << 2, y4 << 2)];
+                        let qp = (st.cell[p].qp_y as i32 + st.cell[i].qp_y as i32 + 1) >> 1;
+                        let no_p = st.cell[p].filter_bypass != 0;
+                        let no_q = st.cell[i].filter_bypass != 0;
+
+                        let qb = (qp + ((f.beta_offset_div2 as i32) << 1)).clamp(0, 51);
+                        let beta = (BETA_TABLE[qb as usize] as i32) << sh_y;
+                        let qt = (qp + 2 * (b as i32 - 1) + ((f.tc_offset_div2 as i32) << 1)).clamp(0, 53);
+                        let tc = (TC_TABLE[qt as usize] as i32) << sh_y;
+                        let pl = &mut planes[0];
+                        accel::deblock::luma_edge(&mut pl.data, pl.stride, x4 << 2, y4 << 2, 1, beta, tc, no_p, no_q, max_y);
+
+                        if b == 2 && (y4 & (gy - 1) == 0) && chroma {
+                            let lines = 4 >> sx;
+                            for c in 1..3usize {
+                                let off = if c == 1 { pps.cb_qp_offset } else { pps.cr_qp_offset };
+                                let qpi = qp + off;
+                                let qpc = if cat != 1 {
+                                    qpi.min(51)
+                                } else if qpi < 0 {
+                                    qpi
+                                } else if qpi > 57 {
+                                    qpi - 6
+                                } else {
+                                    CHROMA_QP_420[qpi as usize] as i32
+                                };
+                                let qt = (qpc + 2 + ((f.tc_offset_div2 as i32) << 1)).clamp(0, 53);
+                                let tc = (TC_TABLE[qt as usize] as i32) << sh_c;
+                                let (xc, yc) = ((x4 << 2) >> sx, (y4 << 2) >> sy);
+                                if lines == 2 {
+                                    filter_chroma_edge::<2>(&mut planes[c], xc, yc, 1, tc, no_p, no_q, bd_c);
+                                } else {
+                                    filter_chroma_edge::<4>(&mut planes[c], xc, yc, 1, tc, no_p, no_q, bd_c);
+                                }
+                            }
+                        }
+                        y4 += 2;
+                    }
+                }
+            }
+        });
     }
 }
 
@@ -503,9 +537,11 @@ fn sao(planes: &mut [Plane; 3], st: &PicState, sps: &Sps, pps: &Pps, scratch: &m
             }
         }
         let src = &scratch[..];
-        let dst = &mut planes[c];
+        let dst_ptr = &mut planes[c] as *mut Plane as usize;
         let (csx, csy) = (ctb >> sx, ctb >> sy);
-        for ry in 0..st.ctb_h {
+        crate::parallel_for(st.ctb_h, |ry0, ry1| {
+            let dst = unsafe { &mut *(dst_ptr as *mut Plane) };
+            for ry in ry0..ry1 {
             for rx in 0..st.ctb_w {
                 let rs = ry * st.ctb_w + rx;
                 if st.slice_addr[rs] < 0 {
@@ -708,7 +744,8 @@ fn sao(planes: &mut [Plane; 3], st: &PicState, sps: &Sps, pps: &Pps, scratch: &m
                     }
                 }
             }
-        }
+            }
+        });
     }
 }
 

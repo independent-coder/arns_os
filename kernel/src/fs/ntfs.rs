@@ -766,6 +766,47 @@ pub fn read_file_head(path: &str, max_bytes: usize) -> Result<(Vec<u8>, usize), 
     Ok((out, real_size))
 }
 
+/// Return the byte size of an NTFS file without reading its contents.
+pub fn file_size(path: &str) -> Result<u64, &'static str> {
+    let st = NTFS.lock();
+    let vol = st.volumes.get(st.active).ok_or("No NTFS volume mounted")?;
+    let (mft, is_dir) = vol.resolve_path(path).ok_or("NTFS file not found")?;
+    if is_dir {
+        return Err("Cannot stat a directory as file");
+    }
+    let rec = vol.read_mft_record(mft).ok_or("Failed to read MFT record")?;
+    let (_, _, real_size) = vol.resolve_data_stream(&rec)?;
+    Ok(real_size as u64)
+}
+
+/// Stream a byte range `[offset .. offset + out.len()]` from an NTFS file directly from disk.
+pub fn read_file_range(path: &str, offset: u64, out: &mut [u8]) -> Result<usize, &'static str> {
+    let st = NTFS.lock();
+    let vol = st.volumes.get(st.active).ok_or("No NTFS volume mounted")?;
+    let (mft, is_dir) = vol.resolve_path(path).ok_or("NTFS file not found")?;
+    if is_dir {
+        return Err("Cannot read a directory");
+    }
+    let rec = vol.read_mft_record(mft).ok_or("Failed to read MFT record")?;
+    let (resident, runs, real_size) = vol.resolve_data_stream(&rec)?;
+    let fsize = real_size as u64;
+    if offset >= fsize || out.is_empty() {
+        return Ok(0);
+    }
+    let take = (fsize - offset).min(out.len() as u64) as usize;
+    if let Some(res) = resident {
+        let start = offset as usize;
+        let end = (start + take).min(res.len());
+        let n = end.saturating_sub(start);
+        out[..n].copy_from_slice(&res[start..end]);
+        return Ok(n);
+    }
+    if take > 0 && !vol.read_runs_bytes(&runs, offset, &mut out[..take]) {
+        return Err("Disk read failed while streaming NTFS range");
+    }
+    Ok(take)
+}
+
 /// Safe in-place overwrite of an existing non-resident NTFS file (requires `-allow-write-access`).
 /// Never alters `$MFT` allocation or `$Bitmap`, keeping Windows metadata 100% intact.
 pub fn write_file_inplace(path: &str, data: &[u8]) -> Result<(), &'static str> {

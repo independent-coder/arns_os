@@ -576,6 +576,181 @@ impl<'a, const R: bool> SliceDecoder<'a, R> {
         }
     }
 
+    /// Decode a slice segment, automatically using lock-free SMP WPP (Wavefront Parallel Processing)
+    /// across CTB rows when `allow_wpp_par` is true and the slice has per-row WPP entry points.
+    pub fn decode_auto(inp: SliceInputs<'a>, allow_wpp_par: bool) -> Result<()> {
+        let ctb_w = inp.st.ctb_w;
+        let ctb_h = inp.st.ctb_h;
+        let seg_addr = inp.sh.segment_address as usize;
+        let can_wpp = allow_wpp_par
+            && crate::parallel_workers() > 1
+            && inp.pps.entropy_coding_sync_enabled
+            && !inp.pps.tiles_enabled
+            && !inp.sh.dependent_slice_segment
+            && ctb_w >= 4
+            && seg_addr % ctb_w == 0
+            && !inp.sh.entry_point_offsets.is_empty();
+
+        if !can_wpp {
+            return Self::new(inp).and_then(Self::decode);
+        }
+
+        let start_row = seg_addr / ctb_w;
+        // Build substream RBSP offsets (identical to SliceDecoder::new)
+        let rbsp = inp.rbsp;
+        let mut substreams = Vec::with_capacity(inp.sh.entry_point_offsets.len() + 1);
+        substreams.push(inp.sh.data_offset);
+        let mut esc = {
+            let mut e = inp.sh.data_offset;
+            for &p in &rbsp.epb_pos {
+                if p <= e {
+                    e += 1;
+                } else {
+                    break;
+                }
+            }
+            e
+        };
+        for &off in &inp.sh.entry_point_offsets {
+            esc += off as usize;
+            let r = rbsp.escaped_to_rbsp(esc);
+            if r > rbsp.data.len() {
+                return Self::new(inp).and_then(Self::decode);
+            }
+            substreams.push(r);
+        }
+
+        let num_rows = substreams.len();
+        if num_rows < 2 || start_row + num_rows > ctb_h {
+            return Self::new(inp).and_then(Self::decode);
+        }
+
+        // Wavefront synchronization:
+        // `row_done[r]` stores the highest CTB column `rx` finished on local row `r` (-1 = none).
+        // `wpp_ctxs[r]` stores the saved CABAC context after CTB `rx == 1` of local row `r`.
+        struct SyncCtxSlot(core::cell::UnsafeCell<Option<Contexts>>);
+        unsafe impl Sync for SyncCtxSlot {}
+
+        let row_done: Vec<core::sync::atomic::AtomicI32> = (0..num_rows)
+            .map(|_| core::sync::atomic::AtomicI32::new(-1))
+            .collect();
+        let wpp_ctxs: Vec<SyncCtxSlot> = (0..num_rows)
+            .map(|_| SyncCtxSlot(core::cell::UnsafeCell::new(None)))
+            .collect();
+        let next_row = core::sync::atomic::AtomicUsize::new(0);
+        let had_err = core::sync::atomic::AtomicBool::new(false);
+
+        let pic_ptr = inp.pic as *mut Picture as usize;
+        let st_ptr = inp.st as *mut PicState as usize;
+        let sps = inp.sps;
+        let pps = inp.pps;
+        let sh = inp.sh;
+        let tiles = inp.tiles;
+        let scaling = inp.scaling;
+        let refs = inp.refs;
+        let poc = inp.poc;
+        let ablate = inp.ablate;
+        let slice_addr_rs = inp.slice_addr_rs;
+        let slice_idx = inp.slice_idx;
+        let log2_ctb = inp.st.log2_ctb;
+
+        let workers = crate::parallel_workers().min(num_rows);
+        crate::parallel_for(workers, |_w0, _w1| {
+            let mut local_store = CtxStore::default();
+            let worker_inp = SliceInputs {
+                sps,
+                pps,
+                sh,
+                tiles,
+                pic: unsafe { &mut *(pic_ptr as *mut Picture) },
+                st: unsafe { &mut *(st_ptr as *mut PicState) },
+                store: &mut local_store,
+                rbsp,
+                scaling,
+                refs,
+                poc,
+                ablate,
+                slice_addr_rs,
+                slice_idx,
+            };
+            let Ok(mut dec) = SliceDecoder::<R>::new(worker_inp) else {
+                had_err.store(true, core::sync::atomic::Ordering::Relaxed);
+                return;
+            };
+            loop {
+                if had_err.load(core::sync::atomic::Ordering::Relaxed) {
+                    break;
+                }
+                let local_row = next_row.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+                if local_row >= num_rows {
+                    break;
+                }
+                let ry = start_row + local_row;
+                dec.cab.reinit_at(substreams[local_row]);
+                dec.qp_prev_reset = true;
+                dec.qp_y = sh.slice_qp;
+                dec.qp_y_pred = sh.slice_qp;
+                dec.last_cu_qp = sh.slice_qp;
+                dec.is_cu_qp_delta_coded = false;
+                dec.cu_qp_delta_val = 0;
+                dec.is_cu_chroma_qp_offset_coded = false;
+                dec.cu_qp_offset_c = [0, 0];
+
+                for rx in 0..ctb_w {
+                    if local_row > 0 {
+                        let need = (rx + 1).min(ctb_w - 1) as i32;
+                        while row_done[local_row - 1].load(core::sync::atomic::Ordering::Acquire) < need {
+                            if had_err.load(core::sync::atomic::Ordering::Relaxed) {
+                                row_done[local_row].store(ctb_w as i32, core::sync::atomic::Ordering::Release);
+                                return;
+                            }
+                            core::hint::spin_loop();
+                        }
+                    }
+                    if rx == 0 {
+                        if local_row > 0 {
+                            if let Some(ref saved) = unsafe { &*wpp_ctxs[local_row - 1].0.get() } {
+                                dec.cab.ctx = saved.clone();
+                            } else {
+                                dec.cab.ctx = Contexts::init(dec.init_type, dec.sh.slice_qp);
+                            }
+                        } else {
+                            dec.cab.ctx = Contexts::init(dec.init_type, dec.sh.slice_qp);
+                        }
+                    }
+                    let rs = ry * ctb_w + rx;
+                    dec.st.slice_addr[rs] = slice_addr_rs;
+                    let x0 = rx << log2_ctb;
+                    let y0 = ry << log2_ctb;
+                    if dec.decode_ctu(rs, x0, y0).is_err() {
+                        had_err.store(true, core::sync::atomic::Ordering::Relaxed);
+                        row_done[local_row].store(ctb_w as i32, core::sync::atomic::Ordering::Release);
+                        return;
+                    }
+                    dec.st.ctb_done[rs] = true;
+                    if rx == 1 {
+                        unsafe {
+                            *wpp_ctxs[local_row].0.get() = Some(dec.cab.ctx.clone());
+                        }
+                    }
+                    row_done[local_row].store(rx as i32, core::sync::atomic::Ordering::Release);
+
+                    let end_of_seg = dec.cab.terminate();
+                    if end_of_seg {
+                        break;
+                    }
+                }
+                row_done[local_row].store(ctb_w as i32, core::sync::atomic::Ordering::Release);
+            }
+        });
+
+        if had_err.load(core::sync::atomic::Ordering::Relaxed) {
+            Err(Error::invalid("WPP parallel slice decode failed"))
+        } else {
+            Ok(())
+        }
+    }
+
     fn decode_ctu(&mut self, rs: usize, x0: usize, y0: usize) -> Result<()> {
         // Per CTU, so `parse` is everything the entropy and syntax layer does
         // for this CTU MINUS the stages timed separately inside it.
@@ -841,7 +1016,7 @@ impl<'a, const R: bool> SliceDecoder<'a, R> {
             _pad: [0; 2],
         };
         if self.cu_transquant_bypass {
-            self.st.any_bypass = true;
+            self.st.any_bypass.store(true, core::sync::atomic::Ordering::Relaxed);
         }
 
         if skip {
@@ -883,7 +1058,7 @@ impl<'a, const R: bool> SliceDecoder<'a, R> {
             if pcm {
                 if self.sps.pcm_loop_filter_disabled {
                     PicState::fill4_with(&mut self.st.cell, w4, x0, y0, n, n, |c| c.filter_bypass = 1);
-                    self.st.any_bypass = true;
+                    self.st.any_bypass.store(true, core::sync::atomic::Ordering::Relaxed);
                 }
                 self.pcm_samples(x0, y0, n)?;
             } else {

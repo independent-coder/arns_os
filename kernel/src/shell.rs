@@ -9,7 +9,6 @@ use crate::interrupts;
 use crate::vga_buffer::{self, Color};
 use crate::{print, println};
 
-const PROMPT_LEN: usize = 6;    // "arns> "
 const BUFFER_SIZE: usize = 2048; // Supports long signed HLS/CDN URLs, JWT keys & shell pipelines
 
 /// Format a byte count automatically into human-readable units (`B`, `KiB`, `MiB`, `GiB`).
@@ -37,8 +36,8 @@ pub fn fmt_size(bytes: u64) -> String {
 const COMMANDS: &[&str] = &[
     "aaz", "about", "ai", "append", "arnsmpeg", "audio", "bb", "beep", "bench", "bg", "breakout", "browse", "btc", "bytebeat", "calc", "cat", "cd", "clear", "color", "cpuid", "crunch", "curl",
     "date", "df", "dirstat", "dither", "ditherboy", "windirstat", "dhcp", "echo", "edit", "env", "excel", "explorer", "fat32", "fetch", "ffmpeg", "files", "fire", "fluid", "fm", "font", "fps", "ftpd", "galaxy", "space", "nebula", "gameboy", "gargantua", "gb", "getexif", "gfx", "graph", "grep", "hash", "hasher", "checksum", "head", "help", "hex", "hexdump", "history", "htop", "httpd", "httpget", "js", "keymap", "kill", "locale", "ls", "lsblk", "lspci", "lsusb", "mandel", "mandelbulb", "bulb", "smoke", "bh", "blackhole", "pathtrace", "pt",
-    "matrix", "mem", "miner", "mkdir", "mkfile", "mute", "mv", "net", "nslookup", "ntfs", "paint", "panic", "piano", "ping", "play", "ps", "pwd", "raster", "raycast", "reboot", "ren", "rename", "res", "rm", "rmdir", "run", "sand", "scale", "seigneurie", "service", "set", "snake", "sort", "sortviz", "sound", "spawn",
-    "speedtest", "splash", "ss", "sshd", "sync", "table", "time", "timezone", "top", "torrent", "touch", "tz", "unset", "unzip", "uptime", "video", "view", "wm", "write", "zip",
+    "matrix", "mem", "miner", "mkdir", "mkfile", "mute", "mv", "net", "nslookup", "ntfs", "paint", "panic", "piano", "ping", "play", "ps", "pwd", "raster", "raycast", "reboot", "ren", "rename", "res", "rm", "rmdir", "run", "sand", "say", "scale", "seigneurie", "service", "set", "snake", "sort", "sortviz", "sound", "spawn", "speak",
+    "speedtest", "splash", "ss", "sshd", "sync", "table", "time", "timezone", "top", "torrent", "touch", "tts", "tz", "unset", "unzip", "uptime", "video", "view", "wm", "write", "zip",
     "screenshot", "sheet",
 ];
 
@@ -338,6 +337,7 @@ pub fn handle_key(key: DecodedKey) {
                 && !crate::seigneurie::is_active()
                 && !crate::gb::is_active()
                 && !crate::bytebeat::is_active()
+                && !crate::speak::is_active()
                 && !crate::dither::is_active()
                 && !crate::miner::is_active()
                 && !crate::hasher::is_active()
@@ -611,6 +611,8 @@ pub fn exec_remote(line: &str) -> String {
             | "gameboy"
             | "bytebeat"
             | "bb"
+            | "speak"
+            | "tts"
             | "dither"
             | "ditherboy"
             | "miner"
@@ -1010,6 +1012,15 @@ fn run_pipe_filter(cmd: &str, arg: &str, stdin: &str) -> bool {
             print!("{}", stdin);
             true
         }
+        "say" => {
+            let full = if arg.trim().is_empty() {
+                alloc::format!("\"{}\"", stdin.replace('\n', " "))
+            } else {
+                alloc::format!("{} \"{}\"", arg.trim(), stdin.replace('\n', " "))
+            };
+            crate::speak::run_say(&full);
+            true
+        }
         _ => false,
     }
 }
@@ -1110,7 +1121,7 @@ fn execute_single(line: &str) {
         if matches!(
             first,
             "wm" | "snake" | "breakout" | "paint" | "mandel" | "fire" | "matrix"
-                | "raycast" | "sand" | "seigneurie" | "gb" | "gameboy" | "bytebeat" | "bb" | "dither" | "ditherboy" | "miner" | "btc" | "hasher" | "hash" | "checksum" | "piano" | "edit" | "sheet" | "excel"
+                | "raycast" | "sand" | "seigneurie" | "gb" | "gameboy" | "bytebeat" | "bb" | "speak" | "tts" | "dither" | "ditherboy" | "miner" | "btc" | "hasher" | "hash" | "checksum" | "piano" | "edit" | "sheet" | "excel"
                 | "hex" | "hexdump" | "htop" | "top" | "sort" | "sortviz" | "video" | "playvid" | "view" | "raster"
                 | "graph" | "browse" | "web" | "gfx" | "clear" | "reboot" | "panic"
         ) {
@@ -1164,7 +1175,8 @@ fn execute_single(line: &str) {
                         ("service <cmd>", "Background services (httpd|ftpd|sshd|netd|autosave)"),
                         ("df / mem", "ArnsFS disk & dynamic physical RAM heap stats"),
                         ("bench", "CPU, RAM & fixed-point cycle benchmarks"),
-                        ("uptime / date", "Uptime & hardware RTC date/time"),
+                        ("uptime / date / time", "Uptime, hardware RTC date/time & timezone (tz)"),
+                        ("res / font / keymap", "Live display resolution, font & keyboard layout"),
                         ("clear / splash", "Clear console / show splash logo"),
                         ("panic / reboot", "Trigger panic demo / reboot system"),
                     ],
@@ -1180,6 +1192,14 @@ fn execute_single(line: &str) {
                         ("ftpd [port]", "RFC 959 FTP Server (TCP :21, PASV :2122)"),
                         ("sshd [port]", "Pure-Rust SSH-2 Server (TCP :22, ECDH-P256)"),
                         ("browse [url]", "ArnsWeb HD graphical HTML/HTTPS browser"),
+                        ("torrent <file|url>", "BitTorrent client (BEP 3 / tracker / peer wire)"),
+                    ],
+                ),
+                "ai" => print_help_table(
+                    "LOCAL AI & LLM",
+                    &[
+                        ("ai / llm", "ArnsAI local GGUF/transformer inference & chat"),
+                        ("speak <text>", "ArnsSpeak offline formant TTS synthesizer"),
                     ],
                 ),
                 "audio" => print_help_table(
@@ -1224,7 +1244,10 @@ fn execute_single(line: &str) {
                         ("arnsmpeg / ffmpeg", "Universal media transcoder & compressor (Img/Aud/AVI/.az)"),
                         ("zip / unzip", "ArnsZip (.az) LZ77 + CRC32 (glob/regex)"),
                         ("getexif <file>", "EXIF/JPEG/PNG/BMP/IAZ/WAV/MP3/AAZ1 (glob)"),
-                        ("fat32 <cmd>", "FAT32 admin CLI (info|mount|import|export)"),
+                        ("fat32 / ntfs <cmd>", "FAT32 / NTFS admin CLI (info|mount|import|export)"),
+                        ("exec <elf>", "Execute a Ring 3 x86_64 ELF user binary"),
+                        ("compile <in.as> [out]", "Compile ArnsScript to native x86_64 Ring 3 ELF64"),
+                        ("asm <in.asm> [out]", "Assemble x86_64 assembly to Ring 3 ELF64"),
                     ],
                 ),
                 "gfx" => print_help_table(
@@ -1239,6 +1262,7 @@ fn execute_single(line: &str) {
                         ("play [file|stop]", "ArnsPlayer HD 2.0 audio player & real-time visualizer"),
                         ("ss / screenshot", "Super-HD PNG/JPG/IAZ/BMP screenshot (F12 / Shift+F12=JPG)"),
                         ("paint [file]", "ArnsPaint HD pixel-art (.iaz & .bmp)"),
+                        ("fonted", "ArnsFontEd 8x8 bitmap font editor"),
                         ("browse [url]", "ArnsWeb HD HTML/HTTPS browser"),
                         ("raster", "ArnsRasterPlayground GDI BitBlt/PatBlt 60 FPS"),
                         ("blackhole", "General Relativity Schwarzschild Black Hole (bh / gargantua)"),
@@ -1261,6 +1285,7 @@ fn execute_single(line: &str) {
                         ("seigneurie", "La Seigneurie — Nouvelle-France (1665) sim"),
                         ("gb / gameboy", "ArnsGB — Pure-Rust Game Boy (DMG) emulator (.gb/.sav)"),
                         ("bytebeat / bb", "ArnsByteBeat Studio — Real-time ByteBeat synth & fractal"),
+                        ("speak / tts / say", "ArnsSpeak — Pure-Rust Klatt-80 FR/EN speech & singing synth"),
                         ("dither / ditherboy", "ArnsDither — DitherBoy retro dithering & palette studio"),
                         ("miner / btc", "ArnsMiner — Multi-core SMP Bitcoin SHA-256d & Stratum miner"),
                         ("hasher / hash", "ArnsHasher — 8-algorithm file hasher, comparator & verifier"),
@@ -1979,27 +2004,137 @@ fn execute_single(line: &str) {
         "torrent" => {
             crate::net::torrent::run(arg);
         }
+        "asm" => {
+            if arg.is_empty() {
+                println!("Usage: asm <source.asm> [out.elf]");
+            } else {
+                let mut parts = arg.split_whitespace();
+                let src_arg = parts.next().unwrap_or("");
+                let out_arg = parts.next();
+                let bytes_opt = if let Some(sub) = src_arg.strip_prefix("/fat/") {
+                    crate::fat32::read_file(sub).ok()
+                } else {
+                    crate::ramfs::read(&resolve_arns_path(src_arg)).or_else(|| crate::ramfs::read(src_arg))
+                };
+                match bytes_opt {
+                    None => {
+                        vga_buffer::set_color(Color::LightRed, Color::Black);
+                        println!("asm: file not found: '{}'", src_arg);
+                        vga_buffer::clear_color();
+                    }
+                    Some(bytes) => match core::str::from_utf8(&bytes) {
+                        Err(_) => {
+                            vga_buffer::set_color(Color::LightRed, Color::Black);
+                            println!("asm: source file is not valid UTF-8");
+                            vga_buffer::clear_color();
+                        }
+                        Ok(src) => match arns_cc::assemble_x86_64_to_elf(src) {
+                            Ok(elf) => {
+                                let out_name = if let Some(o) = out_arg {
+                                    resolve_arns_path(o)
+                                } else {
+                                    let stem = src_arg.strip_suffix(".asm").unwrap_or(src_arg);
+                                    resolve_arns_path(&alloc::format!("{}.elf", stem))
+                                };
+                                crate::ramfs::write(&out_name, &elf);
+                                vga_buffer::set_color(Color::LightGreen, Color::Black);
+                                println!(
+                                    "asm: OK -> '{}' ({} bytes x86_64 ELF64). Run with: exec {}",
+                                    out_name,
+                                    elf.len(),
+                                    out_name
+                                );
+                                vga_buffer::clear_color();
+                            }
+                            Err(e) => {
+                                vga_buffer::set_color(Color::LightRed, Color::Black);
+                                println!("asm error: {}", e);
+                                vga_buffer::clear_color();
+                            }
+                        },
+                    },
+                }
+            }
+        }
+        "compile" => {
+            if arg.is_empty() {
+                println!("Usage: compile <source.as> [out.elf]");
+            } else {
+                let mut parts = arg.split_whitespace();
+                let src_arg = parts.next().unwrap_or("");
+                let out_arg = parts.next();
+                let bytes_opt = if let Some(sub) = src_arg.strip_prefix("/fat/") {
+                    crate::fat32::read_file(sub).ok()
+                } else {
+                    crate::ramfs::read(&resolve_arns_path(src_arg)).or_else(|| crate::ramfs::read(src_arg))
+                };
+                match bytes_opt {
+                    None => {
+                        vga_buffer::set_color(Color::LightRed, Color::Black);
+                        println!("compile: file not found: '{}'", src_arg);
+                        vga_buffer::clear_color();
+                    }
+                    Some(bytes) => match core::str::from_utf8(&bytes) {
+                        Err(_) => {
+                            vga_buffer::set_color(Color::LightRed, Color::Black);
+                            println!("compile: source file is not valid UTF-8");
+                            vga_buffer::clear_color();
+                        }
+                        Ok(src) => match arns_cc::compile_arnsscript_to_elf(src) {
+                            Ok(elf) => {
+                                let out_name = if let Some(o) = out_arg {
+                                    resolve_arns_path(o)
+                                } else {
+                                    let stem = src_arg.strip_suffix(".as").unwrap_or(src_arg);
+                                    resolve_arns_path(&alloc::format!("{}.elf", stem))
+                                };
+                                crate::ramfs::write(&out_name, &elf);
+                                vga_buffer::set_color(Color::LightGreen, Color::Black);
+                                println!(
+                                    "compile: OK -> '{}' ({} bytes x86_64 ELF64). Run with: exec {}",
+                                    out_name,
+                                    elf.len(),
+                                    out_name
+                                );
+                                vga_buffer::clear_color();
+                            }
+                            Err(e) => {
+                                vga_buffer::set_color(Color::LightRed, Color::Black);
+                                println!("compile error: {}", e);
+                                vga_buffer::clear_color();
+                            }
+                        },
+                    },
+                }
+            }
+        }
         "exec" => {
             if arg.is_empty() {
-                println!("Usage: exec <file.elf>  (or ./<file.elf>)");
+                println!("Usage: exec <file.elf> [args...]  (or ./<file.elf> [args...])");
                 println!("Built-in Ring 3 ELF64 demos: 'exec hello.elf', 'exec crash.elf'");
             } else {
-                let target = arg.trim();
-                let data_opt = if target.starts_with("/fat/") {
-                    crate::fat32::read_file(&target[4..]).ok()
+                let mut parts = arg.trim().splitn(2, char::is_whitespace);
+                let target = parts.next().unwrap_or("").trim();
+                let elf_args = parts.next().unwrap_or("").trim();
+                let data_opt = if let Some(sub) = target.strip_prefix("/fat/") {
+                    crate::fat32::read_file(sub).ok()
+                } else if let Some(sub) = target.strip_prefix("/ntfs/") {
+                    crate::ntfs::read_file(sub).ok()
                 } else {
-                    let (in_fat, fcwd) = {
+                    let (in_fat, fcwd, in_ntfs, ncwd) = {
                         let s = SHELL.lock();
-                        (s.in_fat32, s.fat_cwd.clone())
+                        (s.in_fat32, s.fat_cwd.clone(), s.in_ntfs, s.ntfs_cwd.clone())
                     };
-                    if in_fat {
+                    if in_ntfs {
+                        crate::ntfs::read_file(&resolve_fat_path(&ncwd, target)).ok()
+                    } else if in_fat {
                         crate::fat32::read_file(&resolve_fat_path(&fcwd, target)).ok()
                     } else {
                         crate::ramfs::read(&resolve_arns_path(target))
                     }
                 };
                 match data_opt {
-                    Some(elf_bytes) => match crate::user::exec_elf(&elf_bytes) {
+                    Some(elf_bytes) => match crate::user::exec_elf_with_args(&elf_bytes, elf_args) {
                         Ok(code) => {
                             vga_buffer::set_color(Color::LightCyan, Color::Black);
                             println!("[Ring 3] '{}' exited with code {}", target, code);
@@ -4014,6 +4149,12 @@ fn execute_single(line: &str) {
         "bytebeat" | "bb" => {
             crate::bytebeat::start(arg);
         }
+        "speak" | "tts" => {
+            crate::speak::start(arg);
+        }
+        "say" => {
+            crate::speak::run_say(arg);
+        }
         "dither" | "ditherboy" => {
             let opt = if arg.is_empty() { None } else { Some(arg) };
             crate::dither::start(opt);
@@ -4155,21 +4296,23 @@ fn execute_single(line: &str) {
         _ => {
             if let Some(target) = cmd.strip_prefix("./") {
                 if target.is_empty() {
-                    println!("Usage: ./<file.elf>");
+                    println!("Usage: ./<file.elf> [args...]");
                 } else {
                     let data_opt = {
-                        let (in_fat, fcwd) = {
+                        let (in_fat, fcwd, in_ntfs, ncwd) = {
                             let s = SHELL.lock();
-                            (s.in_fat32, s.fat_cwd.clone())
+                            (s.in_fat32, s.fat_cwd.clone(), s.in_ntfs, s.ntfs_cwd.clone())
                         };
-                        if in_fat {
+                        if in_ntfs {
+                            crate::ntfs::read_file(&resolve_fat_path(&ncwd, target)).ok()
+                        } else if in_fat {
                             crate::fat32::read_file(&resolve_fat_path(&fcwd, target)).ok()
                         } else {
                             crate::ramfs::read(&resolve_arns_path(target))
                         }
                     };
                     match data_opt {
-                        Some(elf_bytes) => match crate::user::exec_elf(&elf_bytes) {
+                        Some(elf_bytes) => match crate::user::exec_elf_with_args(&elf_bytes, arg.trim()) {
                             Ok(code) => {
                                 vga_buffer::set_color(Color::LightCyan, Color::Black);
                                 println!("[Ring 3] '{}' exited with code {}", target, code);

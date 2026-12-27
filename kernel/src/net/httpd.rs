@@ -227,7 +227,7 @@ impl HttpdServer {
             let ihl = ((ip_hdr[0] & 0x0F) as usize) * 4;
             let ip_total_len = u16::from_be_bytes([ip_hdr[2], ip_hdr[3]]) as usize;
             let ip_end = ip_total_len.min(ip_hdr.len());
-            if ip_hdr[9] != IP_PROTO_TCP || ip_end < ihl + 20 {
+            if ihl < 20 || ip_hdr[9] != IP_PROTO_TCP || ip_end < ihl + 20 {
                 continue;
             }
 
@@ -243,7 +243,7 @@ impl HttpdServer {
 
             let seg_seq = u32::from_be_bytes([tcp[4], tcp[5], tcp[6], tcp[7]]);
             let data_off = ((tcp[12] >> 4) as usize) * 4;
-            if data_off > tcp.len() {
+            if data_off < 20 || data_off > tcp.len() {
                 continue;
             }
             let flags = tcp[13];
@@ -285,8 +285,15 @@ impl HttpdServer {
                     });
                 }
 
+                const MAX_HTTP_RX_BYTES: usize = 8 * 1024 * 1024;
                 let c = self.conn.as_mut().unwrap();
                 if seg_seq == c.srv_ack {
+                    if c.rx_buf.len().saturating_add(payload.len()) > MAX_HTTP_RX_BYTES {
+                        let resp = b"HTTP/1.1 413 Payload Too Large\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
+                        let _ = send_tcp_segment(client_ip, port, client_port, c.srv_seq, c.srv_ack, 0x19, resp);
+                        self.conn = None;
+                        continue;
+                    }
                     c.rx_buf.extend_from_slice(payload);
                     c.srv_ack = c.srv_ack.wrapping_add(payload.len() as u32);
                 }
