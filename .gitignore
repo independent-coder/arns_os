@@ -22,3 +22,4 @@ fat32_disk.img
 arns_os_code.txt
 
 **/target/
+crates/**/Cargo.lock

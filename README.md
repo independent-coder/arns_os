@@ -208,7 +208,7 @@ Booting natively on **QEMU (BIOS & UEFI OVMF)** and **real bare-metal PCs** — 
   - *Audio (8 decode → 6 encode)*: **FLAC, QOA, AAZ1, WAV, AIFF, AU** + **AAC-LC/HE-AAC** decode (`rusty_aac`).
   - *Video*: **H.264/AVC encoding**, audio extraction (`-vn`), frame thumbnails (`-ss`), AVI trim/remux.
   - *Archives*: **ZIP, RAR4 & RAR5 extract, Bzip2, Zstd, XZ/LZMA, Brotli, LZ4, Snappy, GZIP, TAR, ArnsZip**.
-- **ArnsScript 3.0** (`run`, `arns` REPL): interpreted language with lists, functions, 40+ OS/file/shell builtins, and a **60 FPS HD 2D Game API** (`bounce.as`) — see [ARNSSCRIPT.md](ARNSSCRIPT.md).
+- **ArnsScript 3.0** (`run`, `arns` REPL, `compile`): interpreted language with lists, functions, 40+ OS/file/shell builtins, native x86_64 AOT compilation, and a **60 FPS HD 2D Game API** (`bounce.as`) — see [docs/ARNSSCRIPT.md](docs/ARNSSCRIPT.md).
 - **UNIX Shell Pipelines, Chaining & Redirections** (`shell.rs`): quote-aware command chaining (`;`, `&&`), multi-stage pipelines (`|`), file redirections (`>`, `>>`), and built-in pipe filters (`grep`, `head`, `tail`, `wc`, `sort`, `cat`, `tee`).
 - **ArnsEdit 2.0 (`edit`)**, **ArnsHex (`hex`)**, **ArnsSheet (`sheet`)**, **ArnsExif (`getexif`)** (streaming anti-OOM metadata inspector for MP4/H.264/AAC/EXIF/PNG/WebP/FLAC/archives), and **HD Console** (`scale 1|1.5|2`, 512-line scrollback, `fetch`, `help`).
 
@@ -325,4 +325,4 @@ ArnsOS is licensed under the **[Apache-2.0 License](LICENSE)** and built in 100%
 - **`rusty_h264-accel`** (BSD-2-Clause, [remade-with-rust/rusty_h264](https://github.com/remade-with-rust/rusty_h264), v0.16.1): vendored & ported to `#![no_std]` with bare-metal CPUID + `XGETBV` SIMD detection in [`crates/rusty_h264-accel`](crates/rusty_h264-accel) ([`LICENSE.openh264`](crates/rusty_h264-accel/LICENSE.openh264)).
 - **Web & Scripting**: **`quickrs-core`** (MIT, [eugenehp/quickjs-rs](https://github.com/eugenehp/quickjs-rs)), **`taffy`** (MIT, v0.7), **`simplecss`** (MIT, v0.2).
 - **Cryptography & TLS 1.3**: **`x25519-dalek`** (BSD-3-Clause, v2), **RustCrypto** (`aes-gcm`, `chacha20poly1305`, `hkdf`, `hmac`, `sha2`, `aes`, `ctr`, `p256` — MIT / Apache-2.0).
-- **Core, Media & Drivers**: **`rusty_h264`** (BSD-2-Clause), **`rusty_flac`** (Apache-2.0), **`compcol`** (MIT/Apache-2.0), **`miniz_oxide`** (MIT/Zlib/Apache-2.0), **`plmpeg`** (MIT), **`nanomp3`** (MIT/Apache-2.0), **`zune-jpeg`** (MIT/Apache-2.0/Zlib), **`minipng`** (MIT), **`ai-image-webp`** (MIT/Apache-2.0), **`embedded-tls`** (Apache-2.0), **`bootloader_api`** (MIT/Apache-2.0), and **`x86_64`** (MIT/Apache-2.0).
+- **Core, Media & Drivers**: **`rusty_h264`** (BSD-2-Clause), **`rusty_flac`** (Apache-2.0), **`compcol`** (MIT/Apache-2.0), **`miniz_oxide`** (MIT/Zlib/Apache-2.0), **`plmpeg`** (MIT), **`nanomp3`** (MIT/Apache-2.0), **`zune-jpeg`** (MIT/Apache-2.0/Zlib), **`minipng`** (MIT), **`ai-image-webp`** (MIT/Apache-2.0), **`bootloader_api`** (MIT/Apache-2.0), and **`x86_64`** (MIT/Apache-2.0).

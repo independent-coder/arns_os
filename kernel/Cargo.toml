@@ -17,7 +17,6 @@ font8x8 = { version = "0.3", default-features = false, features = ["unicode"] }
 linked_list_allocator = "0.10"
 minipng = "0.1"
 zune-jpeg = { version = "0.4", default-features = false }
-embedded-tls = { version = "0.17", default-features = false, features = ["alloc"] }
 aes-gcm = { version = "0.10", default-features = false, features = ["aes", "alloc"] }
 chacha20poly1305 = { version = "0.10", default-features = false, features = ["alloc"] }
 x25519-dalek = { version = "2", default-features = false, features = ["static_secrets"] }
@@ -35,6 +34,7 @@ rusty_h265 = { path = "../crates/rusty_h265", default-features = false, features
 rusty_aac = { path = "../crates/rusty_aac", default-features = false }
 oxideav_ac3 = { path = "../crates/oxideav_ac3" }
 arns_ai = { path = "../crates/arns_ai" }
+arns_app = { path = "../crates/arns_app" }
 arns_cc = { path = "../crates/arns_cc" }
 arns_codecs = { path = "../crates/arns_codecs" }
 arns_css = { path = "../crates/arns_css" }

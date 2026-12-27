@@ -6,10 +6,6 @@ use alloc::vec;
 use alloc::vec::Vec;
 use spin::Mutex;
 use embedded_io::{ErrorType, Read as IoRead, Write as IoWrite};
-#[allow(unused_imports)]
-use embedded_tls::blocking::{
-    Aes128GcmSha256, NoVerify, TlsConfig, TlsConnection, TlsContext,
-};
 use rand_core::{CryptoRng, RngCore};
 
 use crate::net::{

@@ -1897,40 +1897,7 @@ pub fn update() {
                     crate::shell::run_command_line(trimmed);
                     let out = crate::vga_buffer::stop_capture();
 
-                    let launched_app = crate::matrix::is_active()
-                        || crate::fire::is_active()
-                        || crate::snake::is_active()
-                        || crate::gfx_demo::is_active()
-                        || crate::grapher::is_active()
-                        || crate::editor::is_active()
-                        || crate::sand::is_active()
-                        || crate::mandel::is_active()
-                        || crate::breakout::is_active()
-                        || crate::paint::is_active()
-                        || crate::viewer::is_active()
-                        || crate::browser::is_active()
-                        || crate::raster::is_active()
-                        || crate::raycast::is_active()
-                        || crate::piano::is_active()
-                        || crate::video::is_active()
-                        || crate::htop::is_active()
-                        || crate::sheet::is_active()
-                        || crate::sortviz::is_active()
-                        || crate::hex::is_active()
-                        || crate::seigneurie::is_active()
-                        || crate::explorer::is_active()
-                        || crate::player::is_active()
-                        || crate::dirstat::is_active()
-                        || crate::blackhole::is_active()
-                        || crate::galaxy::is_active()
-                        || crate::mandelbulb::is_active()
-                        || crate::fluid::is_active()
-                        || crate::pathtrace::is_active()
-                        || crate::gb::is_active()
-                        || crate::bytebeat::is_active()
-                        || crate::dither::is_active()
-                        || crate::miner::is_active()
-                        || crate::hasher::is_active();
+                    let launched_app = crate::APPS.any_active_except("ArnsWM 3.0");
 
                     {
                         let mut s = STATE.lock();

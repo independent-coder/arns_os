@@ -88,6 +88,14 @@ mod tests {
     }
 
     #[test]
+    fn compiles_nn_train_example_to_elf64() {
+        let src = include_str!("../examples/nn_train.as");
+        let elf = compile_arnsscript_to_elf(src).expect("nn_train.as compiles cleanly");
+        assert_eq!(&elf[0..4], b"\x7FELF");
+        assert!(elf.len() > 512);
+    }
+
+    #[test]
     fn rejects_undefined_variable_and_syntax_error() {
         assert!(compile_arnsscript_to_elf("let x = unknown_var").is_err());
         assert!(compile_arnsscript_to_elf("let x = \"unterminated").is_err());

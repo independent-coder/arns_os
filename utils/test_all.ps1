@@ -18,7 +18,9 @@ try {
         "crates/arns_css",
         "crates/arns_gb",
         "crates/arns_doom",
-        "crates/arns_cc"
+        "crates/arns_cc",
+        "crates/arns_ai",
+        "crates/arns_app"
     )
 
     Write-Host "`n=== [1/2] Running Host Unit Tests across $($crates.Count) crates ===" -ForegroundColor Cyan

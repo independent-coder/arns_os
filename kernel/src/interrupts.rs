@@ -1017,73 +1017,7 @@ pub fn process_keyboard_events() {
                     }
                     continue;
                 }
-                if crate::matrix::is_active() {
-                    crate::matrix::handle_key(key);
-                } else if crate::fire::is_active() {
-                    crate::fire::handle_key(key);
-                } else if crate::snake::is_active() {
-                    crate::snake::handle_key(key);
-                } else if crate::gfx_demo::is_active() {
-                    crate::gfx_demo::handle_key(key);
-                } else if crate::grapher::is_active() {
-                    crate::grapher::handle_key(key);
-                } else if crate::editor::is_active() {
-                    crate::editor::handle_key(key);
-                } else if crate::sheet::is_active() {
-                    crate::sheet::handle_key(key);
-                } else if crate::hex::is_active() {
-                    crate::hex::handle_key(key);
-                } else if crate::sand::is_active() {
-                    crate::sand::handle_key(key);
-                } else if crate::wm::is_active() {
-                    crate::wm::handle_key(key);
-                } else if crate::blackhole::is_active() {
-                    crate::blackhole::handle_key(key);
-                } else if crate::galaxy::is_active() {
-                    crate::galaxy::handle_key(key);
-                } else if crate::mandelbulb::is_active() {
-                    crate::mandelbulb::handle_key(key);
-                } else if crate::fluid::is_active() {
-                    crate::fluid::handle_key(key);
-                } else if crate::pathtrace::is_active() {
-                    crate::pathtrace::handle_key(key);
-                } else if crate::mandel::is_active() {
-                    crate::mandel::handle_key(key);
-                } else if crate::breakout::is_active() {
-                    crate::breakout::handle_key(key);
-                } else if crate::paint::is_active() {
-                    crate::paint::handle_key(key);
-                } else if crate::viewer::is_active() {
-                    crate::viewer::handle_key(key);
-                } else if crate::browser::is_active() {
-                    crate::browser::handle_key(key);
-                } else if crate::raster::is_active() {
-                    crate::raster::handle_key(key);
-                } else if crate::htop::is_active() {
-                    crate::htop::handle_key(key);
-                } else if crate::sortviz::is_active() {
-                    crate::sortviz::handle_key(key);
-                } else if crate::video::is_active() {
-                    crate::video::handle_key(key);
-                } else if crate::seigneurie::is_active() {
-                    crate::seigneurie::handle_key(key);
-                } else if crate::explorer::is_active() {
-                    crate::explorer::handle_key(key);
-                } else if crate::dirstat::is_active() {
-                    crate::dirstat::handle_key(key);
-                } else if crate::bytebeat::is_active() {
-                    crate::bytebeat::handle_key(key);
-                } else if crate::speak::is_active() {
-                    crate::speak::handle_key(key);
-                } else if crate::dither::is_active() {
-                    crate::dither::handle_key(key);
-                } else if crate::miner::is_active() {
-                    crate::miner::handle_key(key);
-                } else if crate::hasher::is_active() {
-                    crate::hasher::handle_key(key);
-                } else if crate::player::is_active() {
-                    crate::player::handle_key(key);
-                } else {
+                if !crate::APPS.dispatch_key(key) {
                     crate::shell::handle_key(key);
                 }
             }

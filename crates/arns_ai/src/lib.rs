@@ -12,6 +12,8 @@
 
 extern crate alloc;
 
+pub mod train;
+
 use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -1430,5 +1432,114 @@ pub fn sample_next(logits: &mut [f32], temp: f32, rng: &mut u64) -> usize {
         }
     }
     logits.len().saturating_sub(1)
+}
+
+// ============================= HIGH-LEVEL CHAT SESSION =============================
+
+pub struct GenStats {
+    pub generated_tokens: usize,
+    pub kv_pos: usize,
+    pub max_seq_len: usize,
+}
+
+/// High-level stateful multi-turn GGUF chat & streaming generation session.
+pub struct ChatSession<'a> {
+    data: &'a [u8],
+    pub model: &'a GgufModel,
+    pub tokenizer: Tokenizer<'a>,
+    pub state: RunState,
+    pub tier: SimdTier,
+    rng: u64,
+    pub kv_pos: usize,
+}
+
+impl<'a> ChatSession<'a> {
+    pub fn new(data: &'a [u8], model: &'a GgufModel, seed: u64) -> Self {
+        let tokenizer = Tokenizer::new(model);
+        let state = RunState::new(model);
+        let tier = detect_simd_tier();
+        Self {
+            data,
+            model,
+            tokenizer,
+            state,
+            tier,
+            rng: seed | 1,
+            kv_pos: 0,
+        }
+    }
+
+    pub fn clear_history(&mut self) {
+        self.kv_pos = 0;
+    }
+
+    /// Run prompt prefill + streaming token generation.
+    /// `on_token(piece)` is called for each generated token; return `false` to stop early.
+    pub fn generate_turn<F>(
+        &mut self,
+        prompt: &str,
+        max_new: usize,
+        temp: f32,
+        keep_history: bool,
+        mut on_token: F,
+    ) -> Result<GenStats, String>
+    where
+        F: FnMut(&str) -> bool,
+    {
+        if !keep_history || self.kv_pos + 128 >= self.model.max_seq_len {
+            self.kv_pos = 0;
+        }
+        let first_turn = self.kv_pos == 0;
+        let mut prompt_tokens = self.tokenizer.encode_chat_turn(prompt, first_turn);
+        if prompt_tokens.is_empty() {
+            return Ok(GenStats {
+                generated_tokens: 0,
+                kv_pos: self.kv_pos,
+                max_seq_len: self.model.max_seq_len,
+            });
+        }
+        let mut pos = if self.kv_pos + prompt_tokens.len() + 16 >= self.model.max_seq_len {
+            self.kv_pos = 0;
+            prompt_tokens = self.tokenizer.encode_chat_turn(prompt, true);
+            0usize
+        } else {
+            self.kv_pos
+        };
+
+        let mut token = prompt_tokens[0];
+        let prompt_start = pos;
+        let prompt_end = pos + prompt_tokens.len();
+        let limit = (prompt_end + max_new).min(self.model.max_seq_len);
+        let mut gen_count = 0usize;
+
+        while pos < limit {
+            forward_token(self.model, self.data, &mut self.state, token, pos, self.tier)?;
+            let next = if pos + 1 < prompt_end {
+                prompt_tokens[pos + 1 - prompt_start]
+            } else {
+                let n = sample_next(&mut self.state.logits, temp, &mut self.rng);
+                if self.tokenizer.is_stop(n) {
+                    pos += 1;
+                    break;
+                }
+                let piece = decode_token(self.model, n);
+                gen_count += 1;
+                if !on_token(&piece) {
+                    pos += 1;
+                    break;
+                }
+                n
+            };
+            token = next;
+            pos += 1;
+        }
+
+        self.kv_pos = if keep_history { pos } else { 0 };
+        Ok(GenStats {
+            generated_tokens: gen_count,
+            kv_pos: self.kv_pos,
+            max_seq_len: self.model.max_seq_len,
+        })
+    }
 }
 

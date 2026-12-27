@@ -312,6 +312,47 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
     hlt_loop();
 }
 
+use arns_app::{AppCategory, AppEntry, AppRegistry};
+
+pub static APPS: AppRegistry<pc_keyboard::DecodedKey> = AppRegistry::new(&[
+    AppEntry::new("ArnsGB Studio", AppCategory::Game, gb::is_active, gb::update, None),
+    AppEntry::new("ArnsByteBeat 2.0", AppCategory::Media, bytebeat::is_active, bytebeat::update, Some(bytebeat::handle_key)),
+    AppEntry::new("ArnsSpeak Studio", AppCategory::Media, speak::is_active, speak::update, Some(speak::handle_key)),
+    AppEntry::new("ArnsDither 2.0", AppCategory::Media, dither::is_active, dither::update, Some(dither::handle_key)),
+    AppEntry::with_net("ArnsMiner", AppCategory::Network, miner::is_active, miner::update, Some(miner::handle_key), miner::uses_net),
+    AppEntry::new("ArnsHasher", AppCategory::System, hasher::is_active, hasher::update, Some(hasher::handle_key)),
+    AppEntry::new("ArnsBlackHole (GR Raytracer)", AppCategory::Graphics3D, blackhole::is_active, blackhole::update, Some(blackhole::handle_key)),
+    AppEntry::new("ArnsGalaxy (3D Volumetric Space)", AppCategory::Graphics3D, galaxy::is_active, galaxy::update, Some(galaxy::handle_key)),
+    AppEntry::new("ArnsMandelbulb (3D SDF)", AppCategory::Graphics3D, mandelbulb::is_active, mandelbulb::update, Some(mandelbulb::handle_key)),
+    AppEntry::new("ArnsFluid (Navier-Stokes)", AppCategory::Graphics3D, fluid::is_active, fluid::update, Some(fluid::handle_key)),
+    AppEntry::new("ArnsPathTrace (Monte Carlo)", AppCategory::Graphics3D, pathtrace::is_active, pathtrace::update, Some(pathtrace::handle_key)),
+    AppEntry::new("ArnsDirStat", AppCategory::System, dirstat::is_active, dirstat::update, Some(dirstat::handle_key)),
+    AppEntry::new("ArnsPlayer HD", AppCategory::Media, player::is_active, player::update, Some(player::handle_key)),
+    AppEntry::new("ArnsExplorer HD", AppCategory::System, explorer::is_active, explorer::update, Some(explorer::handle_key)),
+    AppEntry::new("Matrix", AppCategory::Media, matrix::is_active, matrix::update, Some(matrix::handle_key)),
+    AppEntry::new("Fire", AppCategory::Media, fire::is_active, fire::update, Some(fire::handle_key)),
+    AppEntry::new("Snake", AppCategory::Game, snake::is_active, snake::update, Some(snake::handle_key)),
+    AppEntry::new("ArnsPiano", AppCategory::Media, piano::is_active, piano::update, None),
+    AppEntry::new("GfxDemo", AppCategory::Media, gfx_demo::is_active, gfx_demo::update, Some(gfx_demo::handle_key)),
+    AppEntry::new("ArnsRay 3D", AppCategory::Game, raycast::is_active, raycast::update, None),
+    AppEntry::new("ArnsGrapher", AppCategory::Productivity, grapher::is_active, grapher::update, Some(grapher::handle_key)),
+    AppEntry::new("ArnsEdit", AppCategory::Productivity, editor::is_active, editor::update, Some(editor::handle_key)),
+    AppEntry::new("ArnsSand", AppCategory::Game, sand::is_active, sand::update, Some(sand::handle_key)),
+    AppEntry::new("ArnsWM 3.0", AppCategory::System, wm::is_active, wm::update, Some(wm::handle_key)),
+    AppEntry::new("Mandelbrot", AppCategory::Graphics3D, mandel::is_active, mandel::update, Some(mandel::handle_key)),
+    AppEntry::new("Breakout", AppCategory::Game, breakout::is_active, breakout::update, Some(breakout::handle_key)),
+    AppEntry::new("ArnsPaint HD", AppCategory::Productivity, paint::is_active, paint::update, Some(paint::handle_key)),
+    AppEntry::new("ArnsView 3.0", AppCategory::Media, viewer::is_active, viewer::update, Some(viewer::handle_key)),
+    AppEntry::new("ArnsWeb Browser", AppCategory::Network, browser::is_active, browser::update, Some(browser::handle_key)),
+    AppEntry::new("ArnsRaster", AppCategory::Media, raster::is_active, raster::update, Some(raster::handle_key)),
+    AppEntry::new("ArnsSheet", AppCategory::Productivity, sheet::is_active, sheet::update, Some(sheet::handle_key)),
+    AppEntry::new("ArnsHex", AppCategory::System, hex::is_active, hex::update, Some(hex::handle_key)),
+    AppEntry::new("ArnsTop", AppCategory::System, htop::is_active, htop::update, Some(htop::handle_key)),
+    AppEntry::new("ArnsSortViz", AppCategory::Media, sortviz::is_active, sortviz::update, Some(sortviz::handle_key)),
+    AppEntry::with_net("ArnsVideo", AppCategory::Media, video::is_active, video::update, Some(video::handle_key), video::uses_net),
+    AppEntry::new("La Seigneurie", AppCategory::Game, seigneurie::is_active, seigneurie::update, Some(seigneurie::handle_key)),
+]);
+
 pub fn hlt_loop() -> ! {
     let mut last_tick = 0;
     let mut was_active = false;
@@ -344,124 +385,14 @@ pub fn hlt_loop() -> ! {
             sound::tick();
             perf_hud::tick();
 
-            if !miner::uses_net() && !video::uses_net() {
+            if !APPS.any_uses_net() {
                 services::poll();
             }
             ac97::poll();
             sched::reap_finished();
 
-            let matrix_on = matrix::is_active();
-            let fire_on = fire::is_active();
-            let snake_on = snake::is_active();
-            let piano_on = piano::is_active();
-            let gfx_on = gfx_demo::is_active();
-            let raycast_on = raycast::is_active();
-            let grapher_on = grapher::is_active();
-            let editor_on = editor::is_active();
-            let sand_on = sand::is_active();
-            let wm_on = wm::is_active();
-            let mandel_on = mandel::is_active();
-            let breakout_on = breakout::is_active();
-            let paint_on = paint::is_active();
-            let viewer_on = viewer::is_active();
-            let browser_on = browser::is_active();
-            let raster_on = raster::is_active();
-            let sheet_on = sheet::is_active();
-            let hex_on = hex::is_active();
-            let htop_on = htop::is_active();
-            let sort_on = sortviz::is_active();
-            let video_on = video::is_active();
-            let seig_on = seigneurie::is_active();
-            let exp_on = explorer::is_active();
-            let player_on = player::is_active();
-            let bh_on = blackhole::is_active();
-            let gal_on = galaxy::is_active();
-            let bulb_on = mandelbulb::is_active();
-            let fluid_on = fluid::is_active();
-            let pt_on = pathtrace::is_active();
-            let ds_on = dirstat::is_active();
-            let gb_on = gb::is_active();
-            let bb_on = bytebeat::is_active();
-            let speak_on = speak::is_active();
-            let dith_on = dither::is_active();
-            let miner_on = miner::is_active();
-            let hash_on = hasher::is_active();
-
-            if matrix_on || fire_on || snake_on || piano_on || gfx_on || raycast_on || grapher_on || editor_on || sand_on || wm_on || mandel_on || breakout_on || paint_on || viewer_on || browser_on || raster_on || sheet_on || hex_on || htop_on || sort_on || video_on || seig_on || exp_on || player_on || bh_on || gal_on || bulb_on || fluid_on || pt_on || ds_on || gb_on || bb_on || speak_on || dith_on || miner_on || hash_on {
+            if APPS.tick_active() {
                 was_active = true;
-                if gb_on {
-                    gb::update();
-                } else if bb_on {
-                    bytebeat::update();
-                } else if speak_on {
-                    speak::update();
-                } else if dith_on {
-                    dither::update();
-                } else if miner_on {
-                    miner::update();
-                } else if hash_on {
-                    hasher::update();
-                } else if bh_on {
-                    blackhole::update();
-                } else if gal_on {
-                    galaxy::update();
-                } else if bulb_on {
-                    mandelbulb::update();
-                } else if fluid_on {
-                    fluid::update();
-                } else if pt_on {
-                    pathtrace::update();
-                } else if ds_on {
-                    dirstat::update();
-                } else if player_on {
-                    player::update();
-                } else if exp_on {
-                    explorer::update();
-                } else if matrix_on {
-                    matrix::update();
-                } else if fire_on {
-                    fire::update();
-                } else if snake_on {
-                    snake::update();
-                } else if piano_on {
-                    piano::update();
-                } else if gfx_on {
-                    gfx_demo::update();
-                } else if raycast_on {
-                    raycast::update();
-                } else if grapher_on {
-                    grapher::update();
-                } else if editor_on {
-                    editor::update();
-                } else if sand_on {
-                    sand::update();
-                } else if wm_on {
-                    wm::update();
-                } else if mandel_on {
-                    mandel::update();
-                } else if breakout_on {
-                    breakout::update();
-                } else if paint_on {
-                    paint::update();
-                } else if viewer_on {
-                    viewer::update();
-                } else if browser_on {
-                    browser::update();
-                } else if raster_on {
-                    raster::update();
-                } else if sheet_on {
-                    sheet::update();
-                } else if hex_on {
-                    hex::update();
-                } else if htop_on {
-                    htop::update();
-                } else if sort_on {
-                    sortviz::update();
-                } else if video_on {
-                    video::update();
-                } else if seig_on {
-                    seigneurie::update();
-                }
             } else if was_active {
                 was_active = false;
                 if wm::take_return_to_wm() {
@@ -593,47 +524,7 @@ fn panic(info: &PanicInfo) -> ! {
     let cr3 = cr3_frame.start_address().as_u64();
     let cr4 = x86_64::registers::control::Cr4::read_raw();
 
-    let active_app = if wm::is_active() {
-        "ArnsWM 3.0"
-    } else if explorer::is_active() {
-        "ArnsExplorer HD"
-    } else if dirstat::is_active() {
-        "ArnsDirStat"
-    } else if dither::is_active() {
-        "ArnsDither 2.0"
-    } else if bytebeat::is_active() {
-        "ArnsByteBeat 2.0"
-    } else if speak::is_active() {
-        "ArnsSpeak Studio"
-    } else if gb::is_active() {
-        "ArnsGB Studio"
-    } else if player::is_active() {
-        "ArnsPlayer HD"
-    } else if video::is_active() {
-        "ArnsVideo"
-    } else if browser::is_active() {
-        "ArnsWeb Browser"
-    } else if viewer::is_active() {
-        "ArnsView 3.0"
-    } else if paint::is_active() {
-        "ArnsPaint HD"
-    } else if editor::is_active() {
-        "ArnsEdit"
-    } else if blackhole::is_active() {
-        "ArnsBlackHole (GR Raytracer)"
-    } else if galaxy::is_active() {
-        "ArnsGalaxy (3D Volumetric Space)"
-    } else if mandelbulb::is_active() {
-        "ArnsMandelbulb (3D SDF)"
-    } else if fluid::is_active() {
-        "ArnsFluid (Navier-Stokes)"
-    } else if pathtrace::is_active() {
-        "ArnsPathTrace (Monte Carlo)"
-    } else if mandel::is_active() {
-        "Mandelbrot"
-    } else {
-        "Shell / Kernel"
-    };
+    let active_app = APPS.active_app().map(|a| a.name).unwrap_or("Shell / Kernel");
 
     let mut stats1 = PanicBuf::<160>::new();
     let _ = write!(

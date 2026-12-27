@@ -556,7 +556,7 @@ end</code></pre>
 
         <!-- RING 3 & SYSCALL ABI -->
         <section id="ring3">
-          <h2>Ring 3 Userspace &amp; <code>arns_std</code> Syscall ABI</h2>
+          <h2>Ring 3 Userspace &amp; <code>arns_sdk</code> Syscall ABI</h2>
           <p>
             ArnsOS executes unprivileged <code>CPL=3</code> ELF64 binaries linked at <code>0x400000</code> with isolated <code>USER_ACCESSIBLE</code> page tables and hardware <code>syscall</code>/<code>sysret</code> dispatch. Faults in Ring 3 (<code>#PF</code>, <code>#GP</code>, <code>#DE</code>, <code>#UD</code>) are caught cleanly as <code>SIGSEGV</code>/<code>SIGBUS</code>/<code>SIGFPE</code>/<code>SIGILL</code> without panicking the kernel.
           </p>
@@ -629,7 +629,7 @@ end</code></pre>
           <section id="credits">
             <h2>Credits &amp; Third-Party Licenses</h2>
             <p>
-              <strong>ArnsOS</strong> and its first-party workspace crates (<code>arns_ai</code>, <code>arns_cc</code>, <code>arns_codecs</code>, <code>arns_css</code>, <code>arns_doom</code>, <code>arns_gb</code>, <code>arns_js</code>, <code>arns_media</code>, <code>arns_net</code>, <code>arns_render</code>, <code>arns_sdk</code>, <code>arns_std</code>, <code>arns_tts</code>, <code>arns_ui</code>) are licensed under the <a href="https://github.com/independent-coder/arns_os/blob/master/LICENSE" target="_blank" rel="noopener">Apache-2.0 License</a>. ArnsOS is built in 100% pure Rust (<code>#![no_std]</code>, 0% C) thanks to these open-source crates:
+              <strong>ArnsOS</strong> and its first-party workspace crates (<code>arns_ai</code>, <code>arns_cc</code>, <code>arns_codecs</code>, <code>arns_css</code>, <code>arns_doom</code>, <code>arns_gb</code>, <code>arns_js</code>, <code>arns_media</code>, <code>arns_net</code>, <code>arns_render</code>, <code>arns_sdk</code>, <code>arns_tts</code>, <code>arns_ui</code>) are licensed under the <a href="https://github.com/independent-coder/arns_os/blob/master/LICENSE" target="_blank" rel="noopener">Apache-2.0 License</a>. ArnsOS is built in 100% pure Rust (<code>#![no_std]</code>, 0% C) thanks to these open-source crates:
             </p>
             <div class="table-wrap">
               <table>
