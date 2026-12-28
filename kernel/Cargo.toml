@@ -39,6 +39,7 @@ arns_cc = { path = "../crates/arns_cc" }
 arns_codecs = { path = "../crates/arns_codecs" }
 arns_css = { path = "../crates/arns_css" }
 arns_gb = { path = "../crates/arns_gb" }
+arns_goldsrc = { path = "../crates/arns_goldsrc" }
 arns_js = { path = "../crates/arns_js" }
 arns_media = { path = "../crates/arns_media" }
 arns_net = { path = "../crates/arns_net" }

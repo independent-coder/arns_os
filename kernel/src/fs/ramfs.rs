@@ -1094,6 +1094,36 @@ pub fn rmdir(path: &str) -> Result<(), &'static str> {
     Ok(())
 }
 
+/// Recursively remove a directory and all nested files/subdirectories under `path`.
+pub fn remove_recursive(path: &str) -> Result<usize, &'static str> {
+    let clean = path.trim_matches('/');
+    if clean.is_empty() {
+        return Err("Cannot remove root directory.");
+    }
+    let prefix = alloc::format!("{}/", clean);
+    let mut fs = FS.lock();
+    let mut to_del = Vec::new();
+    if fs.contains_key(clean) {
+        to_del.push(String::from(clean));
+    }
+    for k in fs.keys() {
+        if k.starts_with(&prefix) {
+            to_del.push(k.clone());
+        }
+    }
+    if to_del.is_empty() {
+        return Err("Path not found.");
+    }
+    let mut count = 0usize;
+    for k in &to_del {
+        if fs.remove(k).is_some() && !k.ends_with("/.dir") {
+            count += 1;
+        }
+    }
+    let _ = save_to_disk_locked(&mut fs);
+    Ok(count)
+}
+
 /// List immediate children of `dir` (`""` = root).
 /// Returns `(name, size, is_dir)` sorted with directories first, then files.
 pub fn list_dir(dir: &str) -> Vec<(String, usize, bool)> {

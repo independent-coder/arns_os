@@ -25,11 +25,16 @@ enum Tok {
     If,
     Else,
     While,
+    For,
+    In,
     Return,
     LParen,
     RParen,
     LBrace,
     RBrace,
+    LBracket,
+    RBracket,
+    DotDot,
     Comma,
     Semi,
     Plus,
@@ -133,6 +138,8 @@ fn lex(src: &str) -> Result<Vec<Tok>, String> {
                 "if" => Tok::If,
                 "else" => Tok::Else,
                 "while" => Tok::While,
+                "for" => Tok::For,
+                "in" => Tok::In,
                 "return" => Tok::Return,
                 "true" => Tok::Int(1),
                 "false" => Tok::Int(0),
@@ -151,6 +158,7 @@ fn lex(src: &str) -> Result<Vec<Tok>, String> {
                 (b'>', b'=') => Some(Tok::Ge),
                 (b'&', b'&') => Some(Tok::AndAnd),
                 (b'|', b'|') => Some(Tok::OrOr),
+                (b'.', b'.') => Some(Tok::DotDot),
                 _ => None,
             };
             if let Some(t) = two {
@@ -164,6 +172,8 @@ fn lex(src: &str) -> Result<Vec<Tok>, String> {
             b')' => Tok::RParen,
             b'{' => Tok::LBrace,
             b'}' => Tok::RBrace,
+            b'[' => Tok::LBracket,
+            b']' => Tok::RBracket,
             b',' => Tok::Comma,
             b';' => Tok::Semi,
             b'+' => Tok::Plus,
@@ -189,6 +199,7 @@ enum Expr {
     Int(i64),
     Str(String),
     Var(String),
+    Index(String, alloc::boxed::Box<Expr>),
     UnaryNeg(alloc::boxed::Box<Expr>),
     UnaryNot(alloc::boxed::Box<Expr>),
     Bin(BinOp, alloc::boxed::Box<Expr>, alloc::boxed::Box<Expr>),
@@ -204,9 +215,12 @@ enum BinOp {
 
 enum Stmt {
     Let(String, Expr),
+    ArrayDecl(String, usize),
     Assign(String, Expr),
+    IndexAssign(String, Expr, Expr),
     If(Expr, Vec<Stmt>, Vec<Stmt>),
     While(Expr, Vec<Stmt>),
+    For(String, Expr, Expr, Vec<Stmt>),
     Return(Option<Expr>),
     Expr(Expr),
 }
@@ -314,9 +328,35 @@ impl Parser {
                     other => return Err(format!("Expected variable name after let, got {:?}", other)),
                 };
                 self.expect(&Tok::Assign)?;
-                let e = self.parse_expr()?;
-                self.eat(&Tok::Semi);
-                Ok(Stmt::Let(name, e))
+                if self.eat(&Tok::LBracket) {
+                    // `let arr = [0; N]`
+                    let _init = self.parse_expr()?;
+                    self.expect(&Tok::Semi)?;
+                    let count = match self.next() {
+                        Tok::Int(n) if n > 0 && n <= 4096 => n as usize,
+                        other => return Err(format!("Expected array size 1..=4096, got {:?}", other)),
+                    };
+                    self.expect(&Tok::RBracket)?;
+                    self.eat(&Tok::Semi);
+                    Ok(Stmt::ArrayDecl(name, count))
+                } else {
+                    let e = self.parse_expr()?;
+                    self.eat(&Tok::Semi);
+                    Ok(Stmt::Let(name, e))
+                }
+            }
+            Tok::For => {
+                self.next();
+                let var = match self.next() {
+                    Tok::Ident(s) => s,
+                    other => return Err(format!("Expected loop variable after for, got {:?}", other)),
+                };
+                self.expect(&Tok::In)?;
+                let start = self.parse_expr()?;
+                self.expect(&Tok::DotDot)?;
+                let end = self.parse_expr()?;
+                let body = self.parse_block()?;
+                Ok(Stmt::For(var, start, end, body))
             }
             Tok::If => {
                 self.next();
@@ -356,6 +396,20 @@ impl Parser {
                     let e = self.parse_expr()?;
                     self.eat(&Tok::Semi);
                     Ok(Stmt::Assign(name, e))
+                } else if self.toks.get(self.pos + 1) == Some(&Tok::LBracket) {
+                    let saved = self.pos;
+                    self.pos += 2;
+                    let idx = self.parse_expr()?;
+                    if self.eat(&Tok::RBracket) && self.eat(&Tok::Assign) {
+                        let val = self.parse_expr()?;
+                        self.eat(&Tok::Semi);
+                        Ok(Stmt::IndexAssign(name, idx, val))
+                    } else {
+                        self.pos = saved;
+                        let e = self.parse_expr()?;
+                        self.eat(&Tok::Semi);
+                        Ok(Stmt::Expr(e))
+                    }
                 } else {
                     let e = self.parse_expr()?;
                     self.eat(&Tok::Semi);
@@ -474,6 +528,10 @@ impl Parser {
                     }
                     self.expect(&Tok::RParen)?;
                     Ok(Expr::Call(name, args))
+                } else if self.eat(&Tok::LBracket) {
+                    let idx = self.parse_expr()?;
+                    self.expect(&Tok::RBracket)?;
+                    Ok(Expr::Index(name, alloc::boxed::Box::new(idx)))
                 } else {
                     Ok(Expr::Var(name))
                 }
@@ -491,6 +549,7 @@ struct Codegen {
 
 struct FnScope {
     locals: BTreeMap<String, i32>,
+    arrays: BTreeMap<String, (i32, usize)>,
     next_slot: i32,
     epilogue: Label,
 }
@@ -499,6 +558,7 @@ impl FnScope {
     fn new(epilogue: Label) -> Self {
         Self {
             locals: BTreeMap::new(),
+            arrays: BTreeMap::new(),
             next_slot: -8,
             epilogue,
         }
@@ -513,6 +573,17 @@ impl FnScope {
         self.locals.insert(name.to_string(), off);
         off
     }
+
+    fn alloc_array(&mut self, name: &str, count: usize) -> i32 {
+        if let Some(&(off, _)) = self.arrays.get(name) {
+            return off;
+        }
+        // Allocate `count` 8-byte slots; lowest address is `next_slot - (count - 1) * 8`
+        let base_off = self.next_slot - ((count as i32) - 1) * 8;
+        self.next_slot = base_off - 8;
+        self.arrays.insert(name.to_string(), (base_off, count));
+        base_off
+    }
 }
 
 fn collect_locals(stmts: &[Stmt], sc: &mut FnScope) {
@@ -521,11 +592,19 @@ fn collect_locals(stmts: &[Stmt], sc: &mut FnScope) {
             Stmt::Let(n, _) | Stmt::Assign(n, _) => {
                 sc.alloc_local(n);
             }
+            Stmt::ArrayDecl(n, count) => {
+                sc.alloc_array(n, *count);
+            }
             Stmt::If(_, a, b) => {
                 collect_locals(a, sc);
                 collect_locals(b, sc);
             }
             Stmt::While(_, b) => collect_locals(b, sc),
+            Stmt::For(v, _, _, b) => {
+                sc.alloc_local(v);
+                sc.alloc_local(&format!("__for_end_{}", v));
+                collect_locals(b, sc);
+            }
             _ => {}
         }
     }
@@ -586,6 +665,52 @@ impl Codegen {
                 let off = *sc.locals.get(name).ok_or_else(|| format!("Unknown variable '{}'", name))?;
                 self.buf.store_rbp(off, Reg::Rax);
             }
+            Stmt::ArrayDecl(name, count) => {
+                let &(base_off, _) = sc.arrays.get(name).ok_or_else(|| format!("Unknown array '{}'", name))?;
+                self.buf.mov_r64_imm64(Reg::Rax, 0);
+                for k in 0..*count {
+                    self.buf.store_rbp(base_off + (k as i32) * 8, Reg::Rax);
+                }
+            }
+            Stmt::IndexAssign(name, idx_expr, val_expr) => {
+                let &(base_off, _) = sc.arrays.get(name).ok_or_else(|| format!("Undefined array '{}'", name))?;
+                self.emit_expr(idx_expr, sc)?;
+                self.buf.push_r64(Reg::Rax); // push idx
+                self.emit_expr(val_expr, sc)?; // rax = val
+                self.buf.pop_r64(Reg::Rdx); // rdx = idx
+                self.buf.lea_rbp(Reg::Rcx, base_off); // rcx = &arr[0]
+                self.buf.store_rcx_rdx_x8_rax();
+            }
+            Stmt::For(var, start, end, body) => {
+                let var_off = *sc.locals.get(var).ok_or_else(|| format!("Unknown loop var '{}'", var))?;
+                let end_key = format!("__for_end_{}", var);
+                let end_off = *sc.locals.get(&end_key).ok_or("Missing for end slot")?;
+                self.emit_expr(start, sc)?;
+                self.buf.store_rbp(var_off, Reg::Rax);
+                self.emit_expr(end, sc)?;
+                self.buf.store_rbp(end_off, Reg::Rax);
+
+                let lbl_top = self.buf.new_label();
+                let lbl_end = self.buf.new_label();
+                self.buf.bind_label(lbl_top);
+                self.buf.load_rbp(Reg::Rax, var_off);
+                self.buf.load_rbp(Reg::Rcx, end_off);
+                self.buf.cmp_r64_r64(Reg::Rax, Reg::Rcx);
+                self.buf.setcc_rax(0x9C); // setl (var < end)
+                self.buf.test_r64_r64(Reg::Rax, Reg::Rax);
+                self.buf.jz(lbl_end);
+
+                for s in body {
+                    self.emit_stmt(s, sc)?;
+                }
+
+                self.buf.load_rbp(Reg::Rax, var_off);
+                self.buf.mov_r64_imm64(Reg::Rcx, 1);
+                self.buf.add_r64_r64(Reg::Rax, Reg::Rcx);
+                self.buf.store_rbp(var_off, Reg::Rax);
+                self.buf.jmp(lbl_top);
+                self.buf.bind_label(lbl_end);
+            }
             Stmt::If(cond, then_b, else_b) => {
                 let lbl_else = self.buf.new_label();
                 let lbl_end = self.buf.new_label();
@@ -642,6 +767,12 @@ impl Codegen {
             Expr::Var(name) => {
                 let off = *sc.locals.get(name).ok_or_else(|| format!("Undefined variable '{}'", name))?;
                 self.buf.load_rbp(Reg::Rax, off);
+            }
+            Expr::Index(name, idx_expr) => {
+                let &(base_off, _) = sc.arrays.get(name).ok_or_else(|| format!("Undefined array '{}'", name))?;
+                self.emit_expr(idx_expr, sc)?; // rax = idx
+                self.buf.lea_rbp(Reg::Rcx, base_off);
+                self.buf.load_rcx_rax_x8();
             }
             Expr::UnaryNeg(inner) => {
                 self.emit_expr(inner, sc)?;

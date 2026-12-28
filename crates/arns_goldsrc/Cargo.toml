@@ -1,0 +1,10 @@
+[package]
+name = "arns_goldsrc"
+version = "1.7.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "100% Pure-Rust #![no_std] GoldSrc (BSP v30 / WAD3) True-3D Engine for ArnsOS Ring 3"
+
+[dependencies]
+arns_ui = { path = "../arns_ui" }
+libm = "0.2"

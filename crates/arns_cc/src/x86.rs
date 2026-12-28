@@ -151,6 +151,24 @@ impl CodeBuf {
         self.emit_slice(&disp.to_le_bytes());
     }
 
+    /// `lea dst, [rbp + disp32]`
+    pub fn lea_rbp(&mut self, dst: Reg, disp: i32) {
+        self.rex(1, dst.hi(), 0, 0);
+        self.emit(0x8D);
+        self.emit(0x85 | (dst.lo() << 3));
+        self.emit_slice(&disp.to_le_bytes());
+    }
+
+    /// `mov rax, [rcx + rax*8]`
+    pub fn load_rcx_rax_x8(&mut self) {
+        self.emit_slice(&[0x48, 0x8B, 0x04, 0xC1]);
+    }
+
+    /// `mov [rcx + rdx*8], rax`
+    pub fn store_rcx_rdx_x8_rax(&mut self) {
+        self.emit_slice(&[0x48, 0x89, 0x04, 0xD1]);
+    }
+
     pub fn add_r64_r64(&mut self, dst: Reg, src: Reg) {
         self.rex(1, src.hi(), 0, dst.hi());
         self.emit(0x01);

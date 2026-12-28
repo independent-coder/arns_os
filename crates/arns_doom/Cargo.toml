@@ -6,4 +6,5 @@ license = "Apache-2.0"
 description = "100% Pure-Rust #![no_std] WAD-compatible Doom Engine for ArnsOS Ring 3"
 
 [dependencies]
+arns_ui = { path = "../arns_ui" }
 libm = "0.2"

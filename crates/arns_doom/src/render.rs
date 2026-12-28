@@ -1,25 +1,22 @@
-//! 320×200 Pure-Rust Software Doom Renderer (`0x00RRGGBB` output).
+//! Dynamic-Resolution Pure-Rust Software Doom Renderer (`320×200` up to `1920×1080`, `0x00RRGGBB`).
 //!
 //! Supports:
 //! - Front-to-back BSP traversal (real WADs) and sorted-linedef traversal (demo map)
 //! - Per-column `y_top`/`y_bot` portal clipping (`1`-sided walls + `2`-sided upper/lower portals)
-//! - Perspective-correct WAD wall textures + procedural fallback textures when running standalone
-//! - Perspective-correct floor & ceiling flat rendering (`F_SKY1` atmospheric sky gradient)
-//! - Depth-buffered billboard sprites (`Thing`s: enemies, barrels, pickups)
-//! - Weapon sprite with bobbing & muzzle flash + classic status bar + automap overlay (`Tab`/`M`).
+//! - Perspective-correct WAD wall textures + procedural fallback textures
+//! - Perspective-correct floor & ceiling flats (`F_SKY1` atmospheric sky gradient)
+//! - 2D per-pixel Z-buffered real WAD sprites (`S_START`..`S_END`) + procedural fallback
+//! - Real WAD pistol sprite (`PISGA0`/`PISGB0`/`PISFA0`) + scaled status bar & automap.
 
 use alloc::vec::Vec;
 use libm::{cosf, sinf, sqrtf};
 
-use crate::map::{DoomMap, Sidedef, Vertex};
-use crate::wad::{Texture, Wad};
+use crate::WeaponKind;
+use crate::map::{DoomMap, Projectile, Sidedef, Vertex};
+use crate::wad::{Sprite, Texture, Wad};
 
 pub const VIEW_W: usize = 320;
 pub const VIEW_H: usize = 200;
-pub const PLAY_H: usize = 168; // Bottom 32 px = classic Doom status bar
-const HALF_W: f32 = (VIEW_W as f32) * 0.5;
-const HALF_H: f32 = (PLAY_H as f32) * 0.5;
-const FOCAL: f32 = 160.0; // 90-degree horizontal FOV at 320px
 const NEAR_Z: f32 = 4.0;
 
 pub struct Camera {
@@ -30,73 +27,204 @@ pub struct Camera {
     pub bob: f32,
     pub muzzle_flash: u8,
     pub recoil: f32,
+    pub weapon: WeaponKind,
+    pub damage_flash: f32,
+    pub pickup_flash: f32,
 }
 
 pub struct HudInfo<'a> {
     pub map_name: &'a str,
+    pub weapon_name: &'a str,
     pub health: i32,
     pub ammo: i32,
     pub armor: i32,
+    pub keys: [bool; 3],
     pub kills: u32,
     pub total_kills: u32,
     pub fps: u32,
     pub automap: bool,
+    pub dead: bool,
+    pub level_complete: bool,
+    pub msg: &'a str,
+}
+
+pub struct RenderBuffers {
+    pub w: usize,
+    pub play_h: usize,
+    pub y_top: Vec<i32>,
+    pub y_bot: Vec<i32>,
+    pub z_buf: Vec<u16>,
+    pub inv_dy: Vec<f32>,
+}
+
+impl RenderBuffers {
+    pub fn new() -> Self {
+        Self {
+            w: 0,
+            play_h: 0,
+            y_top: Vec::new(),
+            y_bot: Vec::new(),
+            z_buf: Vec::new(),
+            inv_dy: Vec::new(),
+        }
+    }
+
+    pub fn prepare(&mut self, view_w: usize, play_h: usize, half_h: f32, focal: f32) {
+        if self.w != view_w || self.play_h != play_h {
+            self.w = view_w;
+            self.play_h = play_h;
+            self.y_top.resize(view_w, 0);
+            self.y_bot.resize(view_w, play_h as i32 - 1);
+            self.z_buf.resize(view_w * play_h, u16::MAX);
+            self.inv_dy.resize(play_h, 0.0);
+            for y in 0..play_h {
+                let dy = (half_h - y as f32).abs().max(0.5);
+                self.inv_dy[y] = focal / dy;
+            }
+        }
+        self.y_top.fill(0);
+        self.y_bot.fill(play_h as i32 - 1);
+        self.z_buf.fill(u16::MAX);
+    }
 }
 
 struct RenderCtx<'a> {
     wad: &'a Wad,
     map: &'a DoomMap,
     fb: &'a mut [u32],
+    w: usize,
+    h: usize,
+    play_h: usize,
+    half_w: f32,
+    half_h: f32,
+    focal: f32,
     cam_x: f32,
     cam_y: f32,
     cam_z: f32,
     cos_a: f32,
     sin_a: f32,
-    y_top: [i32; VIEW_W],
-    y_bot: [i32; VIEW_W],
-    z_buf: Vec<f32>,
+    y_top: &'a mut [i32],
+    y_bot: &'a mut [i32],
+    z_buf: &'a mut [u16],
+    inv_dy: &'a [f32],
     open_cols: usize,
 }
 
 pub fn render_frame(
     wad: &Wad,
     map: &DoomMap,
+    projectiles: &[Projectile],
     cam: &Camera,
     hud: &HudInfo<'_>,
     fb: &mut [u32],
 ) {
-    if fb.len() < VIEW_W * VIEW_H {
+    let mut rbuf = RenderBuffers::new();
+    render_frame_at_buffered(wad, map, projectiles, cam, hud, fb, VIEW_W, VIEW_H, &mut rbuf);
+}
+
+pub fn render_frame_at(
+    wad: &Wad,
+    map: &DoomMap,
+    projectiles: &[Projectile],
+    cam: &Camera,
+    hud: &HudInfo<'_>,
+    fb: &mut [u32],
+    view_w: usize,
+    view_h: usize,
+) {
+    let mut rbuf = RenderBuffers::new();
+    render_frame_at_buffered(wad, map, projectiles, cam, hud, fb, view_w, view_h, &mut rbuf);
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn render_frame_at_buffered(
+    wad: &Wad,
+    map: &DoomMap,
+    projectiles: &[Projectile],
+    cam: &Camera,
+    hud: &HudInfo<'_>,
+    fb: &mut [u32],
+    view_w: usize,
+    view_h: usize,
+    rbuf: &mut RenderBuffers,
+) {
+    if view_w < 64 || view_h < 64 || fb.len() < view_w * view_h {
         return;
     }
 
-    // Clear sky/background for playfield
-    for y in 0..PLAY_H {
-        let row = y * VIEW_W;
-        let col = if y < PLAY_H / 2 {
-            let t = (y * 255 / (PLAY_H / 2)) as u32;
-            let r = 18 + (t * 44) / 255;
-            let g = 16 + (t * 24) / 255;
-            let b = 28 + (t * 36) / 255;
-            (r << 16) | (g << 8) | b
-        } else {
-            0x0014_1418
-        };
-        fb[row..row + VIEW_W].fill(col);
+    let play_h = ((view_h * 168) / 200).max(32);
+    let half_h = (play_h as f32) * 0.5;
+    let focal = (view_w as f32) * 0.5;
+    rbuf.prepare(view_w, play_h, half_h, focal);
+
+    // Draw real Doom SKY1/SKY2/SKY3 texture scrolling with camera yaw (fixed-point, zero per-pixel div)
+    let half_play = (play_h / 2).max(1);
+    let sky_tex = wad
+        .textures
+        .get("SKY1")
+        .or_else(|| wad.textures.get("SKY2"))
+        .or_else(|| wad.textures.get("SKY3"));
+    if let Some(sky) = sky_tex {
+        let sw = sky.width;
+        let sh = sky.height;
+        let yaw_px = ((-cam.angle) * (sw as f32) * 2.0 / core::f32::consts::TAU) as i32;
+        let x_step_fp = ((sw as u32) << 16) / (view_w as u32).max(1);
+        let sw_mask = if sw.is_power_of_two() { Some(sw - 1) } else { None };
+        for y in 0..half_play {
+            let ty = ((y * sh) / half_play).min(sh - 1);
+            let row = y * view_w;
+            let mut x_fp = 0u32;
+            for x in 0..view_w {
+                let raw_tx = yaw_px + (x_fp >> 16) as i32;
+                let tx = match sw_mask {
+                    Some(m) => (raw_tx as usize) & m,
+                    None => raw_tx.rem_euclid(sw as i32) as usize,
+                };
+                let pidx = sky.cols[tx * sh + ty];
+                fb[row + x] = wad.palette[pidx as usize];
+                x_fp = x_fp.wrapping_add(x_step_fp);
+            }
+        }
+        for y in half_play..play_h {
+            let row = y * view_w;
+            fb[row..row + view_w].fill(0x0014_1418);
+        }
+    } else {
+        for y in 0..play_h {
+            let row = y * view_w;
+            let col = if y < half_play {
+                let t = (y * 255 / half_play) as u32;
+                let r = 18 + (t * 44) / 255;
+                let g = 16 + (t * 24) / 255;
+                let b = 28 + (t * 36) / 255;
+                (r << 16) | (g << 8) | b
+            } else {
+                0x0014_1418
+            };
+            fb[row..row + view_w].fill(col);
+        }
     }
 
     let mut ctx = RenderCtx {
         wad,
         map,
         fb,
+        w: view_w,
+        h: view_h,
+        play_h,
+        half_w: (view_w as f32) * 0.5,
+        half_h,
+        focal,
         cam_x: cam.x,
         cam_y: cam.y,
         cam_z: cam.z + cam.bob,
         cos_a: cosf(cam.angle),
         sin_a: sinf(cam.angle),
-        y_top: [0; VIEW_W],
-        y_bot: [PLAY_H as i32 - 1; VIEW_W],
-        z_buf: alloc::vec![1e9; VIEW_W * PLAY_H],
-        open_cols: VIEW_W,
+        y_top: &mut rbuf.y_top,
+        y_bot: &mut rbuf.y_bot,
+        z_buf: &mut rbuf.z_buf,
+        inv_dy: &rbuf.inv_dy,
+        open_cols: view_w,
     };
 
     if !map.nodes.is_empty() && !map.subsectors.is_empty() && !map.segs.is_empty() {
@@ -106,12 +234,16 @@ pub fn render_frame(
         ctx.render_linedefs_sorted();
     }
 
-    ctx.render_sprites();
-    draw_weapon(ctx.fb, cam.bob, cam.recoil, cam.muzzle_flash);
-    if hud.automap {
-        draw_automap(ctx.fb, map, cam);
+    ctx.render_sprites(projectiles);
+    let w = ctx.w;
+    let h = ctx.h;
+    if !hud.dead {
+        draw_weapon(ctx.fb, w, play_h, wad, cam);
     }
-    draw_status_bar(ctx.fb, hud);
+    if cam.damage_flash > 0.02 || cam.pickup_flash > 0.02 {
+        apply_screen_tint(ctx.fb, w, play_h, cam.damage_flash, cam.pickup_flash);
+    }
+    crate::hud::draw_doom_hud(ctx.fb, w, h, play_h, map, cam, hud);
 }
 
 impl<'a> RenderCtx<'a> {
@@ -175,7 +307,6 @@ impl<'a> RenderCtx<'a> {
             let ld = self.map.linedefs[i];
             let v1 = self.map.vertices[ld.v1];
             let v2 = self.map.vertices[ld.v2];
-            // Determine which side of the linedef the camera is on
             let cross = (self.cam_x - v1.x) * (v2.y - v1.y) - (self.cam_y - v1.y) * (v2.x - v1.x);
             if cross <= 0.0 {
                 if let Some(fi) = ld.front {
@@ -190,7 +321,6 @@ impl<'a> RenderCtx<'a> {
     fn world_to_cam(&self, v: Vertex) -> (f32, f32) {
         let dx = v.x - self.cam_x;
         let dy = v.y - self.cam_y;
-        // z = forward depth, x = right screen axis
         let z = dx * self.cos_a + dy * self.sin_a;
         let x = dx * self.sin_a - dy * self.cos_a;
         (x, z)
@@ -215,7 +345,6 @@ impl<'a> RenderCtx<'a> {
         let mut u1 = seg_u_off;
         let mut u2 = seg_u_off + seg_len;
 
-        // Clip against near plane z = NEAR_Z
         if z1 < NEAR_Z {
             let t = (NEAR_Z - z1) / (z2 - z1);
             x1 += (x2 - x1) * t;
@@ -228,17 +357,14 @@ impl<'a> RenderCtx<'a> {
             z2 = NEAR_Z;
         }
 
-        let sx1_f = HALF_W + (x1 * FOCAL) / z1;
-        let sx2_f = HALF_W + (x2 * FOCAL) / z2;
-        if sx1_f >= sx2_f {
-            return; // Backface or zero-width
-        }
-        if sx2_f < 0.0 || sx1_f >= VIEW_W as f32 {
+        let sx1_f = self.half_w + (x1 * self.focal) / z1;
+        let sx2_f = self.half_w + (x2 * self.focal) / z2;
+        if sx1_f >= sx2_f || sx2_f < 0.0 || sx1_f >= self.w as f32 {
             return;
         }
 
         let x_start = (sx1_f as i32).max(0) as usize;
-        let x_end = (sx2_f as i32).min(VIEW_W as i32 - 1) as usize;
+        let x_end = (sx2_f as i32).min(self.w as i32 - 1) as usize;
         let inv_dx = 1.0 / (sx2_f - sx1_f).max(1e-4);
 
         let f_sd: &Sidedef = &self.map.sidedefs[front_sd_idx];
@@ -272,27 +398,23 @@ impl<'a> RenderCtx<'a> {
             let top_clip = self.y_top[x];
             let bot_clip = self.y_bot[x];
 
-            let y_ceil_f = HALF_H - (f_ceil_rel * FOCAL) * inv_z;
-            let y_floor_f = HALF_H - (f_floor_rel * FOCAL) * inv_z;
+            let y_ceil_f = self.half_h - (f_ceil_rel * self.focal) * inv_z;
+            let y_floor_f = self.half_h - (f_floor_rel * self.focal) * inv_z;
             let y_ceil = (y_ceil_f as i32).clamp(top_clip, bot_clip + 1);
             let y_floor = (y_floor_f as i32).clamp(top_clip - 1, bot_clip);
 
-            // 1. Ceiling span (top_clip .. y_ceil)
             if y_ceil > top_clip && !is_sky_ceil {
                 self.draw_flat_col(x, top_clip, y_ceil - 1, f_ceil_rel, f_sec.light, ceil_flat, true);
             }
-
-            // 2. Floor span (y_floor + 1 ..= bot_clip)
             if y_floor < bot_clip {
                 self.draw_flat_col(x, y_floor + 1, bot_clip, f_floor_rel, f_sec.light, floor_flat, false);
             }
 
             if let Some(bs) = b_sec {
-                // 2-sided portal
                 let b_ceil_rel = bs.ceil_h - self.cam_z;
                 let b_floor_rel = bs.floor_h - self.cam_z;
-                let y_bceil = ((HALF_H - (b_ceil_rel * FOCAL) * inv_z) as i32).clamp(y_ceil, bot_clip + 1);
-                let y_bfloor = ((HALF_H - (b_floor_rel * FOCAL) * inv_z) as i32).clamp(top_clip - 1, y_floor);
+                let y_bceil = ((self.half_h - (b_ceil_rel * self.focal) * inv_z) as i32).clamp(y_ceil, bot_clip + 1);
+                let y_bfloor = ((self.half_h - (b_floor_rel * self.focal) * inv_z) as i32).clamp(top_clip - 1, y_floor);
 
                 if bs.ceil_h < f_sec.ceil_h && y_bceil > y_ceil && !(is_sky_ceil && bs.ceil_tex.starts_with("F_SKY")) {
                     self.draw_wall_col(
@@ -317,7 +439,6 @@ impl<'a> RenderCtx<'a> {
                     self.open_cols = self.open_cols.saturating_sub(1);
                 }
             } else {
-                // 1-sided solid wall
                 if y_floor >= y_ceil {
                     self.draw_wall_col(
                         x, y_ceil, y_floor, y_ceil_f, y_floor_f,
@@ -325,7 +446,7 @@ impl<'a> RenderCtx<'a> {
                         mid_tex, &f_sd.mid_tex,
                     );
                 }
-                self.y_top[x] = PLAY_H as i32;
+                self.y_top[x] = self.play_h as i32;
                 self.y_bot[x] = -1;
                 self.open_cols = self.open_cols.saturating_sub(1);
             }
@@ -351,35 +472,56 @@ impl<'a> RenderCtx<'a> {
         let span = (y_floor_f - y_ceil_f).max(1.0);
         let v_step = wall_h / span;
         let y0c = y0.max(0) as usize;
-        let y1c = y1.min(PLAY_H as i32 - 1) as usize;
-        let ui = (u as i32).rem_euclid(128) as usize;
+        let y1c = y1.min(self.play_h as i32 - 1) as usize;
+        if y0c > y1c {
+            return;
+        }
+        let w = self.w;
+        // Precompute shaded palette & u16 depth ONCE per wall column!
+        let pal = self.wad.shade_row(light, z);
+        let z16 = (z as u32).min(65534) as u16;
+        let mut idx = y0c * w + x;
 
         if let Some(t) = tex {
+            let th = t.height;
             let tx = (u as i32).rem_euclid(t.width as i32) as usize;
-            let col_base = tx * t.height;
-            let mut v = (y0c as f32 - y_ceil_f) * v_step + v_off;
-            for y in y0c..=y1c {
-                let ty = (v as i32).rem_euclid(t.height as i32) as usize;
-                let pidx = t.cols[col_base + ty];
-                let idx = y * VIEW_W + x;
-                self.fb[idx] = self.wad.shade_color(pidx, light, z);
-                self.z_buf[idx] = z;
-                v += v_step;
+            let col = &t.cols[tx * th..tx * th + th];
+            let mut v_fp = (((y0c as f32 - y_ceil_f) * v_step + v_off) * 65536.0) as i32;
+            let v_step_fp = (v_step * 65536.0) as i32;
+            if th.is_power_of_two() {
+                let mask = th - 1;
+                for _ in y0c..=y1c {
+                    let ty = ((v_fp >> 16) as usize) & mask;
+                    self.fb[idx] = pal[col[ty] as usize];
+                    self.z_buf[idx] = z16;
+                    idx += w;
+                    v_fp = v_fp.wrapping_add(v_step_fp);
+                }
+            } else {
+                let th_i = th as i32;
+                for _ in y0c..=y1c {
+                    let ty = (v_fp >> 16).rem_euclid(th_i) as usize;
+                    self.fb[idx] = pal[col[ty] as usize];
+                    self.z_buf[idx] = z16;
+                    idx += w;
+                    v_fp = v_fp.wrapping_add(v_step_fp);
+                }
             }
         } else {
-            // Procedural techbase wall texture when no WAD texture is present
+            let ui = (u as i32 & 127) as usize;
             let theme = hash_name(tex_name);
-            let mut v = (y0c as f32 - y_ceil_f) * v_step + v_off;
-            for y in y0c..=y1c {
-                let vi = (v as i32).rem_euclid(64) as usize;
+            let base_ramp: usize = match theme % 4 {
+                0 => 20,
+                1 => 52,
+                2 => 84,
+                _ => 148,
+            };
+            let mut v_fp = (((y0c as f32 - y_ceil_f) * v_step + v_off) * 65536.0) as i32;
+            let v_step_fp = (v_step * 65536.0) as i32;
+            for _ in y0c..=y1c {
+                let vi = ((v_fp >> 16) as usize) & 63;
                 let border = (ui & 31) == 0 || (vi & 31) == 0;
                 let rivet = ((ui & 31) == 4 || (ui & 31) == 27) && ((vi & 31) == 4 || (vi & 31) == 27);
-                let base_ramp: usize = match theme % 4 {
-                    0 => 20, // warm tan/stone
-                    1 => 52, // tech slate metal
-                    2 => 84, // crimson hell
-                    _ => 148,// amber/brass
-                };
                 let shade = if border {
                     base_ramp
                 } else if rivet {
@@ -387,10 +529,10 @@ impl<'a> RenderCtx<'a> {
                 } else {
                     base_ramp + 8 + (((ui ^ vi) >> 2) & 7)
                 };
-                let idx = y * VIEW_W + x;
-                self.fb[idx] = self.wad.shade_color(shade as u8, light, z);
-                self.z_buf[idx] = z;
-                v += v_step;
+                self.fb[idx] = pal[shade];
+                self.z_buf[idx] = z16;
+                idx += w;
+                v_fp = v_fp.wrapping_add(v_step_fp);
             }
         }
     }
@@ -407,35 +549,54 @@ impl<'a> RenderCtx<'a> {
         is_ceil: bool,
     ) {
         let y0c = y0.max(0) as usize;
-        let y1c = y1.min(PLAY_H as i32 - 1) as usize;
-        let ray_x_cam = (x as f32 - HALF_W) / FOCAL;
-        // World-space ray direction for column x
+        let y1c = y1.min(self.play_h as i32 - 1) as usize;
+        if y0c > y1c {
+            return;
+        }
+        let ray_x_cam = (x as f32 - self.half_w) / self.focal;
         let dir_x = self.cos_a + ray_x_cam * self.sin_a;
         let dir_y = self.sin_a - ray_x_cam * self.cos_a;
+        let rel_h_abs = rel_h.abs();
+        let base_dark = (255u16.saturating_sub(light as u16) >> 3) as i32;
+        let w = self.w;
+        let cam_x = self.cam_x;
+        let cam_y = self.cam_y;
+        let shaded_pal = &self.wad.shaded_pal;
+        let inv_dy = self.inv_dy;
+        let mut idx = y0c * w + x;
 
-        for y in y0c..=y1c {
-            let dy = (HALF_H - y as f32).abs().max(0.5);
-            let dist = (rel_h.abs() * FOCAL) / dy;
-            let wx = self.cam_x + dir_x * dist;
-            let wy = self.cam_y + dir_y * dist;
-            let fx = (wx as i32).rem_euclid(64) as usize;
-            let fy = (wy as i32).rem_euclid(64) as usize;
-            let pidx = if let Some(fl) = flat {
-                fl[(fy << 6) | fx]
-            } else if is_ceil {
-                let grid = ((fx & 31) == 0 || (fy & 31) == 0) as u8;
-                52 + grid * 10 + (((fx ^ fy) >> 4) as u8 & 3)
-            } else {
-                let tile = (((fx >> 5) ^ (fy >> 5)) & 1) as u8;
-                22 + tile * 6 + (((fx & 15) == 0 || (fy & 15) == 0) as u8) * 4
-            };
-            let idx = y * VIEW_W + x;
-            self.fb[idx] = self.wad.shade_color(pidx, light, dist);
-            self.z_buf[idx] = dist;
+        if let Some(fl) = flat {
+            for y in y0c..=y1c {
+                let dist = rel_h_abs * inv_dy[y];
+                let fx = ((cam_x + dir_x * dist) as i32 & 63) as usize;
+                let fy = ((cam_y + dir_y * dist) as i32 & 63) as usize;
+                let pidx = fl[(fy << 6) | fx] as usize;
+                let cmap_idx = (base_dark + (dist * 0.012) as i32).clamp(0, 31) as usize;
+                self.fb[idx] = shaded_pal[cmap_idx][pidx];
+                self.z_buf[idx] = (dist as u32).min(65534) as u16;
+                idx += w;
+            }
+        } else {
+            for y in y0c..=y1c {
+                let dist = rel_h_abs * inv_dy[y];
+                let fx = ((cam_x + dir_x * dist) as i32 & 63) as usize;
+                let fy = ((cam_y + dir_y * dist) as i32 & 63) as usize;
+                let pidx = if is_ceil {
+                    let grid = ((fx & 31) == 0 || (fy & 31) == 0) as usize;
+                    52 + grid * 10 + (((fx ^ fy) >> 4) & 3)
+                } else {
+                    let tile = (((fx >> 5) ^ (fy >> 5)) & 1) as usize;
+                    22 + tile * 6 + (((fx & 15) == 0 || (fy & 15) == 0) as usize) * 4
+                };
+                let cmap_idx = (base_dark + (dist * 0.012) as i32).clamp(0, 31) as usize;
+                self.fb[idx] = shaded_pal[cmap_idx][pidx];
+                self.z_buf[idx] = (dist as u32).min(65534) as u16;
+                idx += w;
+            }
         }
     }
 
-    fn render_sprites(&mut self) {
+    fn render_sprites(&mut self, projectiles: &[Projectile]) {
         let mut list: Vec<(usize, f32, f32)> = Vec::new();
         for (i, th) in self.map.things.iter().enumerate() {
             if !th.alive {
@@ -446,8 +607,10 @@ impl<'a> RenderCtx<'a> {
                 list.push((i, cx, cz));
             }
         }
-        // Back-to-front sort for sprites
         list.sort_unstable_by(|a, b| b.2.partial_cmp(&a.2).unwrap_or(core::cmp::Ordering::Equal));
+
+        let w = self.w;
+        let play_h = self.play_h;
 
         for (idx, cx, cz) in list {
             let th = self.map.things[idx];
@@ -455,31 +618,80 @@ impl<'a> RenderCtx<'a> {
             let floor_h = self.map.sectors.get(sec).map(|s| s.floor_h).unwrap_or(0.0);
             let light = self.map.sectors.get(sec).map(|s| s.light).unwrap_or(180);
 
-            let (spr_h, spr_w, body_col, eye_col, has_eyes) = match th.kind {
-                3001 => (54.0, 28.0, 0x00A8_5832u32, 0x00FF_3020u32, true),  // Imp
-                3004 | 9 => (52.0, 24.0, 0x006A_7A54u32, 0x00FF_D040u32, true), // Trooper / Sgt
-                3002 | 58 => (56.0, 36.0, 0x00C8_5868u32, 0x00FF_FF40u32, true), // Pinky
-                3005 => (58.0, 44.0, 0x00D8_2828u32, 0x0040_FF60u32, true),  // Cacodemon
-                2035 => (34.0, 20.0, 0x0038_9838u32, 0x0070_FF50u32, false), // Barrel
-                2014 | 2015 => (16.0, 14.0, 0x0038_B878u32, 0x0080_FFE0u32, false), // Health/Armor bonus
-                2012 | 2011 | 2018 | 2019 => (18.0, 20.0, 0x00D8_D8E4u32, 0x00E0_2020u32, false), // Medkit/Armor
-                2001..=2008 | 2046..=2049 => (16.0, 22.0, 0x00B8_9040u32, 0x00FF_E070u32, false), // Weapons/Ammo
-                _ => (20.0, 14.0, 0x0088_8C98u32, 0x00C0_C8D8u32, false),    // Props/decor
-            };
-
             let inv_z = 1.0 / cz;
-            let sx_center = HALF_W + (cx * FOCAL) * inv_z;
-            let h_px = (spr_h * FOCAL * inv_z) as i32;
-            let w_px = (spr_w * FOCAL * inv_z) as i32;
+            let cz16 = (cz as u32).min(65534) as u16;
+            let sx_center = self.half_w + (cx * self.focal) * inv_z;
+            let y_bot = (self.half_h - ((floor_h - self.cam_z) * self.focal) * inv_z) as i32;
+
+            // Real WAD animated sprite path!
+            if let Some(spr) = self.wad.sprite_for_thing_state(th.kind, th.anim_state, th.frame) {
+                let spr_h = spr.height as f32;
+                let spr_w = spr.width as f32;
+                let h_px = (spr_h * self.focal * inv_z) as i32;
+                let w_px = (spr_w * self.focal * inv_z) as i32;
+                if h_px < 2 || w_px < 2 {
+                    continue;
+                }
+                let y_top = y_bot - h_px;
+                let x_left = sx_center as i32 - w_px / 2;
+                let x0 = x_left.max(0);
+                let x1 = (x_left + w_px - 1).min(w as i32 - 1);
+                let y0 = y_top.max(0);
+                let y1 = (y_bot - 1).min(play_h as i32 - 1);
+                if x0 > x1 || y0 > y1 {
+                    continue;
+                }
+                let pal = self.wad.shade_row(light, cz);
+                let y_step_fp = ((spr.height as u32) << 16) / (h_px as u32).max(1);
+                let y_start_fp = ((y0 - y_top) as u32).wrapping_mul(y_step_fp);
+
+                for sx in x0..=x1 {
+                    let tx = (((sx - x_left) as usize) * spr.width) / (w_px as usize).max(1);
+                    let col_base = tx.min(spr.width - 1) * spr.height;
+                    let mut pidx = (y0 as usize) * w + sx as usize;
+                    let mut ty_fp = y_start_fp;
+                    for _ in y0..=y1 {
+                        if cz16 < self.z_buf[pidx] {
+                            let ty = ((ty_fp >> 16) as usize).min(spr.height - 1);
+                            let c = spr.cols[col_base + ty];
+                            if c >= 0 {
+                                self.fb[pidx] = pal[c as usize];
+                            }
+                        }
+                        pidx += w;
+                        ty_fp = ty_fp.wrapping_add(y_step_fp);
+                    }
+                }
+                continue;
+            }
+
+            // Procedural fallback sprite (used in built-in demo map)
+            let is_dead = th.anim_state == 3;
+            let (mut spr_h, spr_w, body_col, eye_col, has_eyes) = match th.kind {
+                3001 => (54.0, 28.0, 0x00A8_5832u32, 0x00FF_3020u32, true),
+                3004 | 9 => (52.0, 24.0, 0x006A_7A54u32, 0x00FF_D040u32, true),
+                3002 | 58 => (56.0, 36.0, 0x00C8_5868u32, 0x00FF_FF40u32, true),
+                3005 => (58.0, 44.0, 0x00D8_2828u32, 0x0040_FF60u32, true),
+                2035 => (34.0, 20.0, 0x0038_9838u32, 0x0070_FF50u32, false),
+                2014 | 2015 => (16.0, 14.0, 0x0038_B878u32, 0x0080_FFE0u32, false),
+                2012 | 2011 | 2018 | 2019 => (18.0, 20.0, 0x00D8_D8E4u32, 0x00E0_2020u32, false),
+                2001..=2008 | 2046..=2049 => (16.0, 22.0, 0x00B8_9040u32, 0x00FF_E070u32, false),
+                _ => (20.0, 14.0, 0x0088_8C98u32, 0x00C0_C8D8u32, false),
+            };
+            if is_dead {
+                spr_h = 12.0;
+            }
+
+            let h_px = (spr_h * self.focal * inv_z) as i32;
+            let w_px = (spr_w * self.focal * inv_z) as i32;
             if h_px < 2 || w_px < 2 {
                 continue;
             }
-            let y_bot = (HALF_H - ((floor_h - self.cam_z) * FOCAL) * inv_z) as i32;
             let y_top = y_bot - h_px;
             let x0 = (sx_center as i32 - w_px / 2).max(0);
-            let x1 = (sx_center as i32 + w_px / 2).min(VIEW_W as i32 - 1);
+            let x1 = (sx_center as i32 + w_px / 2).min(w as i32 - 1);
             let y0 = y_top.max(0);
-            let y1 = y_bot.min(PLAY_H as i32 - 1);
+            let y1 = y_bot.min(play_h as i32 - 1);
 
             let atten = ((light as f32 / 255.0) / (1.0 + cz * 0.0028)).clamp(0.18, 1.0);
             let shade = |c: u32| -> u32 {
@@ -488,25 +700,24 @@ impl<'a> RenderCtx<'a> {
                 let b = (((c & 0xFF) as f32) * atten) as u32;
                 (r << 16) | (g << 8) | b
             };
-            let bc = shade(body_col);
+            let bc = if th.anim_state == 2 { 0x00FF_4040 } else { shade(body_col) };
             let ec = shade(eye_col);
             let dc = shade(body_col >> 1 & 0x007F_7F7F);
 
             for sx in x0..=x1 {
                 let nx = ((sx - (sx_center as i32 - w_px / 2)) as f32) / (w_px as f32) - 0.5;
                 for sy in y0..=y1 {
-                    let pidx = (sy as usize) * VIEW_W + sx as usize;
-                    if cz >= self.z_buf[pidx] {
+                    let pidx = (sy as usize) * w + sx as usize;
+                    if cz16 >= self.z_buf[pidx] {
                         continue;
                     }
                     let ny = ((sy - y_top) as f32) / (h_px as f32);
-                    // Rounded silhouette
                     let dx = nx * 2.0;
                     let dy = (ny - 0.45) * 1.9;
                     if dx * dx + dy * dy > 1.05 && ny < 0.85 {
                         continue;
                     }
-                    let is_eye = has_eyes && ny > 0.22 && ny < 0.34 && (nx.abs() > 0.10 && nx.abs() < 0.26);
+                    let is_eye = !is_dead && has_eyes && ny > 0.22 && ny < 0.34 && (nx.abs() > 0.10 && nx.abs() < 0.26);
                     let col = if is_eye {
                         ec
                     } else if nx.abs() > 0.32 || ny > 0.82 {
@@ -515,6 +726,73 @@ impl<'a> RenderCtx<'a> {
                         bc
                     };
                     self.fb[pidx] = col;
+                }
+            }
+        }
+
+        // Render flying 3D projectiles (Imp fireballs / Cacodemon plasma)
+        for p in projectiles {
+            let (cx, cz) = self.world_to_cam(Vertex { x: p.x, y: p.y });
+            if cz <= NEAR_Z + 4.0 {
+                continue;
+            }
+            let inv_z = 1.0 / cz;
+            let cz16 = (cz as u32).min(65534) as u16;
+            let sx_center = (self.half_w + (cx * self.focal) * inv_z) as i32;
+            let sy_center = (self.half_h - ((p.z - self.cam_z) * self.focal) * inv_z) as i32;
+            let spr_name = if p.kind == 0 { "BAL1A0" } else { "BAL2A0" };
+            if let Some(spr) = self.wad.sprites.get(spr_name) {
+                let h_px = ((spr.height as f32) * self.focal * inv_z) as i32;
+                let w_px = ((spr.width as f32) * self.focal * inv_z) as i32;
+                if h_px < 2 || w_px < 2 {
+                    continue;
+                }
+                let x_left = sx_center - w_px / 2;
+                let y_top = sy_center - h_px / 2;
+                let x0 = x_left.max(0);
+                let x1 = (x_left + w_px - 1).min(w as i32 - 1);
+                let y0 = y_top.max(0);
+                let y1 = (y_top + h_px - 1).min(play_h as i32 - 1);
+                for sx in x0..=x1 {
+                    let tx = (((sx - x_left) as usize) * spr.width) / (w_px as usize).max(1);
+                    let col_base = tx.min(spr.width - 1) * spr.height;
+                    for sy in y0..=y1 {
+                        let pidx = (sy as usize) * w + sx as usize;
+                        if cz16 >= self.z_buf[pidx] {
+                            continue;
+                        }
+                        let ty = (((sy - y_top) as usize) * spr.height) / (h_px as usize).max(1);
+                        let c = spr.cols[col_base + ty.min(spr.height - 1)];
+                        if c >= 0 {
+                            self.fb[pidx] = self.wad.palette[c as usize];
+                        }
+                    }
+                }
+            } else {
+                let r_px = (9.0 * self.focal * inv_z) as i32;
+                if r_px < 2 {
+                    continue;
+                }
+                let core_col = if p.kind == 0 { 0x00FF_EE55 } else { 0x00FF_66EE };
+                let rim_col = if p.kind == 0 { 0x00FF_4411 } else { 0x00AA_22CC };
+                for dy in -r_px..=r_px {
+                    let sy = sy_center + dy;
+                    if sy < 0 || sy >= play_h as i32 {
+                        continue;
+                    }
+                    for dx in -r_px..=r_px {
+                        let sx = sx_center + dx;
+                        if sx < 0 || sx >= w as i32 {
+                            continue;
+                        }
+                        let d2 = dx * dx + dy * dy;
+                        if d2 <= r_px * r_px {
+                            let pidx = (sy as usize) * w + sx as usize;
+                            if cz16 < self.z_buf[pidx] {
+                                self.fb[pidx] = if d2 * 3 <= r_px * r_px { core_col } else { rim_col };
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -529,247 +807,135 @@ fn hash_name(s: &str) -> usize {
     h
 }
 
-fn draw_weapon(fb: &mut [u32], bob: f32, recoil: f32, muzzle_flash: u8) {
-    let bx = (VIEW_W as i32 / 2) + (bob * 2.2) as i32;
-    let by = PLAY_H as i32 + (recoil * 12.0) as i32 + (bob.abs() * 1.5) as i32;
+fn blit_hud_sprite(fb: &mut [u32], w: usize, play_h: usize, wad: &Wad, spr: &Sprite, cx: i32, y_bot: i32, scale: usize) {
+    let dw = (spr.width * scale) as i32;
+    let dh = (spr.height * scale) as i32;
+    let x0 = cx - dw / 2;
+    let y0 = y_bot - dh;
+    for dx in 0..dw {
+        let px = x0 + dx;
+        if px < 0 || px >= w as i32 {
+            continue;
+        }
+        let tx = (dx as usize) / scale;
+        let col_base = tx.min(spr.width - 1) * spr.height;
+        for dy in 0..dh {
+            let py = y0 + dy;
+            if py < 0 || py >= play_h as i32 {
+                continue;
+            }
+            let ty = (dy as usize) / scale;
+            let c = spr.cols[col_base + ty.min(spr.height - 1)];
+            if c >= 0 {
+                fb[(py as usize) * w + px as usize] = wad.palette[c as usize];
+            }
+        }
+    }
+}
 
-    if muzzle_flash > 0 {
-        let fy = (by - 58).max(8);
-        for dy in -14i32..=14 {
-            for dx in -16i32..=16 {
-                let d2 = dx * dx + dy * dy;
-                if d2 < 210 {
-                    let px = bx + dx;
-                    let py = fy + dy;
-                    if px >= 0 && px < VIEW_W as i32 && py >= 0 && py < PLAY_H as i32 {
-                        fb[(py as usize) * VIEW_W + px as usize] =
-                            if d2 < 75 { 0x00FF_FFCC } else { 0x00FF_9922 };
+fn draw_weapon(fb: &mut [u32], w: usize, play_h: usize, wad: &Wad, cam: &Camera) {
+    let ui_scale = (w / 320).max(1);
+    let bx = (w as i32 / 2) + (cam.bob * 2.2 * ui_scale as f32) as i32;
+    let by = play_h as i32 + (cam.recoil * 10.0 * ui_scale as f32) as i32 + (cam.bob.abs() * 1.5 * ui_scale as f32) as i32;
+
+    let (idle_spr, fire_spr, flash_spr) = match cam.weapon {
+        WeaponKind::Fist => ("PUNGA0", "PUNGB0", ""),
+        WeaponKind::Pistol => ("PISGA0", "PISGB0", "PISFA0"),
+        WeaponKind::Shotgun => ("SHTGA0", "SHTGB0", "SHTFA0"),
+        WeaponKind::Chaingun => ("CHGGA0", "CHGGB0", "CHGFA0"),
+    };
+    let spr_name = if cam.muzzle_flash > 0 { fire_spr } else { idle_spr };
+
+    if let Some(spr) = wad.sprites.get(spr_name).or_else(|| wad.sprites.get(idle_spr)) {
+        if cam.muzzle_flash > 0 && !flash_spr.is_empty() {
+            if let Some(flash) = wad.sprites.get(flash_spr) {
+                blit_hud_sprite(
+                    fb,
+                    w,
+                    play_h,
+                    wad,
+                    flash,
+                    bx,
+                    by - (spr.height * ui_scale) as i32 + 14 * ui_scale as i32,
+                    ui_scale,
+                );
+            }
+        }
+        blit_hud_sprite(fb, w, play_h, wad, spr, bx, by, ui_scale);
+    } else {
+        if cam.muzzle_flash > 0 {
+            let fy = (by - 58 * ui_scale as i32).max(8);
+            let r_px = 14 * ui_scale as i32;
+            for dy in -r_px..=r_px {
+                for dx in -r_px..=r_px {
+                    let d2 = dx * dx + dy * dy;
+                    if d2 < r_px * r_px {
+                        let px = bx + dx;
+                        let py = fy + dy;
+                        if px >= 0 && px < w as i32 && py >= 0 && py < play_h as i32 {
+                            fb[(py as usize) * w + px as usize] =
+                                if d2 < (r_px * r_px) / 3 { 0x00FF_FFCC } else { 0x00FF_9922 };
+                        }
                     }
                 }
             }
         }
-    }
 
-    // Classic centered pistol/shotgun barrel & grip
-    let barrel_w = 18i32;
-    let barrel_h = 46i32;
-    for dy in 0..barrel_h {
-        let py = by - barrel_h + dy;
-        if py < 0 || py >= PLAY_H as i32 {
-            continue;
-        }
-        let half = (barrel_w / 2) + (dy / 10);
-        for dx in -half..=half {
-            let px = bx + dx;
-            if px >= 0 && px < VIEW_W as i32 {
-                let col = if dx.abs() <= 2 && dy < 8 {
-                    0x0018_181E
-                } else if dx < -half + 3 {
-                    0x0078_7E8A
-                } else if dx > half - 3 {
-                    0x002E_323C
-                } else if dy > 30 {
-                    0x005A_3A24
-                } else {
-                    0x004E_5462
-                };
-                fb[(py as usize) * VIEW_W + px as usize] = col;
+        let barrel_w = match cam.weapon {
+            WeaponKind::Fist => 26,
+            WeaponKind::Shotgun => 24,
+            WeaponKind::Chaingun => 30,
+            WeaponKind::Pistol => 18,
+        } * ui_scale as i32;
+        let barrel_h = 46 * ui_scale as i32;
+        for dy in 0..barrel_h {
+            let py = by - barrel_h + dy;
+            if py < 0 || py >= play_h as i32 {
+                continue;
+            }
+            let half = (barrel_w / 2) + (dy / 10);
+            for dx in -half..=half {
+                let px = bx + dx;
+                if px >= 0 && px < w as i32 {
+                    let col = if dx.abs() <= 2 * ui_scale as i32 && dy < 8 * ui_scale as i32 {
+                        0x0018_181E
+                    } else if dx < -half + 3 * ui_scale as i32 {
+                        0x0078_7E8A
+                    } else if dx > half - 3 * ui_scale as i32 {
+                        0x002E_323C
+                    } else if dy > 30 * ui_scale as i32 {
+                        0x005A_3A24
+                    } else {
+                        0x004E_5462
+                    };
+                    fb[(py as usize) * w + px as usize] = col;
+                }
             }
         }
     }
 
     // Crosshair
-    let cx = VIEW_W / 2;
-    let cy = PLAY_H / 2;
-    for d in -3i32..=3 {
-        if d.abs() >= 1 {
-            fb[cy * VIEW_W + (cx as i32 + d) as usize] = 0x0080_FF80;
-            fb[(cy as i32 + d) as usize * VIEW_W + cx] = 0x0080_FF80;
+    let cx = w / 2;
+    let cy = play_h / 2;
+    let ch = (3 * ui_scale as i32).min(10);
+    for d in -ch..=ch {
+        if d.abs() >= ui_scale as i32 {
+            fb[cy * w + (cx as i32 + d) as usize] = 0x0080_FF80;
+            fb[(cy as i32 + d) as usize * w + cx] = 0x0080_FF80;
         }
     }
 }
 
-fn draw_automap(fb: &mut [u32], map: &DoomMap, cam: &Camera) {
-    let mw = 96usize;
-    let mh = 76usize;
-    let ox = VIEW_W - mw - 6;
-    let oy = 6usize;
-    for y in oy..oy + mh {
-        let row = y * VIEW_W;
-        for x in ox..ox + mw {
-            fb[row + x] = 0x000A_0E16;
-        }
-    }
-    let scale = 0.085f32;
-    let cx = (ox + mw / 2) as i32;
-    let cy = (oy + mh / 2) as i32;
-    for ld in &map.linedefs {
-        let a = map.vertices[ld.v1];
-        let b = map.vertices[ld.v2];
-        let x0 = cx + ((a.x - cam.x) * scale) as i32;
-        let y0 = cy - ((a.y - cam.y) * scale) as i32;
-        let x1 = cx + ((b.x - cam.x) * scale) as i32;
-        let y1 = cy - ((b.y - cam.y) * scale) as i32;
-        let col = if ld.back.is_none() { 0x00E0_4848 } else { 0x00A0_8040 };
-        draw_line_clipped(fb, x0, y0, x1, y1, ox as i32, oy as i32, (ox + mw - 1) as i32, (oy + mh - 1) as i32, col);
-    }
-    // Player dot
-    for dy in -1i32..=1 {
-        for dx in -1i32..=1 {
-            fb[(cy + dy) as usize * VIEW_W + (cx + dx) as usize] = 0x0060_FF80;
-        }
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn draw_line_clipped(
-    fb: &mut [u32],
-    mut x0: i32,
-    mut y0: i32,
-    x1: i32,
-    y1: i32,
-    min_x: i32,
-    min_y: i32,
-    max_x: i32,
-    max_y: i32,
-    col: u32,
-) {
-    let dx = (x1 - x0).abs();
-    let dy = -(y1 - y0).abs();
-    let sx = if x0 < x1 { 1 } else { -1 };
-    let sy = if y0 < y1 { 1 } else { -1 };
-    let mut err = dx + dy;
-    for _ in 0..256 {
-        if x0 >= min_x && x0 <= max_x && y0 >= min_y && y0 <= max_y {
-            fb[y0 as usize * VIEW_W + x0 as usize] = col;
-        }
-        if x0 == x1 && y0 == y1 {
-            break;
-        }
-        let e2 = 2 * err;
-        if e2 >= dy {
-            err += dy;
-            x0 += sx;
-        }
-        if e2 <= dx {
-            err += dx;
-            y0 += sy;
-        }
-    }
-}
-
-fn draw_status_bar(fb: &mut [u32], hud: &HudInfo<'_>) {
-    for y in PLAY_H..VIEW_H {
-        let row = y * VIEW_W;
-        let bg = if y == PLAY_H {
-            0x0078_7882
-        } else if y == PLAY_H + 1 {
-            0x0052_525C
-        } else {
-            0x0034_343C
-        };
-        fb[row..row + VIEW_W].fill(bg);
-    }
-
-    draw_mini_str(fb, 8, PLAY_H + 5, "AMMO", 0x00C8_C8D0);
-    draw_mini_num(fb, 10, PLAY_H + 15, hud.ammo.max(0) as u32, 0x00E8_3830);
-
-    draw_mini_str(fb, 66, PLAY_H + 5, "HEALTH", 0x00C8_C8D0);
-    draw_mini_num(fb, 72, PLAY_H + 15, hud.health.max(0) as u32, 0x00E8_3830);
-
-    draw_mini_str(fb, 134, PLAY_H + 5, "ARMOR", 0x00C8_C8D0);
-    draw_mini_num(fb, 138, PLAY_H + 15, hud.armor.max(0) as u32, 0x00E8_C830);
-
-    draw_mini_str(fb, 198, PLAY_H + 5, hud.map_name, 0x007A_A2F7);
-    draw_mini_str(fb, 198, PLAY_H + 15, "KILLS", 0x00A0_A8B8);
-    draw_mini_num(fb, 234, PLAY_H + 15, hud.kills, 0x0080_FF90);
-
-    draw_mini_str(fb, 276, PLAY_H + 5, "FPS", 0x00A0_A8B8);
-    draw_mini_num(fb, 276, PLAY_H + 15, hud.fps, 0x009E_CE6A);
-}
-
-fn draw_mini_num(fb: &mut [u32], x: usize, y: usize, mut n: u32, col: u32) {
-    let mut buf = [0u8; 10];
-    let mut len = 0usize;
-    if n == 0 {
-        buf[0] = b'0';
-        len = 1;
-    } else {
-        while n > 0 && len < 10 {
-            buf[len] = b'0' + (n % 10) as u8;
-            n /= 10;
-            len += 1;
-        }
-        buf[..len].reverse();
-    }
-    let s = core::str::from_utf8(&buf[..len]).unwrap_or("0");
-    draw_mini_str(fb, x, y, s, col);
-}
-
-fn draw_mini_str(fb: &mut [u32], mut x: usize, y: usize, s: &str, col: u32) {
-    for b in s.bytes() {
-        let g = mini_glyph(b.to_ascii_uppercase());
-        for row in 0..5usize {
-            let bits = g[row];
-            let py = y + row * 2;
-            if py + 1 >= VIEW_H {
-                break;
-            }
-            for col_i in 0..3usize {
-                if (bits & (1 << (2 - col_i))) != 0 {
-                    let px = x + col_i * 2;
-                    if px + 1 < VIEW_W {
-                        fb[py * VIEW_W + px] = col;
-                        fb[py * VIEW_W + px + 1] = col;
-                        fb[(py + 1) * VIEW_W + px] = col;
-                        fb[(py + 1) * VIEW_W + px + 1] = col;
-                    }
-                }
-            }
-        }
-        x += 7;
-        if x + 6 >= VIEW_W {
-            break;
-        }
-    }
-}
-
-fn mini_glyph(c: u8) -> [u8; 5] {
-    match c {
-        b'0' => [7, 5, 5, 5, 7],
-        b'1' => [2, 6, 2, 2, 7],
-        b'2' => [7, 1, 7, 4, 7],
-        b'3' => [7, 1, 7, 1, 7],
-        b'4' => [5, 5, 7, 1, 1],
-        b'5' => [7, 4, 7, 1, 7],
-        b'6' => [7, 4, 7, 5, 7],
-        b'7' => [7, 1, 2, 2, 2],
-        b'8' => [7, 5, 7, 5, 7],
-        b'9' => [7, 5, 7, 1, 7],
-        b'A' => [2, 5, 7, 5, 5],
-        b'B' => [6, 5, 6, 5, 6],
-        b'C' => [7, 4, 4, 4, 7],
-        b'D' => [6, 5, 5, 5, 6],
-        b'E' => [7, 4, 6, 4, 7],
-        b'F' => [7, 4, 6, 4, 4],
-        b'G' => [7, 4, 5, 5, 7],
-        b'H' => [5, 5, 7, 5, 5],
-        b'I' => [7, 2, 2, 2, 7],
-        b'K' => [5, 5, 6, 5, 5],
-        b'L' => [4, 4, 4, 4, 7],
-        b'M' => [5, 7, 7, 5, 5],
-        b'N' => [5, 7, 7, 7, 5],
-        b'O' => [7, 5, 5, 5, 7],
-        b'P' => [7, 5, 7, 4, 4],
-        b'R' => [6, 5, 6, 5, 5],
-        b'S' => [7, 4, 7, 1, 7],
-        b'T' => [7, 2, 2, 2, 2],
-        b'U' => [5, 5, 5, 5, 7],
-        b'V' => [5, 5, 5, 5, 2],
-        b'W' => [5, 5, 7, 7, 5],
-        b'X' => [5, 5, 2, 5, 5],
-        b'Y' => [5, 5, 2, 2, 2],
-        b'-' => [0, 0, 7, 0, 0],
-        _ => [0, 0, 0, 0, 0],
+fn apply_screen_tint(fb: &mut [u32], w: usize, play_h: usize, damage: f32, pickup: f32) {
+    let dr = (damage * 140.0).min(140.0) as u32;
+    let pr = (pickup * 75.0).min(75.0) as u32;
+    let pg = (pickup * 60.0).min(60.0) as u32;
+    let len = (w * play_h).min(fb.len());
+    for p in &mut fb[..len] {
+        let c = *p;
+        let r = (((c >> 16) & 0xFF) + dr + pr).min(255);
+        let g = (((c >> 8) & 0xFF) + pg).min(255);
+        let b = (c & 0xFF).saturating_sub(dr / 3);
+        *p = (r << 16) | (g << 8) | b;
     }
 }

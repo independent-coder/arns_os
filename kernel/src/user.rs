@@ -586,29 +586,39 @@ extern "C" fn arns_syscall_dispatch(
                     let stride = f.stride();
                     let is_bgr = f.pack_rgb(0xFF, 0, 0) == 0x00FF0000;
                     if let Some(buf) = f.backbuffer_u32_mut() {
-                        for gy in 0..src_h {
-                            let srow = gy * src_w;
-                            for sy in 0..scale {
-                                let py = oy + gy * scale + sy;
-                                if py >= fb_h {
-                                    break;
-                                }
-                                let drow = py * stride + ox;
-                                for gx in 0..src_w {
-                                    let px0 = ox + gx * scale;
-                                    if px0 >= fb_w {
+                        if scale == 1 && is_bgr {
+                            let copy_w = src_w.min(fb_w.saturating_sub(ox));
+                            let copy_h = src_h.min(fb_h.saturating_sub(oy));
+                            for gy in 0..copy_h {
+                                let srow = gy * src_w;
+                                let drow = (oy + gy) * stride + ox;
+                                buf[drow..drow + copy_w].copy_from_slice(&pixels[srow..srow + copy_w]);
+                            }
+                        } else {
+                            for gy in 0..src_h {
+                                let srow = gy * src_w;
+                                for sy in 0..scale {
+                                    let py = oy + gy * scale + sy;
+                                    if py >= fb_h {
                                         break;
                                     }
-                                    let rgb = pixels[srow + gx];
-                                    let col = if is_bgr {
-                                        rgb & 0x00FF_FFFF
-                                    } else {
-                                        ((rgb & 0xFF) << 16) | (rgb & 0xFF00) | ((rgb >> 16) & 0xFF)
-                                    };
-                                    let bx = drow + gx * scale;
-                                    let max_sx = scale.min(fb_w - px0);
-                                    for sx in 0..max_sx {
-                                        buf[bx + sx] = col;
+                                    let drow = py * stride + ox;
+                                    for gx in 0..src_w {
+                                        let px0 = ox + gx * scale;
+                                        if px0 >= fb_w {
+                                            break;
+                                        }
+                                        let rgb = pixels[srow + gx];
+                                        let col = if is_bgr {
+                                            rgb & 0x00FF_FFFF
+                                        } else {
+                                            ((rgb & 0xFF) << 16) | (rgb & 0xFF00) | ((rgb >> 16) & 0xFF)
+                                        };
+                                        let bx = drow + gx * scale;
+                                        let max_sx = scale.min(fb_w - px0);
+                                        for sx in 0..max_sx {
+                                            buf[bx + sx] = col;
+                                        }
                                     }
                                 }
                             }

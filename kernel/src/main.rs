@@ -28,11 +28,11 @@ pub use arns_ui as ui;
 mod vga_buffer;
 
 pub use apps::{
-    ai, arnsmpeg, blackhole, breakout, browser, bytebeat, crunch, dirstat, dither, editor, exif, explorer, fire, fluid, fonted, galaxy, gb, gfx_demo, grapher, hasher, hex, htop, mandel, mandelbulb, matrix, miner, paint, pathtrace, piano, player, raster, raycast, sand,
+    ai, arnsmpeg, blackhole, breakout, browser, bytebeat, crunch, dirstat, dither, editor, exif, explorer, fire, fluid, fonted, galaxy, gb, gfx_demo, goldsrc, grapher, hasher, hex, htop, mandel, mandelbulb, matrix, miner, paint, pathtrace, piano, player, raster, raycast, sand,
     seigneurie, sheet, snake, sortviz, speak, video, viewer, wm,
 };
 pub use codecs::{archive, arnsaaz, arnszip};
-pub use drivers::{ac97, ahci, ata, e1000, fb, hda, mouse, nvme, pci, rtc, rtl8125, rtl8168, sound, usb, xhci};
+pub use drivers::{ac97, ahci, amdgpu, ata, e1000, fb, hda, mouse, nvme, pci, rtc, rtl8125, rtl8168, sound, usb, xhci};
 pub use fs::{fat32, ntfs, ramfs};
 pub use net::{ftpd, http, httpd, sshd};
 
@@ -229,9 +229,10 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
     draw_boot_progress(10, "Waking SMP CPU cores (ACPI MADT / LAPIC)...");
     smp::init(rsdp_addr);
     rusty_h265::set_parallel_for(smp::online_cpus(), smp::parallel_for_dyn);
-    draw_boot_progress(18, "Initializing AHCI SATA & NVMe (Read-Only)...");
+    draw_boot_progress(18, "Initializing AHCI SATA, NVMe & PCIe GPU...");
     ahci::init();
     nvme::init();
+    amdgpu::init();
     draw_boot_progress(30, "Initializing Audio (HDA / AC'97)...");
     ac97::init();
     draw_boot_progress(45, "Initializing Ethernet & DHCP...");
@@ -326,6 +327,7 @@ pub static APPS: AppRegistry<pc_keyboard::DecodedKey> = AppRegistry::new(&[
     AppEntry::new("ArnsMandelbulb (3D SDF)", AppCategory::Graphics3D, mandelbulb::is_active, mandelbulb::update, Some(mandelbulb::handle_key)),
     AppEntry::new("ArnsFluid (Navier-Stokes)", AppCategory::Graphics3D, fluid::is_active, fluid::update, Some(fluid::handle_key)),
     AppEntry::new("ArnsPathTrace (Monte Carlo)", AppCategory::Graphics3D, pathtrace::is_active, pathtrace::update, Some(pathtrace::handle_key)),
+    AppEntry::new("ArnsGoldSrc (3D BSP SMP)", AppCategory::Graphics3D, goldsrc::is_active, goldsrc::update, None),
     AppEntry::new("ArnsDirStat", AppCategory::System, dirstat::is_active, dirstat::update, Some(dirstat::handle_key)),
     AppEntry::new("ArnsPlayer HD", AppCategory::Media, player::is_active, player::update, Some(player::handle_key)),
     AppEntry::new("ArnsExplorer HD", AppCategory::System, explorer::is_active, explorer::update, Some(explorer::handle_key)),

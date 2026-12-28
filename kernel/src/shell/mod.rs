@@ -3,7 +3,6 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use pc_keyboard::{DecodedKey, KeyCode};
 use spin::Mutex;
-use x86_64::instructions::port::Port;
 
 use crate::interrupts;
 use crate::vga_buffer::{self, Color};
@@ -12,8 +11,10 @@ use crate::{print, println};
 mod fetch;
 mod fs_cmds;
 mod help;
+mod net_cmds;
 mod pattern;
 mod pipe;
+mod sys_cmds;
 pub use help::print_table;
 pub use pattern::regex_match;
 use fetch::print_fetch;
@@ -46,7 +47,7 @@ pub fn fmt_size(bytes: u64) -> String {
 
 const COMMANDS: &[&str] = &[
     "aaz", "about", "ai", "append", "arnsmpeg", "audio", "bb", "beep", "bench", "bg", "breakout", "browse", "btc", "bytebeat", "calc", "cat", "cd", "clear", "color", "cpuid", "crunch", "curl",
-    "date", "df", "dirstat", "dither", "ditherboy", "windirstat", "dhcp", "echo", "edit", "env", "excel", "explorer", "fat32", "fetch", "ffmpeg", "files", "fire", "fluid", "fm", "font", "fps", "ftpd", "galaxy", "space", "nebula", "gameboy", "gargantua", "gb", "getexif", "gfx", "graph", "grep", "hash", "hasher", "checksum", "head", "help", "hex", "hexdump", "history", "htop", "httpd", "httpget", "js", "keymap", "kill", "locale", "ls", "lsblk", "lspci", "lsusb", "mandel", "mandelbulb", "bulb", "smoke", "bh", "blackhole", "pathtrace", "pt",
+    "date", "df", "dirstat", "dither", "ditherboy", "windirstat", "dhcp", "echo", "edit", "env", "excel", "explorer", "fat32", "fetch", "ffmpeg", "files", "fire", "fluid", "fm", "font", "fps", "ftpd", "galaxy", "space", "nebula", "gameboy", "gargantua", "gb", "getexif", "gfx", "goldsrc", "gpu", "amdgpu", "hl", "graph", "grep", "hash", "hasher", "checksum", "head", "help", "hex", "hexdump", "history", "htop", "httpd", "httpget", "js", "keymap", "kill", "locale", "ls", "lsblk", "lspci", "lsusb", "mandel", "mandelbulb", "bulb", "smoke", "bh", "blackhole", "pathtrace", "pt",
     "matrix", "mem", "miner", "mkdir", "mkfile", "mute", "mv", "net", "nslookup", "ntfs", "paint", "panic", "piano", "ping", "play", "ps", "pwd", "raster", "raycast", "reboot", "ren", "rename", "res", "rm", "rmdir", "run", "sand", "say", "scale", "seigneurie", "service", "set", "snake", "sort", "sortviz", "sound", "spawn", "speak",
     "speedtest", "splash", "ss", "sshd", "sync", "table", "time", "timezone", "top", "torrent", "touch", "tts", "tz", "unset", "unzip", "uptime", "video", "view", "wm", "write", "zip",
     "screenshot", "sheet",
@@ -337,6 +338,7 @@ pub fn handle_key(key: DecodedKey) {
                 && !crate::mandelbulb::is_active()
                 && !crate::fluid::is_active()
                 && !crate::pathtrace::is_active()
+                && !crate::goldsrc::is_active()
                 && !crate::mandel::is_active()
                 && !crate::breakout::is_active()
                 && !crate::paint::is_active()
@@ -611,6 +613,8 @@ pub fn exec_remote(line: &str) -> String {
             | "fluid"
             | "smoke"
             | "pathtrace"
+            | "goldsrc"
+            | "hl"
             | "pt"
             | "mandel"
             | "fire"
@@ -1029,6 +1033,9 @@ fn execute_single(line: &str) {
         "pathtrace" | "pt" => {
             crate::pathtrace::start();
         }
+        "goldsrc" | "hl" => {
+            crate::goldsrc::start_with_args(arg);
+        }
         "mandel" => {
             crate::mandel::start();
         }
@@ -1322,9 +1329,6 @@ fn execute_single(line: &str) {
                     None => println!("Usage: res <W>x<H> | res 720p | 900p | 1080p | 1440p | 4k"),
                 }
             }
-        }
-        "torrent" => {
-            crate::net::torrent::run(arg);
         }
         "asm" => fs_cmds::cmd_asm(arg),
         "compile" => fs_cmds::cmd_compile(arg),
@@ -1715,32 +1719,9 @@ fn execute_single(line: &str) {
                 println!("Usage: ntfs [info | select <N> | ls [path] | cat <path> | cp <src> <dst>]");
             }
         }
-        "net" | "ifconfig" => {
-            crate::net::print_info();
-        }
-        "dhcp" => {
-            crate::net::dhcp();
-        }
-        "curl" | "httpget" => {
-            crate::http::curl(arg);
-        }
-        "speedtest" => {
-            crate::http::speedtest(arg);
-        }
-        "browse" | "web" => {
-            crate::browser::start(arg);
-        }
-        "ftpd" => {
-            let port = arg.trim().parse::<u16>().unwrap_or(21);
-            crate::ftpd::run(port);
-        }
-        "sshd" => {
-            let port = arg.trim().parse::<u16>().unwrap_or(22);
-            crate::sshd::run(port);
-        }
-        "httpd" => {
-            let port = arg.parse::<u16>().unwrap_or(80);
-            crate::httpd::run(port);
+        "net" | "ifconfig" | "dhcp" | "curl" | "httpget" | "speedtest" | "browse" | "web"
+        | "ftpd" | "sshd" | "httpd" | "ping" | "nslookup" | "torrent" => {
+            let _ = net_cmds::try_net_cmd(cmd, arg);
         }
         "getexif" | "exif" => {
             if arg.is_empty() {
@@ -1771,23 +1752,6 @@ fn execute_single(line: &str) {
                     }
                 } else {
                     crate::exif::run(&resolve_arns_path(arg));
-                }
-            }
-        }
-        "ping" => {
-            if arg.is_empty() {
-                println!("Usage: ping <ip|hostname> (e.g. ping 10.0.2.2 or ping google.com)");
-            } else {
-                crate::net::ping(arg);
-            }
-        }
-        "nslookup" => {
-            if arg.is_empty() {
-                println!("Usage: nslookup <domain> (e.g. nslookup google.com)");
-            } else {
-                match crate::net::dns_resolve(arg) {
-                    Some(ip) => println!("{} -> {}.{}.{}.{}", arg, ip[0], ip[1], ip[2], ip[3]),
-                    None => println!("DNS lookup failed for '{}'.", arg),
                 }
             }
         }
@@ -1854,30 +1818,8 @@ fn execute_single(line: &str) {
         "piano" => {
         crate::piano::start();
         }
-        "reboot" => {
-            if crate::ramfs::is_dirty() {
-                println!("Syncing ArnsFS before reboot...");
-                crate::ramfs::sync_if_dirty();
-            }
-            println!("Rebooting...");
-            unsafe {
-                let mut port = Port::<u8>::new(0x64);
-                port.write(0xFE);
-            }
-        }
-        "mem" => {
-            let (used, free, total) = crate::allocator::stats();
-            let phys_mib = crate::allocator::phys_ram_bytes() / (1024 * 1024);
-            println!(
-                "Heap: {} MiB ({} KiB) used | {} MiB ({} KiB) free | {} MiB total | Phys RAM: {} MiB",
-                used / (1024 * 1024),
-                used / 1024,
-                free / (1024 * 1024),
-                free / 1024,
-                total / (1024 * 1024),
-                phys_mib
-            );
-        }
+        "reboot" => sys_cmds::cmd_reboot(),
+        "mem" => sys_cmds::cmd_mem(),
         "history" => {
             let hist = SHELL.lock().history.clone();
             if hist.is_empty() {
@@ -2412,25 +2354,38 @@ fn execute_single(line: &str) {
         }
         "rmdir" => {
             let (in_fat, cwd) = cwd_is_fat32();
-            if arg.is_empty() {
-                println!("Usage: rmdir <dir>");
+            let (recursive, target) = if let Some(rest) = arg.strip_prefix("-rf ").or_else(|| arg.strip_prefix("-r ")) {
+                (true, rest.trim())
+            } else {
+                (false, arg)
+            };
+            if target.is_empty() {
+                println!("Usage: rmdir [-r] <dir>");
             } else if in_fat {
-                let p = resolve_fat_path(&cwd, arg);
+                let p = resolve_fat_path(&cwd, target);
                 match crate::fat32::remove(&p) {
                     Ok(()) => println!("Removed directory '{}'.", p),
                     Err(e) => println!("rmdir error: {}", e),
                 }
             } else {
-                let p = resolve_arns_path(arg);
-                match crate::ramfs::rmdir(&p) {
+                let p = resolve_arns_path(target);
+                let res = if recursive {
+                    crate::ramfs::remove_recursive(&p).map(|n| {
+                        println!("Removed directory '/{}' ({} file(s)).", p, n);
+                    })
+                } else {
+                    crate::ramfs::rmdir(&p).map(|()| {
+                        println!("Removed directory '/{}'.", p);
+                    })
+                };
+                match res {
                     Ok(()) => {
                         let mut s = SHELL.lock();
                         if s.arns_cwd == p || s.arns_cwd.starts_with(&alloc::format!("{}/", p)) {
                             s.arns_cwd.clear();
                         }
-                        println!("Removed directory '/{}'.", p);
                     }
-                    Err(e) => println!("rmdir error: {}", e),
+                    Err(e) => println!("rmdir error: {} (use 'rm -r {}' to force)", e, target),
                 }
             }
         }
@@ -2975,14 +2930,31 @@ fn execute_single(line: &str) {
                 println!("Touched '{}'.", arg);
             }
         }
-        "rm" => {
+        "rm" | "del" => {
             if cwd_is_ntfs().0 {
                 println!("rm: NTFS file deletion is disabled for Windows safety.");
                 return;
             }
             let (in_fat, cwd) = cwd_is_fat32();
-            if arg.is_empty() {
-                println!("Usage: rm <filename | glob | /regex/>  (e.g. rm *.jpg)");
+            let (recursive, target) = if let Some(rest) = arg.strip_prefix("-rf ").or_else(|| arg.strip_prefix("-r ")) {
+                (true, rest.trim())
+            } else {
+                (false, arg)
+            };
+            if target.is_empty() {
+                println!("Usage: rm [-r] <filename | dir | glob | /regex/>");
+            } else if recursive && !in_fat {
+                let p = resolve_arns_path(target);
+                match crate::ramfs::remove_recursive(&p) {
+                    Ok(n) => {
+                        let mut s = SHELL.lock();
+                        if s.arns_cwd == p || s.arns_cwd.starts_with(&alloc::format!("{}/", p)) {
+                            s.arns_cwd.clear();
+                        }
+                        println!("Removed '/{}' recursively ({} file(s)).", p, n);
+                    }
+                    Err(e) => println!("rm error: {}", e),
+                }
             } else if in_fat {
                 if is_pattern(arg) {
                     match crate::fat32::list_dir(&cwd) {
@@ -3176,73 +3148,10 @@ fn execute_single(line: &str) {
                 }
             }
         }
-        "date" => {
-            let dt = crate::rtc::read_datetime();
-            println!(
-                "{:04}-{:02}-{:02} {:02}:{:02}:{:02} {} ({})",
-                dt.year,
-                dt.month,
-                dt.day,
-                dt.hour,
-                dt.minute,
-                dt.second,
-                crate::rtc::tz_label(),
-                crate::rtc::tz_offset_str()
-            );
-        }
-        "time" => {
-            let dt = crate::rtc::read_datetime();
-            println!(
-                "{:02}:{:02}:{:02} {}",
-                dt.hour,
-                dt.minute,
-                dt.second,
-                crate::rtc::tz_label()
-            );
-        }
-        "tz" | "timezone" => {
-            let spec = arg.trim();
-            if spec.is_empty() {
-                let dt = crate::rtc::read_datetime();
-                vga_buffer::set_color(Color::LightCyan, Color::Black);
-                println!(
-                    "Timezone: {} ({})  |  Local: {:04}-{:02}-{:02} {:02}:{:02}:{:02}",
-                    crate::rtc::tz_label(),
-                    crate::rtc::tz_offset_str(),
-                    dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second
-                );
-                vga_buffer::clear_color();
-                println!("Usage: tz <EST|EDT|CET|PST|UTC|Montreal|Paris|-5|+1|+5:30|list>");
-            } else if spec.eq_ignore_ascii_case("list") || spec == "-l" || spec == "help" {
-                vga_buffer::set_color(Color::LightCyan, Color::Black);
-                println!("=== ArnsOS Timezones (also accepts cities & offsets like -5, +5:30) ===");
-                vga_buffer::clear_color();
-                for &(code, off, desc) in crate::rtc::TZ_PRESETS {
-                    let sign = if off < 0 { '-' } else { '+' };
-                    let a = off.unsigned_abs();
-                    println!("  {:<5}  UTC{}{:02}:{:02}  {}", code, sign, a / 60, a % 60, desc);
-                }
-            } else {
-                match crate::rtc::set_timezone(spec, true) {
-                    Ok((label, _)) => {
-                        let dt = crate::rtc::read_datetime();
-                        vga_buffer::set_color(Color::LightGreen, Color::Black);
-                        println!(
-                            "Timezone saved: {} ({})  ->  {:04}-{:02}-{:02} {:02}:{:02}:{:02}",
-                            label,
-                            crate::rtc::tz_offset_str(),
-                            dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second
-                        );
-                        vga_buffer::clear_color();
-                    }
-                    Err(e) => {
-                        vga_buffer::set_color(Color::LightRed, Color::Black);
-                        println!("tz: {}", e);
-                        vga_buffer::clear_color();
-                    }
-                }
-            }
-        }
+        "date" => sys_cmds::cmd_date(),
+        "time" => sys_cmds::cmd_time(),
+        "tz" | "timezone" => sys_cmds::cmd_tz(arg),
+        "gpu" | "amdgpu" => sys_cmds::cmd_gpu(arg),
         _ => {
             if let Some(target) = cmd.strip_prefix("./") {
                 if target.is_empty() {

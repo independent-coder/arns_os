@@ -96,6 +96,23 @@ mod tests {
     }
 
     #[test]
+    fn compiles_arrays_and_for_loops_to_elf64() {
+        let src = r#"
+            let a = [0; 8]
+            for i in 0..8 {
+                a[i] = i * i
+            }
+            let sum = 0
+            for i in 0..8 {
+                sum = sum + a[i]
+            }
+            exit(sum)
+        "#;
+        let elf = compile_arnsscript_to_elf(src).expect("arrays + for loop compile cleanly");
+        assert_eq!(&elf[0..4], b"\x7FELF");
+    }
+
+    #[test]
     fn rejects_undefined_variable_and_syntax_error() {
         assert!(compile_arnsscript_to_elf("let x = unknown_var").is_err());
         assert!(compile_arnsscript_to_elf("let x = \"unterminated").is_err());

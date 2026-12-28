@@ -965,6 +965,14 @@ pub fn process_keyboard_events() {
                 update_modifiers(&key_event);
                 drop(keyboard);
                 crate::raycast::handle_event(key_event);
+            } else if crate::goldsrc::is_active() {
+                update_modifiers(&key_event);
+                drop(keyboard);
+                if key_event.state == pc_keyboard::KeyState::Down && key_event.code == KeyCode::F11 {
+                    crate::perf_hud::toggle();
+                } else {
+                    crate::goldsrc::handle_event(key_event);
+                }
             } else if crate::gb::is_active() {
                 update_modifiers(&key_event);
                 drop(keyboard);

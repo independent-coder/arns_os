@@ -57,6 +57,403 @@ const SHA256_K: [u32; 64] = [
     0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
 ];
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ShaBackend {
+    ShaNi,
+    Avx2x8,
+    Scalar,
+}
+
+pub fn detect_sha_backend() -> ShaBackend {
+    let max_leaf = core::arch::x86_64::__cpuid(0).eax;
+    let leaf1 = core::arch::x86_64::__cpuid(1);
+    let has_ssse3 = (leaf1.ecx & (1 << 9)) != 0;
+    let has_sse41 = (leaf1.ecx & (1 << 19)) != 0;
+    let has_osxsave = (leaf1.ecx & (1 << 27)) != 0;
+    if max_leaf >= 7 {
+        let leaf7 = core::arch::x86_64::__cpuid_count(7, 0);
+        let has_sha = (leaf7.ebx & (1 << 29)) != 0;
+        let has_avx2 = (leaf7.ebx & (1 << 5)) != 0;
+        if has_sha && has_sse41 && has_ssse3 {
+            return ShaBackend::ShaNi;
+        }
+        if has_avx2 && has_osxsave {
+            return ShaBackend::Avx2x8;
+        }
+    }
+    ShaBackend::Scalar
+}
+
+pub fn sha256_backend_name() -> &'static str {
+    match detect_sha_backend() {
+        ShaBackend::ShaNi => "SHA-NI HW",
+        ShaBackend::Avx2x8 => "AVX2 8-WAY",
+        ShaBackend::Scalar => "SCALAR",
+    }
+}
+
+/// Hardware-accelerated SHA-256 compression using Intel/AMD SHA-NI instructions.
+#[target_feature(enable = "sha,sse4.1,ssse3")]
+unsafe fn sha256_compress_shani(state: &mut [u32; 8], w0: &[u32; 16]) {
+    use core::arch::x86_64::*;
+
+    // State layout expected by SHA256RNDS2:
+    //   abef = [a, b, e, f] (lanes 3, 2, 1, 0)
+    //   cdgh = [c, d, g, h] (lanes 3, 2, 1, 0)
+    let abef_save = _mm_set_epi32(
+        state[0] as i32,
+        state[1] as i32,
+        state[4] as i32,
+        state[5] as i32,
+    );
+    let cdgh_save = _mm_set_epi32(
+        state[2] as i32,
+        state[3] as i32,
+        state[6] as i32,
+        state[7] as i32,
+    );
+    let mut abef = abef_save;
+    let mut cdgh = cdgh_save;
+
+    let mut m0 = _mm_set_epi32(w0[3] as i32, w0[2] as i32, w0[1] as i32, w0[0] as i32);
+    let mut m1 = _mm_set_epi32(w0[7] as i32, w0[6] as i32, w0[5] as i32, w0[4] as i32);
+    let mut m2 = _mm_set_epi32(w0[11] as i32, w0[10] as i32, w0[9] as i32, w0[8] as i32);
+    let mut m3 = _mm_set_epi32(w0[15] as i32, w0[14] as i32, w0[13] as i32, w0[12] as i32);
+
+    macro_rules! kvec {
+        ($i:expr) => {
+            _mm_set_epi32(
+                SHA256_K[$i + 3] as i32,
+                SHA256_K[$i + 2] as i32,
+                SHA256_K[$i + 1] as i32,
+                SHA256_K[$i] as i32,
+            )
+        };
+    }
+
+    macro_rules! rounds4 {
+        ($msg:expr, $kidx:expr) => {{
+            let wk = _mm_add_epi32($msg, kvec!($kidx));
+            cdgh = _mm_sha256rnds2_epu32(cdgh, abef, wk);
+            let wk_hi = _mm_shuffle_epi32::<0x0E>(wk);
+            abef = _mm_sha256rnds2_epu32(abef, cdgh, wk_hi);
+        }};
+    }
+
+    macro_rules! sched4 {
+        ($a:ident, $b:ident, $c:ident, $d:ident) => {{
+            $a = _mm_sha256msg1_epu32($a, $b);
+            let tmp = _mm_alignr_epi8::<4>($d, $c);
+            $a = _mm_add_epi32($a, tmp);
+            $a = _mm_sha256msg2_epu32($a, $d);
+        }};
+    }
+
+    // Rounds 0..16
+    rounds4!(m0, 0);
+    rounds4!(m1, 4);
+    rounds4!(m2, 8);
+    rounds4!(m3, 12);
+
+    // Rounds 16..32
+    sched4!(m0, m1, m2, m3);
+    rounds4!(m0, 16);
+    sched4!(m1, m2, m3, m0);
+    rounds4!(m1, 20);
+    sched4!(m2, m3, m0, m1);
+    rounds4!(m2, 24);
+    sched4!(m3, m0, m1, m2);
+    rounds4!(m3, 28);
+
+    // Rounds 32..48
+    sched4!(m0, m1, m2, m3);
+    rounds4!(m0, 32);
+    sched4!(m1, m2, m3, m0);
+    rounds4!(m1, 36);
+    sched4!(m2, m3, m0, m1);
+    rounds4!(m2, 40);
+    sched4!(m3, m0, m1, m2);
+    rounds4!(m3, 44);
+
+    // Rounds 48..64
+    sched4!(m0, m1, m2, m3);
+    rounds4!(m0, 48);
+    sched4!(m1, m2, m3, m0);
+    rounds4!(m1, 52);
+    sched4!(m2, m3, m0, m1);
+    rounds4!(m2, 56);
+    sched4!(m3, m0, m1, m2);
+    rounds4!(m3, 60);
+
+    abef = _mm_add_epi32(abef, abef_save);
+    cdgh = _mm_add_epi32(cdgh, cdgh_save);
+
+    let mut abef_arr = [0u32; 4];
+    let mut cdgh_arr = [0u32; 4];
+    unsafe {
+        _mm_storeu_si128(abef_arr.as_mut_ptr() as *mut __m128i, abef);
+        _mm_storeu_si128(cdgh_arr.as_mut_ptr() as *mut __m128i, cdgh);
+    }
+
+    state[0] = abef_arr[3];
+    state[1] = abef_arr[2];
+    state[2] = cdgh_arr[3];
+    state[3] = cdgh_arr[2];
+    state[4] = abef_arr[1];
+    state[5] = abef_arr[0];
+    state[6] = cdgh_arr[1];
+    state[7] = cdgh_arr[0];
+}
+
+#[target_feature(enable = "sha,sse4.1,ssse3")]
+unsafe fn sha256d_midstate_shani(midstate: &[u32; 8], tail3: &[u32; 3], nonce_le: u32) -> [u32; 8] {
+    let mut s1 = *midstate;
+    let w1: [u32; 16] = [
+        tail3[0],
+        tail3[1],
+        tail3[2],
+        nonce_le.swap_bytes(),
+        0x8000_0000,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        640,
+    ];
+    unsafe { sha256_compress_shani(&mut s1, &w1) };
+
+    let mut s2 = SHA256_H0;
+    let w2: [u32; 16] = [
+        s1[0], s1[1], s1[2], s1[3], s1[4], s1[5], s1[6], s1[7],
+        0x8000_0000,
+        0, 0, 0, 0, 0, 0,
+        256,
+    ];
+    unsafe { sha256_compress_shani(&mut s2, &w2) };
+    s2
+}
+
+/// AVX2 8-way SIMD SHA-256 compression (computes 8 independent hashes simultaneously!).
+#[target_feature(enable = "avx2")]
+unsafe fn sha256_compress_avx2_8x(state: &mut [core::arch::x86_64::__m256i; 8], w0: &[core::arch::x86_64::__m256i; 16]) {
+    use core::arch::x86_64::*;
+
+    #[inline(always)]
+    #[target_feature(enable = "avx2")]
+    unsafe fn rotr<const K: i32, const RK: i32>(x: __m256i) -> __m256i {
+        _mm256_or_si256(_mm256_srli_epi32::<K>(x), _mm256_slli_epi32::<RK>(x))
+    }
+
+    let mut w = [_mm256_setzero_si256(); 64];
+    w[..16].copy_from_slice(w0);
+    unsafe {
+        for i in 16..64 {
+            let w15 = w[i - 15];
+            let s0 = _mm256_xor_si256(
+                _mm256_xor_si256(rotr::<7, 25>(w15), rotr::<18, 14>(w15)),
+                _mm256_srli_epi32::<3>(w15),
+            );
+            let w2 = w[i - 2];
+            let s1 = _mm256_xor_si256(
+                _mm256_xor_si256(rotr::<17, 15>(w2), rotr::<19, 13>(w2)),
+                _mm256_srli_epi32::<10>(w2),
+            );
+            w[i] = _mm256_add_epi32(
+                _mm256_add_epi32(w[i - 16], s0),
+                _mm256_add_epi32(w[i - 7], s1),
+            );
+        }
+
+        let mut a = state[0];
+        let mut b = state[1];
+        let mut c = state[2];
+        let mut d = state[3];
+        let mut e = state[4];
+        let mut f = state[5];
+        let mut g = state[6];
+        let mut h = state[7];
+
+        for i in 0..64 {
+            let s1 = _mm256_xor_si256(
+                _mm256_xor_si256(rotr::<6, 26>(e), rotr::<11, 21>(e)),
+                rotr::<25, 7>(e),
+            );
+            let ch = _mm256_xor_si256(_mm256_and_si256(e, f), _mm256_andnot_si256(e, g));
+            let k_vec = _mm256_set1_epi32(SHA256_K[i] as i32);
+            let t1 = _mm256_add_epi32(
+                _mm256_add_epi32(_mm256_add_epi32(h, s1), ch),
+                _mm256_add_epi32(k_vec, w[i]),
+            );
+
+            let s0 = _mm256_xor_si256(
+                _mm256_xor_si256(rotr::<2, 30>(a), rotr::<13, 19>(a)),
+                rotr::<22, 10>(a),
+            );
+            let maj = _mm256_xor_si256(
+                _mm256_xor_si256(_mm256_and_si256(a, b), _mm256_and_si256(a, c)),
+                _mm256_and_si256(b, c),
+            );
+            let t2 = _mm256_add_epi32(s0, maj);
+
+            h = g;
+            g = f;
+            f = e;
+            e = _mm256_add_epi32(d, t1);
+            d = c;
+            c = b;
+            b = a;
+            a = _mm256_add_epi32(t1, t2);
+        }
+
+        state[0] = _mm256_add_epi32(state[0], a);
+        state[1] = _mm256_add_epi32(state[1], b);
+        state[2] = _mm256_add_epi32(state[2], c);
+        state[3] = _mm256_add_epi32(state[3], d);
+        state[4] = _mm256_add_epi32(state[4], e);
+        state[5] = _mm256_add_epi32(state[5], f);
+        state[6] = _mm256_add_epi32(state[6], g);
+        state[7] = _mm256_add_epi32(state[7], h);
+    }
+}
+
+/// Evaluate 8 consecutive nonces `[base_nonce .. base_nonce + 7]` in parallel with AVX2!
+/// Returns `(s2_word7_per_lane, s2_word6_per_lane)` where `word7.swap_bytes()` is the MSB 32 bits
+/// of the Bitcoin display hash (allowing O(1) rejection of 99.99% of nonces).
+#[target_feature(enable = "avx2")]
+unsafe fn sha256d_midstate_avx2_8x(
+    midstate: &[u32; 8],
+    tail3: &[u32; 3],
+    base_nonce: u32,
+) -> ([u32; 8], [u32; 8]) {
+    use core::arch::x86_64::*;
+
+    let zero = _mm256_setzero_si256();
+    let mut s1 = [
+        _mm256_set1_epi32(midstate[0] as i32),
+        _mm256_set1_epi32(midstate[1] as i32),
+        _mm256_set1_epi32(midstate[2] as i32),
+        _mm256_set1_epi32(midstate[3] as i32),
+        _mm256_set1_epi32(midstate[4] as i32),
+        _mm256_set1_epi32(midstate[5] as i32),
+        _mm256_set1_epi32(midstate[6] as i32),
+        _mm256_set1_epi32(midstate[7] as i32),
+    ];
+
+    let nonces_be = _mm256_setr_epi32(
+        base_nonce.wrapping_add(0).swap_bytes() as i32,
+        base_nonce.wrapping_add(1).swap_bytes() as i32,
+        base_nonce.wrapping_add(2).swap_bytes() as i32,
+        base_nonce.wrapping_add(3).swap_bytes() as i32,
+        base_nonce.wrapping_add(4).swap_bytes() as i32,
+        base_nonce.wrapping_add(5).swap_bytes() as i32,
+        base_nonce.wrapping_add(6).swap_bytes() as i32,
+        base_nonce.wrapping_add(7).swap_bytes() as i32,
+    );
+
+    let w1: [__m256i; 16] = [
+        _mm256_set1_epi32(tail3[0] as i32),
+        _mm256_set1_epi32(tail3[1] as i32),
+        _mm256_set1_epi32(tail3[2] as i32),
+        nonces_be,
+        _mm256_set1_epi32(0x8000_0000u32 as i32),
+        zero, zero, zero, zero, zero, zero, zero, zero, zero, zero,
+        _mm256_set1_epi32(640),
+    ];
+    unsafe { sha256_compress_avx2_8x(&mut s1, &w1) };
+
+    let mut s2 = [
+        _mm256_set1_epi32(SHA256_H0[0] as i32),
+        _mm256_set1_epi32(SHA256_H0[1] as i32),
+        _mm256_set1_epi32(SHA256_H0[2] as i32),
+        _mm256_set1_epi32(SHA256_H0[3] as i32),
+        _mm256_set1_epi32(SHA256_H0[4] as i32),
+        _mm256_set1_epi32(SHA256_H0[5] as i32),
+        _mm256_set1_epi32(SHA256_H0[6] as i32),
+        _mm256_set1_epi32(SHA256_H0[7] as i32),
+    ];
+    let w2: [__m256i; 16] = [
+        s1[0], s1[1], s1[2], s1[3], s1[4], s1[5], s1[6], s1[7],
+        _mm256_set1_epi32(0x8000_0000u32 as i32),
+        zero, zero, zero, zero, zero, zero,
+        _mm256_set1_epi32(256),
+    ];
+    unsafe { sha256_compress_avx2_8x(&mut s2, &w2) };
+
+    let mut w7 = [0u32; 8];
+    let mut w6 = [0u32; 8];
+    unsafe {
+        _mm256_storeu_si256(w7.as_mut_ptr() as *mut __m256i, s2[7]);
+        _mm256_storeu_si256(w6.as_mut_ptr() as *mut __m256i, s2[6]);
+    }
+    (w7, w6)
+}
+
+/// Public multi-core hardware-accelerated SHA-256d benchmark (used by `crunch sha256`).
+/// Returns `(hashes_computed, elapsed_ticks, rdtsc_cycles, backend_name, genesis_ok)`.
+pub fn bench_sha256d_smp(total_hashes: u64) -> (u64, u64, u64, &'static str, bool) {
+    let backend = detect_sha_backend();
+    let backend_name = sha256_backend_name();
+    let hdr = satoshi_genesis_header();
+    let (mid, tail3) = compute_midstate(&hdr);
+
+    // Self-check against real Satoshi Genesis #0 nonce = 2083236893 (0x7c2bac1d)
+    let genesis_nonce: u32 = 2_083_236_893;
+    let check_words = match backend {
+        ShaBackend::ShaNi => unsafe { sha256d_midstate_shani(&mid, &tail3, genesis_nonce) },
+        ShaBackend::Avx2x8 => {
+            let (w7, _) = unsafe { sha256d_midstate_avx2_8x(&mid, &tail3, genesis_nonce) };
+            let mut sc = sha256d_midstate(&mid, &tail3, genesis_nonce);
+            if w7[0] != sc[7] {
+                sc[7] = 0xFFFF_FFFF; // force mismatch if AVX2 lane 0 differs
+            }
+            sc
+        }
+        ShaBackend::Scalar => sha256d_midstate(&mid, &tail3, genesis_nonce),
+    };
+    let genesis_ok = leading_zero_bits_btc(&check_words) >= 32;
+
+    let cores = smp::online_cpus().clamp(1, 16);
+    let chunk: u32 = 8192;
+    let chunks = ((total_hashes / chunk as u64) as usize).max(cores * 2);
+    let actual_hashes = (chunks as u64) * (chunk as u64);
+
+    let sink = AtomicU64::new(0);
+    let t0 = interrupts::ticks();
+    let c0 = unsafe { core::arch::x86_64::_rdtsc() };
+
+    smp::parallel_for(chunks, |c_start, c_end| {
+        let mut acc = 0u64;
+        for cidx in c_start..c_end {
+            let start_n = (cidx as u32).wrapping_mul(chunk);
+            match backend {
+                ShaBackend::ShaNi => {
+                    for k in 0..chunk {
+                        let h = unsafe { sha256d_midstate_shani(&mid, &tail3, start_n.wrapping_add(k)) };
+                        acc ^= h[7] as u64;
+                    }
+                }
+                ShaBackend::Avx2x8 => {
+                    let mut k = 0u32;
+                    while k + 8 <= chunk {
+                        let (w7, _) = unsafe { sha256d_midstate_avx2_8x(&mid, &tail3, start_n.wrapping_add(k)) };
+                        acc ^= (w7[0] ^ w7[1] ^ w7[2] ^ w7[3] ^ w7[4] ^ w7[5] ^ w7[6] ^ w7[7]) as u64;
+                        k += 8;
+                    }
+                }
+                ShaBackend::Scalar => {
+                    for k in 0..chunk {
+                        let h = sha256d_midstate(&mid, &tail3, start_n.wrapping_add(k));
+                        acc ^= h[7] as u64;
+                    }
+                }
+            }
+        }
+        sink.fetch_xor(acc, Ordering::Relaxed);
+    });
+
+    let cycles = unsafe { core::arch::x86_64::_rdtsc() }.wrapping_sub(c0);
+    let dt = interrupts::ticks().saturating_sub(t0).max(1);
+    let _ = sink.load(Ordering::Relaxed);
+    (actual_hashes, dt, cycles, backend_name, genesis_ok)
+}
+
 #[inline(always)]
 fn sha256_compress(state: &mut [u32; 8], w0: &[u32; 16]) {
     let mut w = [0u32; 64];
@@ -942,9 +1339,14 @@ pub fn update() {
         && !(st.mode == MinerMode::StratumPool && st.stratum.phase != StratumPhase::Mining);
 
     if should_mine {
+        let backend = detect_sha_backend();
         let cores = smp::online_cpus().clamp(1, 16);
-        let chunk_size: u32 = 4096;
-        let chunks = cores * 4; // 16k hashes/core/burst -> ~30 FPS responsive UI + high MH/s
+        let chunk_size: u32 = match backend {
+            ShaBackend::ShaNi => 32_768,
+            ShaBackend::Avx2x8 => 16_384,
+            ShaBackend::Scalar => 4_096,
+        };
+        let chunks = cores * 4;
         let base_nonce = st.nonce_cursor;
         let mid = st.midstate;
         let tail3 = st.tail3;
@@ -970,20 +1372,79 @@ pub fn update() {
                 let mut local_best_n = start_n;
                 let mut count = 0u64;
 
-                for k in 0..chunk_size {
-                    let n = start_n.wrapping_add(k);
-                    let h = sha256d_midstate(&mid, &tail3, n);
-                    count += 1;
-                    let z = leading_zero_bits_btc(&h);
-                    if z > local_best_z {
-                        local_best_z = z;
-                        local_best_n = n;
-                    }
-                    if z >= target_bits {
-                        if !found_flag.swap(true, Ordering::SeqCst) {
-                            found_nonce.store(n, Ordering::SeqCst);
+                match backend {
+                    ShaBackend::ShaNi => {
+                        for k in 0..chunk_size {
+                            let n = start_n.wrapping_add(k);
+                            let h = unsafe { sha256d_midstate_shani(&mid, &tail3, n) };
+                            count += 1;
+                            let z = leading_zero_bits_btc(&h);
+                            if z > local_best_z {
+                                local_best_z = z;
+                                local_best_n = n;
+                            }
+                            if z >= target_bits {
+                                if !found_flag.swap(true, Ordering::SeqCst) {
+                                    found_nonce.store(n, Ordering::SeqCst);
+                                }
+                                break;
+                            }
                         }
-                        break;
+                    }
+                    ShaBackend::Avx2x8 => {
+                        let mut k = 0u32;
+                        while k + 8 <= chunk_size {
+                            let bn = start_n.wrapping_add(k);
+                            let (w7, w6) = unsafe { sha256d_midstate_avx2_8x(&mid, &tail3, bn) };
+                            count += 8;
+                            let mut hit = false;
+                            for lane in 0..8usize {
+                                let rev7 = w7[lane].swap_bytes();
+                                let z = if rev7 == 0 {
+                                    32 + w6[lane].swap_bytes().leading_zeros()
+                                } else {
+                                    rev7.leading_zeros()
+                                };
+                                if z > local_best_z {
+                                    let n = bn.wrapping_add(lane as u32);
+                                    local_best_z = z;
+                                    local_best_n = n;
+                                }
+                                if z >= target_bits {
+                                    let n = bn.wrapping_add(lane as u32);
+                                    let full = sha256d_midstate(&mid, &tail3, n);
+                                    if leading_zero_bits_btc(&full) >= target_bits {
+                                        if !found_flag.swap(true, Ordering::SeqCst) {
+                                            found_nonce.store(n, Ordering::SeqCst);
+                                        }
+                                        hit = true;
+                                        break;
+                                    }
+                                }
+                            }
+                            if hit {
+                                break;
+                            }
+                            k += 8;
+                        }
+                    }
+                    ShaBackend::Scalar => {
+                        for k in 0..chunk_size {
+                            let n = start_n.wrapping_add(k);
+                            let h = sha256d_midstate(&mid, &tail3, n);
+                            count += 1;
+                            let z = leading_zero_bits_btc(&h);
+                            if z > local_best_z {
+                                local_best_z = z;
+                                local_best_n = n;
+                            }
+                            if z >= target_bits {
+                                if !found_flag.swap(true, Ordering::SeqCst) {
+                                    found_nonce.store(n, Ordering::SeqCst);
+                                }
+                                break;
+                            }
+                        }
                     }
                 }
 
@@ -1138,7 +1599,12 @@ fn draw_ui(f: &mut Framebuffer, st: &mut MinerState, mx: i32, my: i32) {
     f.fill_rect(10, 7, 22, 22, gold.0, gold.1, gold.2);
     f.draw_text(17, 14, "B", 16, 18, 26);
     f.draw_text(40, 10, "ArnsMiner", gold.0, gold.1, gold.2);
-    f.draw_text(122, 10, "SHA-256d SMP", cyan.0, cyan.1, cyan.2);
+    let (badge_txt, badge_rgb) = match detect_sha_backend() {
+        ShaBackend::ShaNi => ("[SHA-NI HW]", green),
+        ShaBackend::Avx2x8 => ("[AVX2 8-WAY]", cyan),
+        ShaBackend::Scalar => ("[SCALAR]", (160, 170, 195)),
+    };
+    f.draw_text(120, 10, badge_txt, badge_rgb.0, badge_rgb.1, badge_rgb.2);
 
     // Mode tabs
     let mut tx = 236usize;

@@ -1,6 +1,6 @@
 # ArnsScript 3.0 Reference (`.as`)
 
-**ArnsScript 3.0** is a full-featured interpreted scripting language built directly into **ArnsOS** (`kernel/src/script.rs`), with an optional **self-hosting native x86_64 AOT compiler** (`crates/arns_cc`, invoked via `compile myprog.as myprog.elf` to produce standalone Ring 3 ELF64 executables).
+**ArnsScript 3.0** is a full-featured interpreted scripting language built directly into **ArnsOS** (`kernel/src/script.rs`), with an optional **self-hosting native x86_64 AOT compiler** (`crates/arns_cc`, invoked via `compile myprog.as myprog.elf` — supporting `let`, arrays `arr[i]`, `if`/`else`, `while`, `for`, recursive `fn`, and Ring 3 syscalls — to produce standalone Ring 3 ELF64 executables).
 You can run scripts from the shell (`run myprog.as [args...]`), compile them to native x86_64 (`compile myprog.as [out.elf]` + `exec out.elf`), execute one-liners (`run -e "print 2 ** 10"`), code interactively in the **REPL** (`arns` or `script`), or develop inside **ArnsEdit 2.0** (`edit myprog.as`, press **`F5`** to Save & Run).
 
 Scripts work seamlessly on both **ArnsFS** and **FAT32 / USB** (`/fat/...`), and console loops can be aborted cleanly at any time with **`Esc`**.

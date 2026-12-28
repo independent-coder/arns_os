@@ -27,13 +27,24 @@ pub struct Texture {
     pub cols: Vec<u8>,
 }
 
+#[derive(Clone)]
+pub struct Sprite {
+    pub width: usize,
+    pub height: usize,
+    /// Column-major palette indices (`-1` = transparent, `0..=255` = palette index).
+    pub cols: Vec<i16>,
+}
+
 pub struct Wad {
     pub data: Vec<u8>,
     pub lumps: Vec<LumpInfo>,
     pub palette: [u32; 256],
     pub colormap: Vec<[u8; 256]>,
+    /// Precomputed 32 light-level RGB32 palettes (`32 KiB`) for branchless O(1) pixel shading.
+    pub shaded_pal: [[u32; 256]; 32],
     pub textures: BTreeMap<String, Texture>,
     pub flats: BTreeMap<String, Vec<u8>>,
+    pub sprites: BTreeMap<String, Sprite>,
 }
 
 #[inline]
@@ -118,14 +129,18 @@ pub fn default_colormap() -> Vec<[u8; 256]> {
 
 impl Wad {
     pub fn empty() -> Self {
-        Self {
+        let mut wad = Self {
             data: Vec::new(),
             lumps: Vec::new(),
             palette: default_palette(),
             colormap: default_colormap(),
+            shaded_pal: [[0u32; 256]; 32],
             textures: BTreeMap::new(),
             flats: BTreeMap::new(),
-        }
+            sprites: BTreeMap::new(),
+        };
+        wad.build_shaded_pal();
+        wad
     }
 
     pub fn parse(data: Vec<u8>) -> Result<Self, &'static str> {
@@ -160,14 +175,18 @@ impl Wad {
             lumps,
             palette: default_palette(),
             colormap: default_colormap(),
+            shaded_pal: [[0u32; 256]; 32],
             textures: BTreeMap::new(),
             flats: BTreeMap::new(),
+            sprites: BTreeMap::new(),
         };
 
         wad.load_playpal();
         wad.load_colormap();
+        wad.build_shaded_pal();
         wad.load_flats();
         wad.load_textures();
+        wad.load_sprites();
         Ok(wad)
     }
 
@@ -191,6 +210,23 @@ impl Wad {
             let next = self.lumps[i + 1].name_str();
             if next.eq_ignore_ascii_case("THINGS") {
                 return Some(name8_to_upper(&self.lumps[i].name));
+            }
+        }
+        None
+    }
+
+    /// Find the next map marker in the WAD after `current` (e.g. `E1M1` -> `E1M2`).
+    pub fn find_next_map(&self, current: &str) -> Option<String> {
+        let mut seen_current = false;
+        for i in 0..self.lumps.len().saturating_sub(1) {
+            if self.lumps[i + 1].name_str().eq_ignore_ascii_case("THINGS") {
+                let name = name8_to_upper(&self.lumps[i].name);
+                if seen_current {
+                    return Some(name);
+                }
+                if name.eq_ignore_ascii_case(current) {
+                    seen_current = true;
+                }
             }
         }
         None
@@ -324,25 +360,213 @@ impl Wad {
         }
     }
 
-    #[inline]
-    pub fn shade_color(&self, pal_idx: u8, light_level: u8, dist: f32) -> u32 {
-        // Doom light mapping: 0..255 light -> colormap index 0 (brightest) .. 31 (darkest)
-        let base_dark = (255u16.saturating_sub(light_level as u16) >> 3) as i32;
-        let dist_dark = (dist * 0.012) as i32;
-        let cmap_idx = (base_dark + dist_dark).clamp(0, (self.colormap.len() - 1) as i32) as usize;
-        let mapped = self.colormap[cmap_idx][pal_idx as usize];
-        let base = self.palette[mapped as usize];
-        if self.data.is_empty() {
-            // Apply smooth RGB attenuation when using synthetic default palette/colormap
-            let factor = (256 - (cmap_idx * 7).min(210)) as u32;
-            let r = (((base >> 16) & 0xFF) * factor) >> 8;
-            let g = (((base >> 8) & 0xFF) * factor) >> 8;
-            let b = ((base & 0xFF) * factor) >> 8;
-            (r << 16) | (g << 8) | b
-        } else {
-            base
+    fn load_sprites(&mut self) {
+        // Load animated sprites (monsters, items, props, weapons, projectiles) from S_START..S_END
+        const MONSTERS: &[&str] = &["POSS", "SPOS", "TROO", "SARG", "HEAD", "BOSS"];
+        const WEAPONS: &[&str] = &["PUNG", "PISG", "PISF", "SHTG", "SHTF", "CHGG", "CHGF"];
+        const EFFECTS: &[&str] = &["BAL1", "BAL2", "BEXP", "BAR1"];
+        const STATIC_ITEMS: &[&str] = &[
+            "BON1", "BON2", "STIM", "MEDI", "ARM1", "ARM2", "SOUL",
+            "SHOT", "MGUN", "LAUN", "PLAS", "CSAW", "CLIP", "AMMO", "SHEL", "SBOX",
+            "BKEY", "RKEY", "YKEY", "COLU", "CAND", "CBRA", "TBLU", "TGRN", "TRED",
+            "POL1", "POL2", "POL3", "POL4", "POL5", "POL6", "SMIT",
+        ];
+        let mut in_sprites = false;
+        let mut entries: Vec<(String, usize, usize)> = Vec::new();
+        for l in &self.lumps {
+            let n = l.name_str();
+            if n.eq_ignore_ascii_case("S_START") || n.eq_ignore_ascii_case("SS_START") {
+                in_sprites = true;
+                continue;
+            }
+            if n.eq_ignore_ascii_case("S_END") || n.eq_ignore_ascii_case("SS_END") {
+                in_sprites = false;
+                continue;
+            }
+            if in_sprites && l.size >= 8 {
+                let up = name8_to_upper(&l.name);
+                let is_monster = MONSTERS.iter().any(|p| up.starts_with(p)) && {
+                    let b = up.as_bytes();
+                    // Front rotations (..1) or non-rotated death frames (..0)
+                    b.len() >= 6 && (b[5] == b'1' || b[5] == b'0')
+                };
+                let is_weapon = WEAPONS.iter().any(|p| up.starts_with(p));
+                let is_fx = EFFECTS.iter().any(|p| up.starts_with(p));
+                let is_item = STATIC_ITEMS.iter().any(|p| up.starts_with(p))
+                    && (up.ends_with("A0") || up.ends_with("A1"));
+                if is_monster || is_weapon || is_fx || is_item {
+                    entries.push((up, l.offset, l.size));
+                }
+            }
+        }
+        for (name, off, sz) in entries {
+            if let Some(patch) = self.data.get(off..off + sz) {
+                if let Some(spr) = decode_sprite_patch(patch) {
+                    self.sprites.insert(name, spr);
+                }
+            }
         }
     }
+
+    pub fn sprite_for_thing(&self, kind: u16) -> Option<&Sprite> {
+        self.sprite_for_thing_state(kind, 0, 0)
+    }
+
+    /// Look up the WAD sprite for a thing given its state (`0`=walk/idle, `1`=attack, `2`=pain, `3`=dead/corpse, `4`=exploding) and frame index.
+    pub fn sprite_for_thing_state(&self, kind: u16, anim_state: u8, frame: u8) -> Option<&Sprite> {
+        let monster_prefix: Option<&str> = match kind {
+            3004 => Some("POSS"),
+            9 => Some("SPOS"),
+            3001 => Some("TROO"),
+            3002 | 58 => Some("SARG"),
+            3005 => Some("HEAD"),
+            3003 => Some("BOSS"),
+            _ => None,
+        };
+        if let Some(pfx) = monster_prefix {
+            let suffix: &[&str] = match anim_state {
+                1 => if frame & 1 == 0 { &["E1", "F1", "A1"] } else { &["F1", "E1", "A1"] },
+                2 => &["G1", "E1", "A1"],
+                3 => &["L0", "M0", "N0", "K0", "J0", "I0", "H0"],
+                _ => match frame & 3 {
+                    0 => &["A1", "B1"],
+                    1 => &["B1", "A1"],
+                    2 => &["C1", "A1"],
+                    _ => &["D1", "B1", "A1"],
+                },
+            };
+            let mut key = String::with_capacity(8);
+            for &s in suffix {
+                key.clear();
+                key.push_str(pfx);
+                key.push_str(s);
+                if let Some(spr) = self.sprites.get(&key) {
+                    return Some(spr);
+                }
+            }
+            return None;
+        }
+        if kind == 2035 {
+            let candidates: &[&str] = match anim_state {
+                4 => match frame {
+                    0 => &["BEXPA0", "BEXPB0", "BAR1A0"],
+                    1 => &["BEXPC0", "BEXPB0", "BAR1A0"],
+                    _ => &["BEXPD0", "BEXPE0", "BEXPC0"],
+                },
+                3 => &["BEXPE0", "BEXPD0"],
+                _ => if frame & 1 == 0 { &["BAR1A0"] } else { &["BAR1B0", "BAR1A0"] },
+            };
+            for &c in candidates {
+                if let Some(s) = self.sprites.get(c) {
+                    return Some(s);
+                }
+            }
+            return None;
+        }
+        let candidates: &[&str] = match kind {
+            2014 => &["BON1A0"],
+            2015 => &["BON2A0"],
+            2011 => &["STIMA0"],
+            2012 => &["MEDIA0"],
+            2018 => &["ARM1A0"],
+            2019 => &["ARM2A0"],
+            2013 => &["SOULA0"],
+            2001 => &["SHOTA0"],
+            2002 => &["MGUNA0"],
+            2003 => &["LAUNA0"],
+            2004 => &["PLASA0"],
+            2005 => &["CSAWA0"],
+            2007 => &["CLIPA0"],
+            2048 => &["AMMOA0"],
+            2008 => &["SHELA0"],
+            2049 => &["SBOXA0"],
+            5 => &["BKEYA0"],
+            13 => &["RKEYA0"],
+            6 => &["YKEYA0"],
+            2028 => &["COLUA0"],
+            34 => &["CANDA0"],
+            35 => &["CBRAA0"],
+            44 => &["TBLUA0"],
+            45 => &["TGRNA0"],
+            46 => &["TREDA0"],
+            10 | 12 | 15 | 18 | 19 | 20 | 21 | 22 | 23 | 24 => &["POL5A0", "POSSL0"],
+            _ => &[],
+        };
+        for &c in candidates {
+            if let Some(s) = self.sprites.get(c) {
+                return Some(s);
+            }
+        }
+        None
+    }
+
+    fn build_shaded_pal(&mut self) {
+        let max_row = self.colormap.len().saturating_sub(1);
+        for lvl in 0..32usize {
+            let row_idx = lvl.min(max_row);
+            for i in 0..256usize {
+                let mapped = self.colormap[row_idx][i];
+                let base = self.palette[mapped as usize];
+                self.shaded_pal[lvl][i] = if self.data.is_empty() {
+                    let factor = (256 - (lvl * 7).min(210)) as u32;
+                    let r = (((base >> 16) & 0xFF) * factor) >> 8;
+                    let g = (((base >> 8) & 0xFF) * factor) >> 8;
+                    let b = ((base & 0xFF) * factor) >> 8;
+                    (r << 16) | (g << 8) | b
+                } else {
+                    base
+                };
+            }
+        }
+    }
+
+    #[inline(always)]
+    pub fn shade_row(&self, light_level: u8, dist: f32) -> &[u32; 256] {
+        let base_dark = (255u16.saturating_sub(light_level as u16) >> 3) as i32;
+        let dist_dark = (dist * 0.012) as i32;
+        let idx = (base_dark + dist_dark).clamp(0, 31) as usize;
+        &self.shaded_pal[idx]
+    }
+
+    #[inline(always)]
+    pub fn shade_color(&self, pal_idx: u8, light_level: u8, dist: f32) -> u32 {
+        self.shade_row(light_level, dist)[pal_idx as usize]
+    }
+}
+
+fn decode_sprite_patch(patch: &[u8]) -> Option<Sprite> {
+    if patch.len() < 8 {
+        return None;
+    }
+    let pw = read_u16_le(patch, 0) as usize;
+    let ph = read_u16_le(patch, 2) as usize;
+    if pw == 0 || ph == 0 || pw > 512 || ph > 512 || 8 + pw * 4 > patch.len() {
+        return None;
+    }
+    let mut cols = vec![-1i16; pw * ph];
+    for cx in 0..pw {
+        let col_base = cx * ph;
+        let mut off = read_u32_le(patch, 8 + cx * 4) as usize;
+        while off < patch.len() {
+            let top_delta = patch[off];
+            if top_delta == 0xFF || off + 4 > patch.len() {
+                break;
+            }
+            let count = patch[off + 1] as usize;
+            let data_start = off + 3;
+            if data_start + count >= patch.len() {
+                break;
+            }
+            for row in 0..count {
+                let ty = top_delta as usize + row;
+                if ty < ph {
+                    cols[col_base + ty] = patch[data_start + row] as i16;
+                }
+            }
+            off = data_start + count + 1;
+        }
+    }
+    Some(Sprite { width: pw, height: ph, cols })
 }
 
 fn blit_patch_into_texture(

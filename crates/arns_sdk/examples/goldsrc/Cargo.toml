@@ -1,0 +1,15 @@
+[package]
+name = "goldsrc"
+version = "1.7.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+arns_sdk = { path = "../.." }
+arns_goldsrc = { path = "../../../arns_goldsrc" }
+
+[profile.release]
+opt-level = 3
+lto = true
+panic = "abort"

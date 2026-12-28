@@ -113,6 +113,14 @@ name = "arns_gb"
 version = "1.7.0"
 
 [[package]]
+name = "arns_goldsrc"
+version = "1.7.0"
+dependencies = [
+ "arns_ui",
+ "libm",
+]
+
+[[package]]
 name = "arns_js"
 version = "1.7.0"
 dependencies = [
@@ -148,6 +156,7 @@ dependencies = [
  "arns_codecs",
  "arns_css",
  "arns_gb",
+ "arns_goldsrc",
  "arns_js",
  "arns_media",
  "arns_net",

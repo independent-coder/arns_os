@@ -1,5 +1,6 @@
 pub mod ac97;
 pub mod ahci;
+pub mod amdgpu;
 pub mod ata;
 pub mod e1000;
 pub mod fb;

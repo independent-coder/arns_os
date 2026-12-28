@@ -17,6 +17,7 @@ pub mod fonted;
 pub mod galaxy;
 pub mod gb;
 pub mod gfx_demo;
+pub mod goldsrc;
 pub mod grapher;
 pub mod hasher;
 pub mod hex;

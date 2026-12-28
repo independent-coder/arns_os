@@ -35,11 +35,14 @@ fn main() -> i32 {
             Ok(bytes) => match DoomEngine::from_wad_bytes(bytes, map_arg) {
                 Ok(eng) => {
                     arns_sdk::println!(
-                        "[doom.elf] Loaded map '{}' ({} sectors, {} linedefs, {} textures)",
+                        "[doom.elf] Loaded map '{}' ({} sectors, {} linedefs, {} textures, {} sprites, {} SFX, music={})",
                         eng.map.name,
                         eng.map.sectors.len(),
                         eng.map.linedefs.len(),
-                        eng.wad.textures.len()
+                        eng.wad.textures.len(),
+                        eng.wad.sprites.len(),
+                        eng.audio.sfx_count(),
+                        if eng.audio.has_music() { "ON" } else { "OFF" }
                     );
                     eng
                 }
@@ -61,22 +64,24 @@ fn main() -> i32 {
         DoomEngine::new_demo()
     };
 
-    arns_sdk::println!("[doom.elf] Controls: WASD/Arrows Move | Mouse/Q-E Turn | Space/Click Fire | F Use | Tab/M Map | Esc Quit");
+    arns_sdk::println!("[doom.elf] Controls: WASD/Arrows Move | Mouse/Q-E Turn | Space/Click Fire | 1-4 Weapons | F Use | R Retry | U Res | N Music | Tab/M Map | Esc Quit");
     arns_sdk::audio_start("ArnsDoom Ring3");
 
-    // Pre-synthesize a crisp 48 kHz stereo gunshot burst (~90 ms)
-    let mut shot_pcm = vec![0i16; 4320 * 2];
-    let mut rng: u32 = 0xDEAD_BEEF;
-    for i in 0..4320usize {
-        rng = rng.wrapping_mul(1664525).wrapping_add(1013904223);
-        let noise = ((rng >> 16) as i16) as i32;
-        let env = ((4320 - i) as i32 * 256) / 4320;
-        let s = ((noise * env * env) >> 17).clamp(-22000, 22000) as i16;
-        shot_pcm[i * 2] = s;
-        shot_pcm[i * 2 + 1] = s;
-    }
+    // Reusable stereo 48 kHz PCM buffer for real-time WAD MUS music + DS* SFX mixing
+    let mut audio_buf = vec![0i16; 4800 * 2];
 
-    let mut fb = vec![0u32; VIEW_W * VIEW_H];
+    const RES_MODES: &[(usize, usize)] = &[
+        (320, 200),
+        (640, 400),
+        (960, 600),
+        (1280, 720),
+        (1920, 1080),
+    ];
+    let (fb_w, fb_h) = arns_sdk::fb_info();
+    let mut res_idx = 0usize;
+    let mut cur_w = VIEW_W;
+    let mut cur_h = VIEW_H;
+    let mut fb = vec![0u32; cur_w * cur_h];
     let mut keys = [false; 128];
     let mut ext_prefix = false;
     let mut prev_mx = arns_sdk::mouse_state().0;
@@ -87,6 +92,8 @@ fn main() -> i32 {
 
     loop {
         let mut use_pressed = false;
+        let mut restart_pressed = false;
+        let mut weapon_select: Option<u8> = None;
 
         // Drain PS/2 Set-1 scancodes
         loop {
@@ -108,8 +115,22 @@ fn main() -> i32 {
                             arns_sdk::println!("[doom.elf] Clean exit.");
                             return 0;
                         }
+                        0x02 => weapon_select = Some(1),                 // 1: Fist
+                        0x03 => weapon_select = Some(2),                 // 2: Pistol
+                        0x04 => weapon_select = Some(3),                 // 3: Shotgun
+                        0x05 => weapon_select = Some(4),                 // 4: Chaingun
                         0x0F | 0x32 => engine.automap = !engine.automap, // Tab or M
-                        0x21 => use_pressed = true,                      // F
+                        0x31 => engine.audio.music.enabled = !engine.audio.music.enabled, // N: Toggle MUS music
+                        0x13 => restart_pressed = true,                  // R: Retry after death/win
+                        0x21 => use_pressed = true,                      // F: Use / Open Door
+                        0x16 => {
+                            // U: cycle internal resolution up to current display dimensions (max 1080p)
+                            res_idx = (res_idx + 1) % RES_MODES.len();
+                            let (rw, rh) = RES_MODES[res_idx];
+                            cur_w = rw.min(fb_w as usize).max(320);
+                            cur_h = rh.min(fb_h as usize).max(200);
+                            fb.resize(cur_w * cur_h, 0);
+                        }
                         _ => {}
                     }
                 }
@@ -134,6 +155,8 @@ fn main() -> i32 {
             sprint: keys[0x2A] || keys[0x36],       // LShift / RShift
             fire: keys[0x39] || keys[0x1D] || (btns & 1) != 0, // Space / Ctrl / LMB
             use_action: use_pressed,
+            restart: restart_pressed,
+            weapon_select,
             mouse_dx,
         };
 
@@ -141,12 +164,16 @@ fn main() -> i32 {
         let dt_ms = now.saturating_sub(last_ms).clamp(1, 100);
         last_ms = now;
 
-        if engine.tick(&input, (dt_ms as f32) * 0.001) {
-            arns_sdk::audio_push_pcm(&shot_pcm);
-        }
+        let _ = engine.tick(&input, (dt_ms as f32) * 0.001);
 
-        engine.render(&mut fb);
-        arns_sdk::fb_blit_centered(&fb, VIEW_W, VIEW_H);
+        // Stream real WAD MUS music + polyphonic DS* SFX at 48 kHz stereo
+        let mix_frames = ((dt_ms as usize) * 48).clamp(480, 4800);
+        let mix_slice = &mut audio_buf[..mix_frames * 2];
+        engine.mix_audio(mix_slice);
+        arns_sdk::audio_push_pcm(mix_slice);
+
+        engine.render_at(&mut fb, cur_w, cur_h);
+        arns_sdk::fb_blit_centered(&fb, cur_w, cur_h);
 
         fps_frames += 1;
         if now.saturating_sub(fps_timer) >= 500 {
@@ -156,6 +183,9 @@ fn main() -> i32 {
             fps_timer = now;
         }
 
-        arns_sdk::sleep_ms(10);
+        let frame_ms = arns_sdk::uptime_ms().saturating_sub(now);
+        if frame_ms < 15 {
+            arns_sdk::sleep_ms(15 - frame_ms);
+        }
     }
 }

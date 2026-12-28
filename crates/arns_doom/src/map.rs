@@ -54,6 +54,77 @@ pub struct Thing {
     pub flags: u16,
     pub alive: bool,
     pub hp: i32,
+    pub is_monster: bool,
+    pub awake: bool,
+    pub anim_state: u8, // 0=walk/idle, 1=attack, 2=pain, 3=dead/corpse, 4=exploding
+    pub anim_timer: f32,
+    pub attack_cd: f32,
+    pub pain_timer: f32,
+    pub frame: u8,
+}
+
+impl Thing {
+    pub fn new(x: f32, y: f32, angle_deg: f32, kind: u16, flags: u16) -> Self {
+        let (hp, is_monster) = match kind {
+            3004 => (20, true),   // Zombieman
+            9 => (30, true),      // Shotgun Guy
+            3001 => (60, true),   // Imp
+            3002 | 58 => (150, true), // Pinky / Spectre
+            3005 => (400, true),  // Cacodemon
+            3003 => (1000, true), // Baron of Hell
+            2035 => (20, false),  // Explosive Barrel
+            _ => (0, false),
+        };
+        Self {
+            x,
+            y,
+            angle_deg,
+            kind,
+            flags,
+            alive: true,
+            hp,
+            is_monster,
+            awake: false,
+            anim_state: 0,
+            anim_timer: 0.0,
+            attack_cd: 0.6,
+            pain_timer: 0.0,
+            frame: 0,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Projectile {
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+    pub vx: f32,
+    pub vy: f32,
+    pub vz: f32,
+    pub damage: i32,
+    pub from_player: bool,
+    pub kind: u8, // 0 = Imp fireball (BAL1), 1 = Cacodemon plasma (BAL2)
+    pub ttl: f32,
+}
+
+#[derive(Clone, Copy)]
+pub struct ActiveDoor {
+    pub sector: usize,
+    pub state: u8, // 0=opening, 1=waiting, 2=closing
+    pub target_h: f32,
+    pub closed_h: f32,
+    pub wait_timer: f32,
+    pub stay_open: bool,
+}
+
+#[derive(Clone, Copy)]
+pub struct ActiveLift {
+    pub sector: usize,
+    pub state: u8, // 0=lowering, 1=waiting, 2=raising
+    pub low_h: f32,
+    pub high_h: f32,
+    pub wait_timer: f32,
 }
 
 #[derive(Clone, Copy)]
@@ -169,24 +240,9 @@ impl DoomMap {
             let flags = read_u16_le(chunk, 8);
             if kind == 1 {
                 player_start = (x, y, angle_deg * core::f32::consts::PI / 180.0);
-            } else {
-                let hp = match kind {
-                    3004 | 9 => 25,  // Zombieman / Shotgun guy
-                    3001 => 60,      // Imp
-                    3002 | 58 => 120,// Pinky / Spectre
-                    3005 => 200,     // Cacodemon
-                    2035 => 20,      // Explosive barrel
-                    _ => 0,
-                };
-                things.push(Thing {
-                    x,
-                    y,
-                    angle_deg,
-                    kind,
-                    flags,
-                    alive: true,
-                    hp,
-                });
+            } else if (flags & 16) == 0 {
+                // Skip multiplayer-only things (flag bit 4) for authentic single-player E1M1
+                things.push(Thing::new(x, y, angle_deg, kind, flags));
             }
         }
 
@@ -397,13 +453,14 @@ impl DoomMap {
         add_wall(&mut sidedefs, &mut linedefs, 19, 16, 0, "TEKWALL1");
 
         let things = alloc::vec![
-            Thing { x: 0.0, y: 0.0, angle_deg: 270.0, kind: 3001, flags: 7, alive: true, hp: 60 },
-            Thing { x: -160.0, y: 120.0, angle_deg: 270.0, kind: 3004, flags: 7, alive: true, hp: 25 },
-            Thing { x: 160.0, y: 120.0, angle_deg: 270.0, kind: 3004, flags: 7, alive: true, hp: 25 },
-            Thing { x: 0.0, y: 380.0, angle_deg: 270.0, kind: 3005, flags: 7, alive: true, hp: 160 },
-            Thing { x: -150.0, y: -120.0, angle_deg: 0.0, kind: 2035, flags: 7, alive: true, hp: 20 },
-            Thing { x: 150.0, y: -120.0, angle_deg: 0.0, kind: 2035, flags: 7, alive: true, hp: 20 },
-            Thing { x: 0.0, y: -160.0, angle_deg: 0.0, kind: 2012, flags: 7, alive: true, hp: 0 },
+            Thing::new(0.0, 0.0, 270.0, 3001, 7),
+            Thing::new(-160.0, 120.0, 270.0, 3004, 7),
+            Thing::new(160.0, 120.0, 270.0, 9, 7),
+            Thing::new(0.0, 380.0, 270.0, 3005, 7),
+            Thing::new(-150.0, -120.0, 0.0, 2035, 7),
+            Thing::new(150.0, -120.0, 0.0, 2035, 7),
+            Thing::new(0.0, -160.0, 0.0, 2012, 7),
+            Thing::new(-70.0, -160.0, 0.0, 2001, 7), // Shotgun pickup in demo!
         ];
 
         Self {
@@ -506,5 +563,81 @@ impl DoomMap {
         let dx = px - (a.x + abx * t);
         let dy = py - (a.y + aby * t);
         sqrtf(dx * dx + dy * dy)
+    }
+
+    /// True if there is an unobstructed line of sight between `(x0, y0)` and `(x1, y1)`.
+    pub fn has_line_of_sight(&self, x0: f32, y0: f32, x1: f32, y1: f32) -> bool {
+        let rdx = x1 - x0;
+        let rdy = y1 - y0;
+        for ld in &self.linedefs {
+            let blocks = if ld.back.is_none() {
+                true
+            } else if let (Some(fi), Some(bi)) = (ld.front, ld.back) {
+                let s1 = &self.sectors[self.sidedefs[fi].sector];
+                let s2 = &self.sectors[self.sidedefs[bi].sector];
+                let open_top = s1.ceil_h.min(s2.ceil_h);
+                let open_bot = s1.floor_h.max(s2.floor_h);
+                open_top <= open_bot + 4.0
+            } else {
+                false
+            };
+            if !blocks {
+                continue;
+            }
+            let a = self.vertices[ld.v1];
+            let b = self.vertices[ld.v2];
+            let sdx = b.x - a.x;
+            let sdy = b.y - a.y;
+            let denom = rdx * sdy - rdy * sdx;
+            if denom.abs() < 1e-5 {
+                continue;
+            }
+            let qpx = a.x - x0;
+            let qpy = a.y - y0;
+            let t = (qpx * sdy - qpy * sdx) / denom;
+            let u = (qpx * rdy - qpy * rdx) / denom;
+            if t > 0.01 && t < 0.99 && u >= 0.0 && u <= 1.0 {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Lowest ceiling height among sectors adjacent to `sector_idx` (used by Doom doors: `lowest - 4`).
+    pub fn lowest_adjacent_ceiling(&self, sector_idx: usize) -> f32 {
+        let mut best = f32::MAX;
+        for ld in &self.linedefs {
+            if let (Some(fi), Some(bi)) = (ld.front, ld.back) {
+                let s1 = self.sidedefs[fi].sector;
+                let s2 = self.sidedefs[bi].sector;
+                if s1 == sector_idx && s2 != sector_idx {
+                    best = best.min(self.sectors[s2].ceil_h);
+                } else if s2 == sector_idx && s1 != sector_idx {
+                    best = best.min(self.sectors[s1].ceil_h);
+                }
+            }
+        }
+        if best == f32::MAX {
+            self.sectors.get(sector_idx).map(|s| s.floor_h + 128.0).unwrap_or(128.0)
+        } else {
+            best
+        }
+    }
+
+    /// Lowest floor height among sectors adjacent to `sector_idx` (used by Doom lifts).
+    pub fn lowest_adjacent_floor(&self, sector_idx: usize) -> f32 {
+        let mut best = self.sectors.get(sector_idx).map(|s| s.floor_h).unwrap_or(0.0);
+        for ld in &self.linedefs {
+            if let (Some(fi), Some(bi)) = (ld.front, ld.back) {
+                let s1 = self.sidedefs[fi].sector;
+                let s2 = self.sidedefs[bi].sector;
+                if s1 == sector_idx && s2 != sector_idx {
+                    best = best.min(self.sectors[s2].floor_h);
+                } else if s2 == sector_idx && s1 != sector_idx {
+                    best = best.min(self.sectors[s1].floor_h);
+                }
+            }
+        }
+        best
     }
 }

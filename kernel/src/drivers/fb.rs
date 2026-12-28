@@ -61,6 +61,15 @@ impl Framebuffer {
         }
     }
 
+    /// Raw byte access to the backbuffer along with `(bpp, is_rgb)` for fast 24-bit / 32-bit SMP blits.
+    pub fn backbuffer_bytes_mut(&mut self) -> (&mut [u8], usize, bool) {
+        let len = self.stride * self.height * self.bpp;
+        let ptr = self.back.as_mut_ptr() as *mut u8;
+        let is_rgb = matches!(self.format, PixelFormat::Rgb);
+        let slice = unsafe { core::slice::from_raw_parts_mut(ptr, len) };
+        (slice, self.bpp, is_rgb)
+    }
+
     pub fn snapshot_u32(&self) -> Vec<u32> {
         if self.is_u32_fb() {
             return self.back.clone();

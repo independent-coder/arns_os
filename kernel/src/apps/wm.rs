@@ -15,8 +15,9 @@ const NUM_WINS: usize = 9;
 const CURSOR_W: usize = 14;
 const CURSOR_H: usize = 16;
 
-const LAUNCHER_APPS: [(&str, &str); 18] = [
+const LAUNCHER_APPS: [(&str, &str); 19] = [
     ("PathTrace 3D", "pathtrace"),
+    ("GoldSrc 3D", "goldsrc"),
     ("BlackHole", "blackhole"),
     ("ArnsGalaxy", "galaxy"),
     ("Mandelbulb", "mandelbulb"),
@@ -1828,6 +1829,7 @@ pub fn update() {
                 RETURN_TO_WM.store(true, Ordering::Relaxed);
                 match app {
                     "pathtrace" => crate::pathtrace::start(),
+                    "goldsrc" => crate::goldsrc::start(),
                     "blackhole" => crate::blackhole::start(),
                     "galaxy" => crate::galaxy::start(""),
                     "mandelbulb" => crate::mandelbulb::start(),

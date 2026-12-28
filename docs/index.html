@@ -37,11 +37,13 @@
       <a class="nav-item" href="#quickstart">Build, QEMU &amp; USB Boot</a>
 
       <div class="nav-section">Reference</div>
-      <a class="nav-item" href="#commands">All Commands (95+)</a>
+      <a class="nav-item" href="#commands">All Commands (100+)</a>
       <a class="nav-item" href="#input">LineEditor &amp; Locales</a>
 
       <div class="nav-section">Subsystems</div>
-      <a class="nav-item" href="#arnsai">ArnsAI (Local LLM)</a>
+      <a class="nav-item" href="#arnsai">ArnsAI (LLM &amp; Trainer)</a>
+      <a class="nav-item" href="#compute">Hardware Compute &amp; GPU</a>
+      <a class="nav-item" href="#engines">3D Engines &amp; Emulators</a>
       <a class="nav-item" href="#arnsview">ArnsView 3.0 &amp; Screenshots</a>
       <a class="nav-item" href="#media">ArnsVideo, ArnsMPEG &amp; Audio</a>
       <a class="nav-item" href="#networking">Networking &amp; ArnsTorrent</a>
@@ -82,20 +84,20 @@
 
         <div class="spec-grid">
           <div class="spec-card">
-            <h4>Kernel &amp; SMP</h4>
-            <p>Higher-Half <code>0xFFFFFFFF80000000</code>, ACPI MADT + LAPIC work-stealing SMP (12+ cores), SSE2/AVX2/FMA3/AVX-512F, Ring 3 ELF64 + 23 syscalls (ABI v2), self-hosting <code>compile</code>/<code>asm</code>.</p>
+            <h4>Kernel, SMP &amp; Ring 3</h4>
+            <p>Higher-Half <code>0xFFFFFFFF80000000</code>, 15 first-party <code>#![no_std]</code> crates, ACPI MADT + LAPIC work-stealing SMP (12+ cores), Ring 3 ELF64 + 23 syscalls (ABI v2), self-hosting <code>compile</code>/<code>asm</code>.</p>
+          </div>
+          <div class="spec-card">
+            <h4>Hardware Compute &amp; GPU</h4>
+            <p>Runtime <strong>SHA-NI</strong>, <strong>AVX2+FMA3</strong> &amp; <strong>AVX-512F</strong> compute (<code>crunch</code>, <code>miner</code>, <code>arns_ai</code>) plus bare-metal <strong>AMD Polaris 10 / RX 570</strong> driver (<code>amdgpu</code>: MMIO, SMU temp, VRAM bench, MEC1 PM4, GCN 4 ISA).</p>
           </div>
           <div class="spec-card">
             <h4>Local AI, 3D &amp; Media</h4>
-            <p>Pure-Rust GGUF LLM inference (<code>ArnsAI</code>), H.265/HEVC + 4K H.264 + MKV/MP4 streaming, <code>arns_render</code> 3D raytracers, <code>arns_ui</code> widgets, PNG/JPEG/IAZ/BMP screenshots.</p>
+            <p><code>ArnsAI</code> GGUF LLM + on-device <code>CharLmTrainer</code>, <strong>ArnsGoldSrc</strong> (BSP v30/WAD3/MDL) &amp; <strong>ArnsDoom</strong>, H.265/HEVC + 4K H.264 + HLS/MKV, <code>arns_render</code> raytracers &amp; <code>ArnsWM 3.0</code>.</p>
           </div>
           <div class="spec-card">
-            <h4>Storage &amp; Filesystems</h4>
-            <p>5 GiB 64-bit Lazy <code>ArnsFS 2.0</code>, NTFS Read-Only (<code>/ntfs</code>), FAT32 R/W (<code>/fat</code>), AHCI SATA DMA, PCIe NVMe (RO), USB xHCI &amp; EHCI.</p>
-          </div>
-          <div class="spec-card">
-            <h4>Networking Stack</h4>
-            <p>e1000, RTL8125 2.5GbE, RTL8168, custom RFC 8446 ArnsTLS 1.3 (X25519 + AES-GCM/ChaCha20), HTTP/1.1 Keep-Alive, HTTP/FTP/SSH-2 servers, ArnsWeb (Flexbox/Grid + ES2023 JS), ArnsHLS 1080p, BitTorrent &amp; Stratum.</p>
+            <h4>Storage &amp; Networking</h4>
+            <p>5 GiB Lazy <code>ArnsFS 2.0</code>, NTFS RO (<code>/ntfs</code>), FAT32 R/W (<code>/fat</code>), AHCI/NVMe/xHCI/EHCI; e1000/RTL8125/RTL8168, hand-rolled RFC 8446 <code>ArnsTLS 1.3</code>, HTTP/FTP/SSH-2, <code>ArnsWeb</code> &amp; <code>ArnsTorrent</code>.</p>
           </div>
         </div>
 
@@ -213,6 +215,15 @@ cargo run --release -- --uefi --xhci-hid</code></pre>
             <li><code>dist/arns_os_uefi.img</code> — Modern 64-bit UEFI (disable Secure Boot in motherboard setup).</li>
           </ul>
           <p>Write the image directly to a USB flash drive using <strong>Rufus</strong> (<em>DD Image</em> mode) or <strong>balenaEtcher</strong>, then select the USB drive from your boot menu.</p>
+
+          <h3>Developer Utilities (<code>utils/</code>)</h3>
+          <div class="code-block">
+            <div class="code-bar"><span>powershell</span><button class="copy-btn" type="button">Copy</button></div>
+            <pre><code>.\utils\test_all.ps1                  # Run host unit tests (10 crates) + headless QEMU --selftest
+.\utils\build_user_apps.ps1           # Rebuild Ring 3 ELF64 apps (plasma.elf, doom.elf, goldsrc.elf)
+.\utils\upload.ps1 &lt;file|dir&gt;         # Upload files or directories to running ArnsOS via FTP (:2121)
+.\utils\stats.ps1                     # Show per-crate LOC statistics and dist/ image sizes</code></pre>
+          </div>
         </section>
 
         <!-- COMPLETE COMMAND REFERENCE -->
@@ -249,10 +260,12 @@ cargo run --release -- --uefi --xhci-hid</code></pre>
                 <tr data-cat="sys"><td><code>fetch</code></td><td><span class="cat-badge cat-sys">System</span></td><td><code>fetch</code></td><td>Neofetch-style system summary (CPU, cores, RAM, framebuffer, disk, NIC).</td></tr>
                 <tr data-cat="sys"><td><code>cpuid</code></td><td><span class="cat-badge cat-sys">System</span></td><td><code>cpuid</code></td><td>Inspect CPU vendor, brand string, and ISA extensions (SSE2, AVX2, FMA3, AVX-512F).</td></tr>
                 <tr data-cat="sys"><td><code>lspci</code></td><td><span class="cat-badge cat-sys">System</span></td><td><code>lspci</code></td><td>Enumerate all PCI/PCIe devices with Bus:Device.Function, VID:DID, and class codes.</td></tr>
+                <tr data-cat="sys"><td><code>gpu</code></td><td><span class="cat-badge cat-sys">System</span></td><td><code>gpu &lt;info|bench|load &lt;mec.bin&gt;|dispatch|isa&gt;</code> / <code>amdgpu</code></td><td>Bare-metal AMD Polaris 10 / RX 570 GPU compute driver (MMIO telemetry, SMU temp, PAT-WC VRAM bench, MEC1 upload, PM4 dispatch, GCN 4 ISA).</td></tr>
                 <tr data-cat="sys"><td><code>lsblk</code></td><td><span class="cat-badge cat-sys">System</span></td><td><code>lsblk</code></td><td>List detected AHCI SATA, PCIe NVMe, and IDE block storage devices.</td></tr>
                 <tr data-cat="sys"><td><code>lsusb</code></td><td><span class="cat-badge cat-sys">System</span></td><td><code>lsusb [rescan]</code></td><td>List USB 2.0 EHCI mass-storage drives and USB 3.x xHCI controllers / HID devices.</td></tr>
                 <tr data-cat="sys"><td><code>htop</code></td><td><span class="cat-badge cat-sys">System</span></td><td><code>htop</code> / <code>top</code></td><td>Interactive HD system monitor with live per-core SMP load bars (<code>C0..C11</code>) and heap usage.</td></tr>
                 <tr data-cat="sys"><td><code>ps</code></td><td><span class="cat-badge cat-sys">System</span></td><td><code>ps</code></td><td>List active preemptive kernel threads and background jobs.</td></tr>
+                <tr data-cat="sys"><td><code>bg</code></td><td><span class="cat-badge cat-sys">System</span></td><td><code>bg &lt;cmd&gt;</code> / <code>&lt;cmd&gt; &amp;</code></td><td>Execute a shell command asynchronously in a preemptive background kernel thread.</td></tr>
                 <tr data-cat="sys"><td><code>spawn</code></td><td><span class="cat-badge cat-sys">System</span></td><td><code>spawn &lt;demo|burn&gt;</code></td><td>Spawn a preemptive kernel worker thread for multitasking / CPU load testing.</td></tr>
                 <tr data-cat="sys"><td><code>kill</code></td><td><span class="cat-badge cat-sys">System</span></td><td><code>kill &lt;tid&gt;</code></td><td>Terminate a running kernel thread by ID.</td></tr>
                 <tr data-cat="sys"><td><code>service</code></td><td><span class="cat-badge cat-sys">System</span></td><td><code>service &lt;list|start|stop|restart|status&gt; [name]</code></td><td>Manage cooperative background daemons (<code>ftpd</code>, <code>httpd</code>, <code>sshd</code>, <code>autosave</code>).</td></tr>
@@ -283,7 +296,7 @@ cargo run --release -- --uefi --xhci-hid</code></pre>
                 <tr data-cat="shell"><td><code>color</code></td><td><span class="cat-badge">Shell</span></td><td><code>color &lt;white|cyan|green|yellow|red|pink&gt;</code></td><td>Change the default console foreground text color.</td></tr>
                 <tr data-cat="shell"><td><code>scale</code></td><td><span class="cat-badge">Shell</span></td><td><code>scale &lt;1|1.5|2&gt;</code></td><td>Scale console bitmap text size dynamically on HD/4K displays.</td></tr>
                 <tr data-cat="shell"><td><code>calc</code></td><td><span class="cat-badge">Shell</span></td><td><code>calc &lt;expr&gt;</code></td><td>Evaluate floating-point and scientific math expressions.</td></tr>
-                <tr data-cat="shell"><td><code>crunch</code></td><td><span class="cat-badge">Shell</span></td><td><code>crunch &lt;pi|fact|fib&gt; &lt;N&gt;</code></td><td>Arbitrary-precision BigInt calculator (hundreds of digits of π, factorials, Fibonacci).</td></tr>
+                <tr data-cat="shell"><td><code>crunch</code></td><td><span class="cat-badge">Shell</span></td><td><code>crunch &lt;gflops|sha256|matmul|pi|factor|primes|fib|collatz&gt; [N]</code></td><td>SMP hardware compute benchmarks (AVX2+FMA3 GFLOPS &amp; SGEMM, SHA-NI/AVX2 8-way SHA-256d) + BigInt math.</td></tr>
                 <tr data-cat="shell"><td><code>head</code> / <code>tail</code> / <code>wc</code> / <code>tee</code></td><td><span class="cat-badge">Shell</span></td><td><code>&lt;cmd&gt; | grep|head|tail|wc|sort|tee</code></td><td>UNIX shell pipelines (<code>|</code>), output redirections (<code>&gt;</code>, <code>&gt;&gt;</code>), and chaining (<code>;</code>, <code>&amp;&amp;</code>).</td></tr>
                 <tr data-cat="shell"><td><code>graph</code></td><td><span class="cat-badge">Shell</span></td><td><code>graph [expr]</code></td><td>Interactive HD mathematical function plotter (<code>sin(x)</code>, polynomials, zoom/pan).</td></tr>
 
@@ -292,14 +305,14 @@ cargo run --release -- --uefi --xhci-hid</code></pre>
                 <tr data-cat="files"><td><code>cd</code></td><td><span class="cat-badge cat-files">Files</span></td><td><code>cd &lt;dir|/fat|/ntfs&gt;</code></td><td>Change working directory across ArnsFS, FAT32, and NTFS virtual mounts.</td></tr>
                 <tr data-cat="files"><td><code>pwd</code></td><td><span class="cat-badge cat-files">Files</span></td><td><code>pwd</code></td><td>Print the current working directory path.</td></tr>
                 <tr data-cat="files"><td><code>mkdir</code></td><td><span class="cat-badge cat-files">Files</span></td><td><code>mkdir &lt;dir&gt;</code></td><td>Create a directory on ArnsFS or FAT32.</td></tr>
-                <tr data-cat="files"><td><code>rmdir</code></td><td><span class="cat-badge cat-files">Files</span></td><td><code>rmdir &lt;dir&gt;</code></td><td>Remove an empty directory.</td></tr>
+                <tr data-cat="files"><td><code>rmdir</code></td><td><span class="cat-badge cat-files">Files</span></td><td><code>rmdir [-r] &lt;dir&gt;</code></td><td>Remove an empty directory, or recursively delete a directory tree with <code>-r</code>.</td></tr>
                 <tr data-cat="files"><td><code>touch</code></td><td><span class="cat-badge cat-files">Files</span></td><td><code>touch &lt;file&gt;</code></td><td>Create an empty file if it does not exist.</td></tr>
                 <tr data-cat="files"><td><code>mkfile</code></td><td><span class="cat-badge cat-files">Files</span></td><td><code>mkfile &lt;file&gt; &lt;size&gt;</code></td><td>Allocate a file of specified byte size for testing.</td></tr>
                 <tr data-cat="files"><td><code>cat</code></td><td><span class="cat-badge cat-files">Files</span></td><td><code>cat &lt;file&gt;</code></td><td>Print file contents to console (supports ArnsFS, FAT32, and NTFS).</td></tr>
                 <tr data-cat="files"><td><code>write</code></td><td><span class="cat-badge cat-files">Files</span></td><td><code>write &lt;file&gt; &lt;text...&gt;</code></td><td>Create or overwrite a text file.</td></tr>
                 <tr data-cat="files"><td><code>append</code></td><td><span class="cat-badge cat-files">Files</span></td><td><code>append &lt;file&gt; &lt;text...&gt;</code></td><td>Append a line of text to an existing file.</td></tr>
                 <tr data-cat="files"><td><code>mv</code></td><td><span class="cat-badge cat-files">Files</span></td><td><code>mv &lt;src&gt; &lt;dst&gt;</code> / <code>rename</code> / <code>ren</code></td><td>Move or rename files and directories.</td></tr>
-                <tr data-cat="files"><td><code>rm</code></td><td><span class="cat-badge cat-files">Files</span></td><td><code>rm &lt;file|glob&gt;</code></td><td>Delete one or more files (supports wildcards and regex patterns).</td></tr>
+                <tr data-cat="files"><td><code>rm</code></td><td><span class="cat-badge cat-files">Files</span></td><td><code>rm [-r|-rf] &lt;file|dir|glob&gt;</code> / <code>del</code></td><td>Delete files or recursive directory trees (supports wildcards and regex patterns).</td></tr>
                 <tr data-cat="files"><td><code>grep</code></td><td><span class="cat-badge cat-files">Files</span></td><td><code>grep &lt;pattern&gt; &lt;file&gt;</code></td><td>Search for text or regex matches inside files with highlighted output.</td></tr>
                 <tr data-cat="files"><td><code>sync</code></td><td><span class="cat-badge cat-files">Files</span></td><td><code>sync</code></td><td>Flush pending ArnsFS dirty blocks to the persistent AHCI SATA disk image.</td></tr>
                 <tr data-cat="files"><td><code>fat32</code></td><td><span class="cat-badge cat-files">Files</span></td><td><code>fat32 &lt;rescan|mount|ls|cat|write|mkdir|rm|import|export&gt;</code></td><td>Manage FAT32 partitions on SATA or USB EHCI flash drives (R/W with LFN).</td></tr>
@@ -313,7 +326,7 @@ cargo run --release -- --uefi --xhci-hid</code></pre>
                 <tr data-cat="files"><td><code>sheet</code></td><td><span class="cat-badge cat-files">Files</span></td><td><code>sheet [file]</code> / <code>excel</code></td><td>Interactive HD spreadsheet application with formulas.</td></tr>
                 <tr data-cat="files"><td><code>run</code></td><td><span class="cat-badge cat-files">Files</span></td><td><code>run &lt;file.as&gt; [args]</code> / <code>run -e "&lt;code&gt;"</code></td><td>Execute an ArnsScript 3.0 script file or inline one-liner.</td></tr>
                 <tr data-cat="files"><td><code>arns</code></td><td><span class="cat-badge cat-files">Files</span></td><td><code>arns</code> / <code>script</code></td><td>Launch the interactive ArnsScript 3.0 REPL (<code>as&gt;</code>).</td></tr>
-                <tr data-cat="files"><td><code>compile</code></td><td><span class="cat-badge cat-files">Files</span></td><td><code>compile &lt;source.as&gt; [out.elf]</code></td><td>Self-hosting ArnsScript → native <code>x86_64</code> ELF64 AOT compiler (<code>crates/arns_cc</code>).</td></tr>
+                <tr data-cat="files"><td><code>compile</code></td><td><span class="cat-badge cat-files">Files</span></td><td><code>compile &lt;source.as&gt; [out.elf]</code></td><td>Self-hosting ArnsScript (<code>let</code>, arrays, <code>if</code>/<code>else</code>, <code>while</code>, <code>for</code>, <code>fn</code>) → native <code>x86_64</code> ELF64 compiler (<code>crates/arns_cc</code>).</td></tr>
                 <tr data-cat="files"><td><code>asm</code></td><td><span class="cat-badge cat-files">Files</span></td><td><code>asm &lt;source.asm&gt; [out.elf]</code></td><td>Self-hosting <code>x86_64</code> assembler → standalone Ring 3 ELF64 binary (<code>crates/arns_cc</code>).</td></tr>
                 <tr data-cat="files"><td><code>exec</code></td><td><span class="cat-badge cat-files">Files</span></td><td><code>exec &lt;file.elf&gt; [args...]</code> / <code>./&lt;file.elf&gt;</code></td><td>Load and execute an isolated Ring 3 ELF64 userspace binary (e.g. <code>doom.elf</code>, <code>plasma.elf</code>).</td></tr>
 
@@ -333,7 +346,8 @@ cargo run --release -- --uefi --xhci-hid</code></pre>
                 <!-- AI -->
                 <tr data-cat="ai"><td><code>ai</code></td><td><span class="cat-badge cat-ai">AI</span></td><td><code>ai &lt;model.gguf&gt; ["prompt"]</code> / <code>llm</code></td><td>Local bare-metal GGUF v2/v3 LLM chat &amp; single-shot inference (AVX-512F / AVX2+FMA3 / SSE2 + SMP).</td></tr>
                 <tr data-cat="ai"><td><code>ai info</code></td><td><span class="cat-badge cat-ai">AI</span></td><td><code>ai info &lt;model.gguf&gt;</code></td><td>Inspect GGUF architecture, layer/head dimensions, quantization, RoPE style, and detected chat template.</td></tr>
-                <tr data-cat="ai"><td><code>speak</code></td><td><span class="cat-badge cat-ai">AI</span></td><td><code>speak [text]</code></td><td>ArnsSpeak — offline bilingual FR/EN Klatt-80 formant speech &amp; singing synthesizer (<code>crates/arns_tts</code>).</td></tr>
+                <tr data-cat="ai"><td><code>ai train</code></td><td><span class="cat-badge cat-ai">AI</span></td><td><code>ai train [file.txt] [steps]</code></td><td>Train a character-level neural language model from scratch on bare metal (AdamW + AVX2+FMA3 backprop + live HD loss chart).</td></tr>
+                <tr data-cat="ai"><td><code>speak</code></td><td><span class="cat-badge cat-ai">AI</span></td><td><code>speak [text]</code> / <code>tts</code> / <code>say &lt;text&gt;</code></td><td>ArnsSpeak — offline bilingual FR/EN Klatt-80 formant speech &amp; singing synthesizer (<code>crates/arns_tts</code>).</td></tr>
 
                 <!-- MEDIA & GFX -->
                 <tr data-cat="gfx"><td><code>view</code></td><td><span class="cat-badge cat-gfx">Media &amp; GFX</span></td><td><code>view [-no_limit] [file|dir|url]</code></td><td>ArnsView 3.0 — HD photo viewer, 4-col gallery grid, live color/filter studio, RGB histogram, EXIF, slideshow.</td></tr>
@@ -345,7 +359,7 @@ cargo run --release -- --uefi --xhci-hid</code></pre>
                 <tr data-cat="gfx"><td><code>dither</code></td><td><span class="cat-badge cat-gfx">Media &amp; GFX</span></td><td><code>dither [file]</code> / <code>ditherboy</code></td><td>ArnsDither 2.0 — interactive cumulative glitch/dither effect stack with live OSD &amp; PNG export.</td></tr>
                 <tr data-cat="gfx"><td><code>bytebeat</code></td><td><span class="cat-badge cat-audio">Audio</span></td><td><code>bytebeat</code> / <code>bb</code></td><td>ArnsByteBeat 2.0 — live ByteBeat expression synth VM, clipboard support, draggable panels &amp; 4 audio-reactive visualizers.</td></tr>
                 <tr data-cat="games"><td><code>gb</code></td><td><span class="cat-badge cat-games">Games</span></td><td><code>gb [rom.gb|rom.gbc]</code> / <code>gameboy</code></td><td>ArnsGB Studio — pure-Rust Game Boy &amp; Game Boy Color (DMG/CGB) emulator with 15-bit palettes, 4-channel APU audio &amp; save states.</td></tr>
-                <tr data-cat="net"><td><code>miner</code></td><td><span class="cat-badge cat-net">Network</span></td><td><code>miner [pool]</code> / <code>btc</code></td><td>ArnsMiner — multi-core SMP SHA-256d midstate Bitcoin miner with live Stratum v1 pool support.</td></tr>
+                <tr data-cat="net"><td><code>miner</code></td><td><span class="cat-badge cat-net">Network</span></td><td><code>miner [pool]</code> / <code>btc</code></td><td>ArnsMiner — hardware-accelerated SHA-NI / AVX2 8-way SMP SHA-256d Bitcoin miner with Genesis #0 check &amp; live Stratum v1 pool support.</td></tr>
                 <tr data-cat="sys"><td><code>hasher</code></td><td><span class="cat-badge cat-sys">System</span></td><td><code>hasher [file]</code> / <code>checksum</code></td><td>ArnsHasher — 8-algorithm file/text hash comparator (CRC32, Adler32, FNV1a, MD5, SHA-1/256/512, BLAKE2s).</td></tr>
                 <tr data-cat="sys"><td><code>js</code></td><td><span class="cat-badge cat-sys">System</span></td><td><code>js &lt;code|file.js&gt;</code></td><td>ArnsJS — pure-Rust ES2023+ JavaScript engine (<code>quickrs-core</code>) for CLI &amp; ArnsWeb inline scripts.</td></tr>
                 <tr data-cat="gfx"><td><code>paint</code></td><td><span class="cat-badge cat-gfx">Media &amp; GFX</span></td><td><code>paint [file]</code></td><td>ArnsPaint Studio HD 2.0 mouse-driven pixel &amp; brush painting application.</td></tr>
@@ -371,6 +385,7 @@ cargo run --release -- --uefi --xhci-hid</code></pre>
                 <tr data-cat="audio"><td><code>mute</code></td><td><span class="cat-badge cat-audio">Audio</span></td><td><code>mute</code></td><td>Toggle global audio mute immediately.</td></tr>
 
                 <!-- GAMES -->
+                <tr data-cat="games"><td><code>hl</code></td><td><span class="cat-badge cat-games">Games</span></td><td><code>hl [map.bsp] [file.wad]</code> / <code>goldsrc</code></td><td><strong>ArnsGoldSrc</strong> — 6-core SMP True-3D BSP v30 / WAD3 / StudioModel v10 (<code>.mdl</code>) engine at 60 FPS on 1080p with 48 kHz WAV audio &amp; HEV HUD.</td></tr>
                 <tr data-cat="games"><td><code>seigneurie</code></td><td><span class="cat-badge cat-games">Games</span></td><td><code>seigneurie</code></td><td><em>La Seigneurie — Nouvelle-France (1665)</em> historical economy &amp; settlement simulation.</td></tr>
                 <tr data-cat="games"><td><code>sand</code></td><td><span class="cat-badge cat-games">Games</span></td><td><code>sand</code></td><td>12-element HD falling-sand cellular automata physics sandbox.</td></tr>
                 <tr data-cat="games"><td><code>raycast</code></td><td><span class="cat-badge cat-games">Games</span></td><td><code>raycast</code></td><td>3D textured Wolfenstein-style Q16.16 fixed-point raycaster engine.</td></tr>
@@ -397,7 +412,7 @@ cargo run --release -- --uefi --xhci-hid</code></pre>
                 <tr><td><code>Ctrl+C</code> / <code>Ctrl+X</code> / <code>Ctrl+V</code></td><td>Copy, cut, or paste via the global OS clipboard (shared between shell &amp; <code>ai</code>)</td></tr>
                 <tr><td><code>Ctrl+Z</code> / <code>Ctrl+Y</code> / <code>Ctrl+Shift+Z</code></td><td>Undo (64-state history) and Redo</td></tr>
                 <tr><td><code>↑</code> / <code>↓</code>, <code>Tab</code></td><td>Command / prompt history navigation and command/filename Tab completion</td></tr>
-                <tr><td><code>F12</code> / <code>PrintScreen</code></td><td>Global Super-HD screenshot from any app (<code>Shift+F12</code> toggles PNG/BMP)</td></tr>
+                <tr><td><code>F12</code> / <code>PrintScreen</code></td><td>Global Super-HD screenshot from any app (<code>Shift+F12</code> captures compressed JPEG Q92)</td></tr>
               </tbody>
             </table>
           </div>
@@ -413,9 +428,9 @@ keymap fr      # French AZERTY (fr-FR)</code></pre>
 
         <!-- ARNSAI -->
         <section id="arnsai">
-          <h2>ArnsAI — Local Bare-Metal LLM Engine</h2>
+          <h2>ArnsAI — Local LLM &amp; On-Device Trainer</h2>
           <p>
-            <strong>ArnsAI</strong> (<code>kernel/src/apps/ai.rs</code>) executes quantized Transformer LLMs directly on bare-metal x86_64 hardware in 100% pure Rust (<code>#![no_std]</code>) with zero C or external ML dependencies.
+            <strong>ArnsAI</strong> (<code>crates/arns_ai</code> + <code>kernel/src/apps/ai.rs</code>) executes quantized Transformer LLMs and trains character-level neural language models directly on bare-metal x86_64 hardware in 100% pure Rust (<code>#![no_std]</code>) with zero C or external ML dependencies.
           </p>
           <h3>Supported Formats &amp; Runtime Dispatch</h3>
           <ul>
@@ -423,18 +438,62 @@ keymap fr      # French AZERTY (fr-FR)</code></pre>
             <li><strong>Quantization Formats:</strong> <code>F32</code>, <code>F16</code>, <code>Q4_0</code>, <code>Q8_0</code>, <code>Q4_K</code>, <code>Q5_K</code>, <code>Q6_K</code> (supports <code>Q4_K_M</code>, <code>Q4_K_S</code>, <code>Q5_K_M</code>, <code>Q6_K</code>, <code>Q8_0</code>, <code>Q4_0</code>).</li>
             <li><strong>Architectures:</strong> LLaMA, SmolLM / SmolLM2, TinyLlama, Llama-3.2, Mistral, Qwen2 / Qwen2.5 (RMSNorm, standard &amp; NeoX RoPE, GQA + KV-Cache, SwiGLU, optional Qwen2 attention biases).</li>
             <li><strong>3-Tier SIMD + SMP:</strong> Runtime CPUID + <code>XGETBV</code> detection selects <strong>AVX-512F</strong> (bare-metal) → <strong>AVX2+FMA3</strong> → <strong>SSE2</strong>, parallelized across all online cores via <code>smp::parallel_for</code>.</li>
+            <li><strong>On-Device Training (<code>ai train</code>):</strong> <code>CharLmTrainer</code> (embeddings + context MLP + Softmax/Cross-Entropy + AdamW) accelerated with <strong>AVX2+FMA3</strong> vectorized dot-products &amp; gradient AXPY, displaying a live HD loss curve and real-time text generation.</li>
             <li><strong>Chat Templates &amp; Memory:</strong> Auto-detects <strong>ChatML</strong>, <strong>Llama-3</strong>, or <strong>Zephyr</strong> from the GGUF vocabulary, preserves multi-turn KV-Cache history, and supports <code>clear</code> (reset memory) and <code>Esc</code> (stop streaming).</li>
           </ul>
           <div class="code-block">
             <div class="code-bar"><span>arnsos</span><button class="copy-btn" type="button">Copy</button></div>
             <pre><code>ai info qwen2.5-1.5b-instruct-q4_0.gguf
 ai qwen2.5-1.5b-instruct-q4_0.gguf
-ai /ntfs/Models/Llama-3.2-1B-Instruct-Q4_K_M.gguf "Explain x86_64 paging briefly"</code></pre>
+ai /ntfs/Models/Llama-3.2-1B-Instruct-Q4_K_M.gguf "Explain x86_64 paging briefly"
+ai train                              # Train built-in corpus on-device with AdamW + AVX2+FMA3</code></pre>
           </div>
           <div class="admonition tip">
             <div class="admonition-title">Measured Performance (QEMU 4 Cores, AVX2+FMA3)</div>
             <code>SmolLM2-360M-Instruct-Q8_0</code>: <strong>26.5 tok/s</strong> • <code>Qwen2.5-1.5B-Instruct-Q4_0</code>: <strong>6.5 tok/s</strong>. On bare-metal 12-core desktops with 28 GiB RAM and AVX-512F, 3B–7B models fit comfortably in RAM.
           </div>
+        </section>
+
+        <!-- HARDWARE COMPUTE & BARE-METAL GPU -->
+        <section id="compute">
+          <h2>Hardware Compute &amp; Bare-Metal AMD GPU Driver</h2>
+          <h3>CPU Hardware Crunching (SHA-NI, AVX2+FMA3, SMP)</h3>
+          <p>
+            During boot, ArnsOS enables <code>CR4.OSXSAVE</code> and <code>XCR0</code> on both BSP and all SMP Application Processors so every core can execute runtime-dispatched hardware SIMD &amp; cryptographic instructions:
+          </p>
+          <ul>
+            <li><strong>SHA-NI &amp; AVX2 8-Way SHA-256d (<code>miner</code>, <code>crunch sha256</code>):</strong> Automatically selects dedicated Intel/AMD <strong>SHA-NI</strong> silicon (<code>_mm_sha256rnds2_epu32</code>, <code>_mm_sha256msg1/2</code>) or <strong>AVX2 8-way</strong> parallel hashing (8 nonces simultaneously per core) across all SMP cores, verified against Satoshi's real Genesis Block #0.</li>
+            <li><strong>AVX2 + FMA3 Compute Benchmarks (<code>crunch gflops</code>, <code>crunch matmul</code>):</strong> Saturates both FMA ports per core across all online SMP cores (128 FLOPs/iteration/core) and benchmarks cache-transposed dense FP32 <code>SGEMM</code>.</li>
+          </ul>
+          <h3>Bare-Metal AMD Polaris 10 / RX 570 Driver (<code>kernel/src/drivers/amdgpu.rs</code>, <code>gpu</code>)</h3>
+          <p>
+            100% pure-Rust <code>#![no_std]</code> PCIe compute driver targeting AMD Radeon Polaris (GFX8 / GCN 4, e.g. <strong>RX 570 8 GB</strong>, PCI <code>1002:67DF</code>, 32 CUs / 2048 shaders):
+          </p>
+          <ul>
+            <li><strong>Phase 1 (Zero Firmware, Safe at Boot):</strong> Read-only PCIe enumeration, 256 KiB BAR5 MMIO mapping, live <code>CONFIG_MEMSIZE</code> VRAM detection, <code>GRBM_STATUS</code>/<code>SRBM_STATUS</code> registers, live SMU die temperature in °C (<code>ixCG_MULT_THERMAL_STATUS</code> via <code>SMC_IND_INDEX_11</code>), and non-destructive high-offset BAR0 PAT-WC VRAM bandwidth testing (<code>gpu bench</code>).</li>
+            <li><strong>Phase 2 (Compute MEC1 + PM4 + GCN 4 ISA):</strong> Official <code>gfx_firmware_header_v1_0</code> binary parser &amp; MEC1 microcode uploader (<code>gpu load polaris10_mec.bin</code>), Compute HQD 0 programming, PM4 Type-3 packet ring builder (<code>SET_SH_REG</code>, <code>DISPATCH_DIRECT</code>, <code>ACQUIRE_MEM</code>, <code>RELEASE_MEM</code>), and a built-in <strong>GCN 4 (GFX8) Compute Shader ISA Assembler</strong> (<code>gpu isa</code> / <code>gpu dispatch</code>).</li>
+          </ul>
+          <div class="code-block">
+            <div class="code-bar"><span>arnsos</span><button class="copy-btn" type="button">Copy</button></div>
+            <pre><code>crunch gflops                         # SMP x AVX2+FMA3 peak FP32 GFLOPS benchmark
+crunch sha256 8                       # SMP x SHA-NI / AVX2 8-way SHA-256d + Genesis #0 check
+crunch matmul 256                     # SMP x AVX2+FMA3 dense 256x256 FP32 SGEMM
+gpu                                   # Live AMD PCIe/MMIO/SMU temperature &amp; engine telemetry
+gpu bench                             # High-offset BAR0 PAT-WC VRAM bandwidth test
+gpu load /fat/polaris10_mec.bin       # Upload MEC1 microcode &amp; activate Compute HQD 0
+gpu dispatch                          # Dispatch 64-lane GCN 4 compute shader via PM4 ring
+gpu isa                               # Inspect assembled GCN 4 machine code (works in QEMU too)</code></pre>
+          </div>
+        </section>
+
+        <!-- 3D GAME ENGINES & EMULATORS -->
+        <section id="engines">
+          <h2>3D Game Engines &amp; Emulators</h2>
+          <ul>
+            <li><strong>ArnsGoldSrc (<code>crates/arns_goldsrc</code>, <code>hl</code> / <code>goldsrc</code> &amp; <code>goldsrc.elf</code>):</strong> Separate True-3D BSP v30 / WAD3 / StudioModel v10 (<code>IDST</code>) engine running natively in Ring 0 across <strong>6 SMP cores at 60 FPS on 1920×1080</strong> (12% CPU). Features PVS visibility culling, 24-bit bilinear RGB lightmaps, multi-WAD texture lookup with <code>{</code> alpha-testing, animated brush entities (<code>func_door</code>, <code>func_button</code>, <code>func_breakable</code>, <code>func_plat</code>, <code>func_ladder</code>, <code>trigger_changelevel</code> with <code>info_landmark</code> transitions, glass/additive transparency), skeletal <code>.mdl</code> characters &amp; 3D weapon viewmodels, polyphonic 48 kHz RIFF/WAVE audio, and an <code>arns_ui</code> HEV HUD.</li>
+            <li><strong>ArnsDoom (<code>crates/arns_doom</code>, <code>exec doom.elf</code>):</strong> Pure-Rust Ring 3 WAD-compatible 60 FPS Doom engine with animated sprites, scrolling <code>SKY1</code>, weapons 1–4, monster AI, 3D projectiles, explosive barrels, animated doors/lifts/keys/exits, <code>arns_ui</code> HUD, and authentic WAD DMX SFX + 16-voice MUS music synthesizer over AC'97.</li>
+            <li><strong>ArnsGB Studio (<code>crates/arns_gb</code>, <code>gb</code>):</strong> Native Game Boy &amp; Game Boy Color (DMG/CGB) emulator with Sharp SM83 CPU, CGB 8.38 MHz double-speed mode, 15-bit palettes, GDMA/HDMA, 4-channel 48 kHz stereo APU + live oscilloscope, MBC1/3/30/5, and instant save states (<code>F6</code>/<code>F7</code>).</li>
+          </ul>
         </section>
 
         <!-- ARNSVIEW & SCREENSHOTS -->
@@ -453,17 +512,18 @@ ai /ntfs/Models/Llama-3.2-1B-Instruct-Q4_K_M.gguf "Explain x86_64 paging briefly
             <li><strong>Oversized Image Dialog:</strong> Images above 8192×8192 display a modal pop-up with a one-click <strong>Load Anyway (<code>-no_limit</code>)</strong> button instead of printing console text over the framebuffer.</li>
           </ul>
 
-          <h3>Super-HD Screenshots (<code>F12</code> / <code>screenshot</code>)</h3>
+          <h3>Super-HD Screenshots (<code>F12</code> / <code>Shift+F12</code> / <code>screenshot</code>)</h3>
           <p>
-            Captures the full native framebuffer (up to 4K UHD) from any running app using a heap-allocated pure-Rust RFC 1950/1951 zlib Fixed-Huffman PNG encoder (safe on 64 KiB kernel stacks) or raw 24-bit BMP.
+            Captures the full native framebuffer (up to 4K UHD) from any running app using a heap-allocated pure-Rust lossless PNG encoder, JPEG Q92 encoder (quick hotkey <code>Shift+F12</code>), lossless IAZ1, or raw 24-bit BMP.
           </p>
           <div class="code-block">
             <div class="code-bar"><span>arnsos</span><button class="copy-btn" type="button">Copy</button></div>
             <pre><code>ss                     # Capture PNG (compressed lossless) to pics/ss_YYYYMMDD_HHMMSS_N.png
+ss jpg                 # Capture JPEG Q92 (compact 4K files; also Shift+F12)
 ss raw                 # Capture uncompressed 24-bit raw BMP
 ss iaz                 # Capture ArnsZip lossless IAZ1
 ss delay 3 png         # 3-second countdown before capturing
-ss mode raw            # Set default F12 / PrintScreen hotkey format to BMP</code></pre>
+ss mode jpg            # Persist default F12 hotkey format (png|jpg|iaz|bmp)</code></pre>
           </div>
         </section>
 
@@ -595,7 +655,31 @@ end</code></pre>
 
         <!-- INTERNALS, DRIVERS & HARDWARE -->
         <section id="internals">
-          <h2>Kernel Architecture, Drivers &amp; Hardware</h2>
+          <h2>Kernel Architecture, Workspace Crates &amp; Hardware</h2>
+          <h3>First-Party <code>#![no_std]</code> Workspace Crates (15)</h3>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Crate</th><th>Responsibility</th></tr></thead>
+              <tbody>
+                <tr><td><code>crates/arns_ui</code></td><td>Shared 32-bit HD widget toolkit (<code>Canvas</code>, <code>Button</code>, <code>Splitter</code>, <code>ScrollBar</code>, typography)</td></tr>
+                <tr><td><code>crates/arns_app</code></td><td>Unified <code>ArnsApp</code> lifecycle trait and application dispatch contract</td></tr>
+                <tr><td><code>crates/arns_render</code></td><td>SMP 3D raytracing &amp; physics kernels (<code>ArnsBlackHole</code>, <code>ArnsGalaxy</code>, <code>ArnsPathTrace</code>, <code>ArnsMandelbulb</code>, <code>ArnsFluid</code>)</td></tr>
+                <tr><td><code>crates/arns_ai</code></td><td>GGUF v2/v3 LLM inference (AVX-512F/AVX2+FMA3/SSE2) + on-device <code>CharLmTrainer</code> (AdamW)</td></tr>
+                <tr><td><code>crates/arns_cc</code></td><td>Self-hosting ArnsScript → <code>x86_64</code> ELF64 compiler (<code>compile</code>) + <code>x86_64</code> assembler (<code>asm</code>)</td></tr>
+                <tr><td><code>crates/arns_sdk</code></td><td>Ring 3 userspace SDK (ABI v2, 23 syscalls, dynamic heap, framebuffer blit, audio, VFS I/O)</td></tr>
+                <tr><td><code>crates/arns_goldsrc</code></td><td>True-3D BSP v30 / WAD3 / StudioModel v10 (<code>IDST</code>) engine with RGB lightmaps &amp; WAV audio</td></tr>
+                <tr><td><code>crates/arns_doom</code></td><td>WAD-compatible 60 FPS Doom engine with <code>arns_ui</code> HUD, DMX SFX &amp; 16-voice MUS synth</td></tr>
+                <tr><td><code>crates/arns_gb</code></td><td>Game Boy &amp; Game Boy Color (DMG/CGB) emulator with 4-channel 48 kHz APU &amp; save states</td></tr>
+                <tr><td><code>crates/arns_media</code></td><td>Streaming MP4/MKV/AVI/HLS container demuxers &amp; zero-RAM sliding-window reader</td></tr>
+                <tr><td><code>crates/arns_codecs</code></td><td>Pure-Rust image, audio &amp; archive codecs (PNG, QOI, IAZ1, AAZ1, QOA, ZIP/RAR/Zstd/XZ/Brotli)</td></tr>
+                <tr><td><code>crates/arns_css</code></td><td>W3C CSS Flexbox/Grid layout engine (<code>simplecss</code> + <code>taffy</code>) for <code>ArnsWeb</code></td></tr>
+                <tr><td><code>crates/arns_js</code></td><td>ES2023+ JavaScript engine wrapper (<code>quickrs-core</code>) for <code>js</code> CLI &amp; <code>ArnsWeb</code></td></tr>
+                <tr><td><code>crates/arns_tts</code></td><td>Offline bilingual FR/EN Klatt-80 formant speech &amp; singing synthesizer</td></tr>
+                <tr><td><code>crates/arns_net</code></td><td>Shared <code>NetDevice</code> trait and low-level network primitives</td></tr>
+              </tbody>
+            </table>
+          </div>
+
           <h3>Contributing a Network Driver</h3>
           <p>
             Implement the <code>NetDevice</code> trait in <code>kernel/src/drivers/&lt;nic&gt;.rs</code>, export it in <code>drivers/mod.rs</code>, and register its <code>probe()</code> in <code>net/mod.rs</code> to inherit ARP, IPv4, DHCP, DNS, TCP, TLS 1.3, HTTP, FTP, SSH-2, and BitTorrent automatically:
@@ -616,11 +700,11 @@ end</code></pre>
             <table>
               <thead><tr><th>Component</th><th>Minimum</th><th>Recommended</th></tr></thead>
               <tbody>
-                <tr><td><strong>CPU</strong></td><td>64-bit <code>x86_64</code> with x87 FPU &amp; SSE2 (2003+)</td><td>Multi-core <code>x86_64</code> with AVX2+FMA3 or AVX-512F</td></tr>
+                <tr><td><strong>CPU</strong></td><td>64-bit <code>x86_64</code> with x87 FPU &amp; SSE2 (2003+)</td><td>Multi-core <code>x86_64</code> with AVX2+FMA3, SHA-NI, or AVX-512F</td></tr>
                 <tr><td><strong>RAM</strong></td><td><strong>128 MiB</strong> (dynamic physical heap)</td><td><strong>512 MiB+</strong> (4 GiB+ for 4K video / ArnsAI LLMs)</td></tr>
                 <tr><td><strong>Firmware</strong></td><td>Legacy BIOS (MBR) or 64-bit UEFI (Secure Boot off)</td><td>64-bit UEFI or Legacy BIOS</td></tr>
                 <tr><td><strong>Display</strong></td><td>32-bit VBE / GOP framebuffer (<code>800×600</code>)</td><td><code>1920×1080</code> up to <code>4K UHD</code></td></tr>
-                <tr><td><strong>Storage / Net</strong></td><td>Optional (runs 100% in RAM)</td><td>AHCI SATA, PCIe NVMe (RO), USB FAT32; e1000 / RTL8125 / RTL8168</td></tr>
+                <tr><td><strong>Storage / Net / GPU</strong></td><td>Optional (runs 100% in RAM)</td><td>AHCI SATA, PCIe NVMe (RO), USB FAT32; e1000 / RTL8125 / RTL8168; AMD Polaris 10 (<code>gpu</code>)</td></tr>
               </tbody>
             </table>
           </div>
@@ -629,7 +713,7 @@ end</code></pre>
           <section id="credits">
             <h2>Credits &amp; Third-Party Licenses</h2>
             <p>
-              <strong>ArnsOS</strong> and its first-party workspace crates (<code>arns_ai</code>, <code>arns_cc</code>, <code>arns_codecs</code>, <code>arns_css</code>, <code>arns_doom</code>, <code>arns_gb</code>, <code>arns_js</code>, <code>arns_media</code>, <code>arns_net</code>, <code>arns_render</code>, <code>arns_sdk</code>, <code>arns_tts</code>, <code>arns_ui</code>) are licensed under the <a href="https://github.com/independent-coder/arns_os/blob/master/LICENSE" target="_blank" rel="noopener">Apache-2.0 License</a>. ArnsOS is built in 100% pure Rust (<code>#![no_std]</code>, 0% C) thanks to these open-source crates:
+              <strong>ArnsOS</strong> and all 15 first-party workspace crates (<code>arns_ai</code>, <code>arns_app</code>, <code>arns_cc</code>, <code>arns_codecs</code>, <code>arns_css</code>, <code>arns_doom</code>, <code>arns_gb</code>, <code>arns_goldsrc</code>, <code>arns_js</code>, <code>arns_media</code>, <code>arns_net</code>, <code>arns_render</code>, <code>arns_sdk</code>, <code>arns_tts</code>, <code>arns_ui</code>) are licensed under the <a href="https://github.com/independent-coder/arns_os/blob/master/LICENSE" target="_blank" rel="noopener">Apache-2.0 License</a>. ArnsOS is built in 100% pure Rust (<code>#![no_std]</code>, 0% C) thanks to these open-source crates:
             </p>
             <div class="table-wrap">
               <table>
@@ -646,7 +730,7 @@ end</code></pre>
                   <tr><td><code>rusty_flac</code>, <code>nanomp3</code>, <code>plmpeg</code></td><td>Apache-2.0 / MIT</td><td>FLAC lossless audio, MP3 audio, and MPEG-1 video decoders.</td></tr>
                   <tr><td><code>zune-jpeg</code>, <code>minipng</code>, <code>ai-image-webp</code></td><td>MIT / Apache-2.0</td><td>JPEG, PNG, and WebP image decoders for ArnsView, ArnsWeb &amp; ArnsMPEG.</td></tr>
                   <tr><td><code>compcol</code> &amp; <code>miniz_oxide</code></td><td>MIT / Apache-2.0 / Zlib</td><td>Pure-Rust Deflate, Gzip, Bzip2, Zstd, XZ/LZMA, Brotli, LZ4, Snappy &amp; RAR decompression.</td></tr>
-                  <tr><td><code>bootloader_api</code>, <code>x86_64</code>, <code>pic8259</code>, <code>pc-keyboard</code>, <code>spin</code>, <code>libm</code></td><td>MIT / Apache-2.0</td><td>BIOS/UEFI boot protocol, x86_64 paging/IDT abstractions, spinlocks &amp; <code>no_std</code> math.</td></tr>
+                  <tr><td><code>bootloader_api</code>, <code>x86_64</code>, <code>pic8259</code>, <code>pc-keyboard</code>, <code>font8x8</code>, <code>linked_list_allocator</code>, <code>spin</code>, <code>libm</code>, <code>embedded-io</code>, <code>no_std_io</code>, <code>rand_core</code></td><td>MIT / Apache-2.0</td><td>BIOS/UEFI boot protocol, x86_64 paging/IDT, PS/2 scancodes, 8×8 font, heap allocator, spinlocks &amp; <code>no_std</code> math/I/O.</td></tr>
                 </tbody>
               </table>
             </div>
@@ -671,7 +755,7 @@ end</code></pre>
   <div id="search-modal-bg" class="modal-backdrop">
     <div class="search-modal" role="dialog" aria-label="Search documentation">
       <div class="search-modal-head">
-        <input id="search-modal-input" class="search-modal-input" type="search" placeholder="Search sections or any of the 95+ commands..." />
+        <input id="search-modal-input" class="search-modal-input" type="search" placeholder="Search sections or any of the 100+ commands..." />
         <kbd style="font-size:0.72rem;color:var(--text-muted);border:1px solid var(--border);border-radius:4px;padding:2px 6px;">Esc</kbd>
       </div>
       <div id="search-results" class="search-results"></div>

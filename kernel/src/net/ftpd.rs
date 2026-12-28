@@ -669,6 +669,7 @@ impl FtpdServer {
                         established: true,
                     });
                     self.in_fat = false;
+                    self.arns_cwd.clear();
                     self.fat_cwd = String::from("/");
                     self.send_ctrl(concat!("220 ArnsOS v", env!("CARGO_PKG_VERSION"), " FTP Server Ready.\r\n"));
                     continue;
@@ -705,12 +706,30 @@ impl FtpdServer {
                 }
 
                 if (flags & 0x01) != 0 {
-                    if let Some(c) = self.ctrl.take() {
+                    let is_cur = matches!(
+                        self.ctrl.as_ref(),
+                        Some(c) if c.client_ip == client_ip && c.client_port == client_port
+                    );
+                    if is_cur {
+                        if let Some(c) = self.ctrl.take() {
+                            let _ = send_tcp_segment(
+                                client_ip,
+                                self.port,
+                                client_port,
+                                c.srv_seq,
+                                seg_seq.wrapping_add(1),
+                                0x11,
+                                &[],
+                            );
+                        }
+                    } else {
+                        // Ignore stale FIN from a previous control connection without killing the active one!
+                        let srv_seq = u32::from_be_bytes([tcp[8], tcp[9], tcp[10], tcp[11]]);
                         let _ = send_tcp_segment(
                             client_ip,
                             self.port,
                             client_port,
-                            c.srv_seq,
+                            srv_seq,
                             seg_seq.wrapping_add(1),
                             0x10,
                             &[],

@@ -24,6 +24,7 @@ fn main() {
     watch_dir(std::path::Path::new("crates/arns_codecs/src"));
     watch_dir(std::path::Path::new("crates/arns_css/src"));
     watch_dir(std::path::Path::new("crates/arns_gb/src"));
+    watch_dir(std::path::Path::new("crates/arns_goldsrc/src"));
     watch_dir(std::path::Path::new("crates/arns_media/src"));
     watch_dir(std::path::Path::new("crates/arns_net/src"));
     watch_dir(std::path::Path::new("crates/arns_render/src"));

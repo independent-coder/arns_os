@@ -18,6 +18,7 @@ try {
         "crates/arns_css",
         "crates/arns_gb",
         "crates/arns_doom",
+        "crates/arns_goldsrc",
         "crates/arns_cc",
         "crates/arns_ai",
         "crates/arns_app"

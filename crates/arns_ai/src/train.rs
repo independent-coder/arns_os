@@ -7,6 +7,120 @@ use alloc::vec;
 use alloc::vec::Vec;
 use libm::{expf, logf, sqrtf, tanhf};
 
+#[inline]
+fn has_avx2_fma() -> bool {
+    #[cfg(target_arch = "x86_64")]
+    {
+        let leaf0 = core::arch::x86_64::__cpuid(0);
+        let leaf1 = core::arch::x86_64::__cpuid(1);
+        let has_fma = (leaf1.ecx & (1 << 12)) != 0;
+        let has_osxsave = (leaf1.ecx & (1 << 27)) != 0;
+        if leaf0.eax >= 7 && has_fma && has_osxsave {
+            let leaf7 = core::arch::x86_64::__cpuid_count(7, 0);
+            return (leaf7.ebx & (1 << 5)) != 0;
+        }
+        false
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        false
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+unsafe fn dot_f32_avx2_fma(a: &[f32], b: &[f32]) -> f32 {
+    use core::arch::x86_64::*;
+    let n = a.len().min(b.len());
+    let mut i = 0usize;
+    let mut acc0 = _mm256_setzero_ps();
+    let mut acc1 = _mm256_setzero_ps();
+    let pa = a.as_ptr();
+    let pb = b.as_ptr();
+    unsafe {
+        while i + 16 <= n {
+            let va0 = _mm256_loadu_ps(pa.add(i));
+            let vb0 = _mm256_loadu_ps(pb.add(i));
+            acc0 = _mm256_fmadd_ps(va0, vb0, acc0);
+            let va1 = _mm256_loadu_ps(pa.add(i + 8));
+            let vb1 = _mm256_loadu_ps(pb.add(i + 8));
+            acc1 = _mm256_fmadd_ps(va1, vb1, acc1);
+            i += 16;
+        }
+        acc0 = _mm256_add_ps(acc0, acc1);
+        while i + 8 <= n {
+            let va = _mm256_loadu_ps(pa.add(i));
+            let vb = _mm256_loadu_ps(pb.add(i));
+            acc0 = _mm256_fmadd_ps(va, vb, acc0);
+            i += 8;
+        }
+        let hi = _mm256_extractf128_ps::<1>(acc0);
+        let lo = _mm256_castps256_ps128(acc0);
+        let s4 = _mm_add_ps(lo, hi);
+        let shuf = _mm_movehdup_ps(s4);
+        let s2 = _mm_add_ps(s4, shuf);
+        let shuf2 = _mm_movehl_ps(shuf, s2);
+        let mut sum = _mm_cvtss_f32(_mm_add_ss(s2, shuf2));
+        while i < n {
+            sum += *pa.add(i) * *pb.add(i);
+            i += 1;
+        }
+        sum
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+unsafe fn axpy_f32_avx2_fma(dst: &mut [f32], src: &[f32], alpha: f32) {
+    use core::arch::x86_64::*;
+    let n = dst.len().min(src.len());
+    let va = _mm256_set1_ps(alpha);
+    let pd = dst.as_mut_ptr();
+    let ps = src.as_ptr();
+    let mut i = 0usize;
+    unsafe {
+        while i + 8 <= n {
+            let vd = _mm256_loadu_ps(pd.add(i));
+            let vs = _mm256_loadu_ps(ps.add(i));
+            _mm256_storeu_ps(pd.add(i), _mm256_fmadd_ps(va, vs, vd));
+            i += 8;
+        }
+        while i < n {
+            *pd.add(i) += alpha * *ps.add(i);
+            i += 1;
+        }
+    }
+}
+
+#[inline(always)]
+fn dot_f32(a: &[f32], b: &[f32], avx2: bool) -> f32 {
+    #[cfg(target_arch = "x86_64")]
+    if avx2 {
+        return unsafe { dot_f32_avx2_fma(a, b) };
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    let _ = avx2;
+    let mut acc = 0.0f32;
+    for i in 0..a.len().min(b.len()) {
+        acc += a[i] * b[i];
+    }
+    acc
+}
+
+#[inline(always)]
+fn axpy_f32(dst: &mut [f32], src: &[f32], alpha: f32, avx2: bool) {
+    #[cfg(target_arch = "x86_64")]
+    if avx2 {
+        unsafe { axpy_f32_avx2_fma(dst, src, alpha) };
+        return;
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    let _ = avx2;
+    for i in 0..dst.len().min(src.len()) {
+        dst[i] += alpha * src[i];
+    }
+}
+
 pub const CTX_LEN: usize = 8;
 pub const EMB_DIM: usize = 24;
 pub const HID_DIM: usize = 64;
@@ -168,6 +282,7 @@ impl CharLmTrainer {
         let v = self.vocab.len();
         let max_start = self.tokens.len() - CTX_LEN - 1;
         let bs = batch_size.max(1);
+        let avx2 = has_avx2_fma();
 
         self.emb.zero_grad();
         self.w1.zero_grad();
@@ -197,10 +312,7 @@ impl CharLmTrainer {
             // 2. Hidden layer: h = tanh(W1 * x + b1)
             for j in 0..HID_DIM {
                 let row = j * IN_DIM;
-                let mut acc = self.b1.w[j];
-                for i in 0..IN_DIM {
-                    acc += self.w1.w[row + i] * self.x_buf[i];
-                }
+                let acc = self.b1.w[j] + dot_f32(&self.w1.w[row..row + IN_DIM], &self.x_buf, avx2);
                 self.h_buf[j] = tanhf(acc);
             }
 
@@ -208,10 +320,7 @@ impl CharLmTrainer {
             let mut max_l = f32::NEG_INFINITY;
             for k in 0..v {
                 let row = k * HID_DIM;
-                let mut acc = self.b2.w[k];
-                for j in 0..HID_DIM {
-                    acc += self.w2.w[row + j] * self.h_buf[j];
-                }
+                let acc = self.b2.w[k] + dot_f32(&self.w2.w[row..row + HID_DIM], &self.h_buf, avx2);
                 self.logits[k] = acc;
                 if acc > max_l {
                     max_l = acc;
@@ -237,10 +346,8 @@ impl CharLmTrainer {
                 let dl = self.probs[k] - if k == target { 1.0 } else { 0.0 };
                 self.b2.g[k] += dl;
                 let row = k * HID_DIM;
-                for j in 0..HID_DIM {
-                    self.w2.g[row + j] += dl * self.h_buf[j];
-                    self.dh[j] += dl * self.w2.w[row + j];
-                }
+                axpy_f32(&mut self.w2.g[row..row + HID_DIM], &self.h_buf, dl, avx2);
+                axpy_f32(&mut self.dh, &self.w2.w[row..row + HID_DIM], dl, avx2);
             }
 
             // 6. Backward through tanh & W1 -> dEmb
@@ -249,15 +356,17 @@ impl CharLmTrainer {
                 let dz = self.dh[j] * (1.0 - h * h);
                 self.b1.g[j] += dz;
                 let row = j * IN_DIM;
+                axpy_f32(&mut self.w1.g[row..row + IN_DIM], &self.x_buf, dz, avx2);
                 for c in 0..CTX_LEN {
                     let tid = self.tokens[start + c] as usize;
                     let e_off = tid * EMB_DIM;
                     let x_off = c * EMB_DIM;
-                    for d in 0..EMB_DIM {
-                        let idx = x_off + d;
-                        self.w1.g[row + idx] += dz * self.x_buf[idx];
-                        self.emb.g[e_off + d] += dz * self.w1.w[row + idx];
-                    }
+                    axpy_f32(
+                        &mut self.emb.g[e_off..e_off + EMB_DIM],
+                        &self.w1.w[row + x_off..row + x_off + EMB_DIM],
+                        dz,
+                        avx2,
+                    );
                 }
             }
         }
